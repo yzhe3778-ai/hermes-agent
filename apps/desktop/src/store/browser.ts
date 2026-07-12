@@ -12,7 +12,7 @@ export interface BrowserSessionState {
   url: string
 }
 
-export type BrowserDriveAction = 'act' | 'goBack' | 'goForward' | 'navigate' | 'open' | 'reload' | 'snapshot'
+export type BrowserDriveAction = 'act' | 'goBack' | 'goForward' | 'navigate' | 'open' | 'reload' | 'snapshot' | 'watch'
 
 export type BrowserDomActionKind = 'click' | 'press' | 'scroll' | 'select' | 'setValue' | 'type'
 
@@ -49,6 +49,10 @@ export interface BrowserDrivePayload {
   sessionId?: string
   title?: string
   url?: string
+  watch?: {
+    live: 'poll' | 'start' | 'stop'
+    maxEvents?: number
+  }
 }
 
 export interface BrowserDriveCommand extends BrowserDrivePayload {

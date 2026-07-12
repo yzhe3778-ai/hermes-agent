@@ -228,6 +228,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     completeAction: payload => ipcRenderer.invoke('hermes:browser:actionResult', payload),
     snapshot: sessionId => ipcRenderer.invoke('hermes:browser:snapshot', sessionId),
     completeSnapshot: payload => ipcRenderer.invoke('hermes:browser:snapshotResult', payload),
+    watch: (request, sessionId) => ipcRenderer.invoke('hermes:browser:watch', request, sessionId),
+    completeWatch: payload => ipcRenderer.invoke('hermes:browser:watchResult', payload),
     updateState: patch => ipcRenderer.invoke('hermes:browser:updateState', patch),
     reload: sessionId => ipcRenderer.invoke('hermes:browser:reload', sessionId),
     goBack: sessionId => ipcRenderer.invoke('hermes:browser:goBack', sessionId),

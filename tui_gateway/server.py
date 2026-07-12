@@ -140,6 +140,7 @@ _cfg_cache: dict | None = None
 _cfg_mtime: float | None = None
 _cfg_path = None
 _session_resume_lock = threading.Lock()
+_desktop_browser_write_guard = None
 try:
     _slash_timeout = float(os.environ.get("HERMES_TUI_SLASH_TIMEOUT_S") or "45")
 except (ValueError, TypeError):
@@ -3717,6 +3718,15 @@ def _request_desktop_browser_approval(
     )
 
 
+def _get_desktop_browser_write_guard():
+    global _desktop_browser_write_guard
+    if _desktop_browser_write_guard is None:
+        from tools.desktop_browser_safety import DesktopBrowserWriteGuard
+
+        _desktop_browser_write_guard = DesktopBrowserWriteGuard()
+    return _desktop_browser_write_guard
+
+
 def _desktop_browser_agent_callback(
     sid: str,
     function_name: str,
@@ -3727,11 +3737,15 @@ def _desktop_browser_agent_callback(
         DesktopBrowserProtocolError,
         build_desktop_browser_action,
         desktop_browser_approval_reason,
+        normalize_desktop_browser_live_result,
         normalize_desktop_browser_snapshot,
+        validate_desktop_browser_live_request,
         validate_desktop_browser_navigation,
     )
+    from tools.desktop_browser_safety import DesktopBrowserSafetyError
 
     args = function_args or {}
+    live_result: dict[str, Any] | None = None
     try:
         if function_name == "browser_navigate":
             url, error = validate_desktop_browser_navigation(args.get("url"))
@@ -3741,11 +3755,26 @@ def _desktop_browser_agent_callback(
         elif function_name == "browser_back":
             response = _desktop_browser_request(sid, "back")
         elif function_name == "browser_snapshot":
-            response = _desktop_browser_request(sid, "snapshot")
+            if "live" in args:
+                live, max_events = validate_desktop_browser_live_request(
+                    args.get("live"), args.get("max_events")
+                )
+                response = _desktop_browser_request(
+                    sid,
+                    "watch",
+                    {"live": live, "maxEvents": max_events},
+                )
+                live_result = normalize_desktop_browser_live_result(
+                    response.get("watch"),
+                    max_events=max_events,
+                )
+            else:
+                response = _desktop_browser_request(sid, "snapshot")
         else:
             with _sessions_lock:
                 session = _sessions.get(sid) or {}
                 snapshot_state = session.get("desktop_browser_snapshot")
+                browser_session_key = str(session.get("session_key") or sid)
             action = build_desktop_browser_action(
                 function_name,
                 args,
@@ -3760,14 +3789,23 @@ def _desktop_browser_agent_callback(
                             "Do not retry or use another tool to bypass this decision."
                         ),
                     }
-            response = _desktop_browser_request(sid, "action", {"action": action})
+            write_guard = _get_desktop_browser_write_guard()
+            write_guard.check(action, browser_session_key)
+            try:
+                response = _desktop_browser_request(sid, "action", {"action": action})
+            except Exception as exc:
+                write_guard.record_failure(action, browser_session_key, exc)
+                raise
             action_result = response.get("action")
             if not isinstance(action_result, dict) or action_result.get("ok") is not True:
-                raise DesktopBrowserProtocolError(
+                action_error = DesktopBrowserProtocolError(
                     str(action_result.get("error") or "Desktop browser action failed")
                     if isinstance(action_result, dict)
                     else "Desktop browser action returned no result"
                 )
+                write_guard.record_failure(action, browser_session_key, action_error)
+                raise action_error
+            write_guard.record_success(action, browser_session_key)
 
         result, state = normalize_desktop_browser_snapshot(
             response.get("snapshot"),
@@ -3782,6 +3820,8 @@ def _desktop_browser_agent_callback(
             if session is not None:
                 session["desktop_browser_snapshot"] = state
         result["desktop_browser"] = True
+        if live_result is not None:
+            result.update(live_result)
         if function_name not in {"browser_back", "browser_navigate", "browser_snapshot"}:
             result["action"] = {
                 "kind": action.get("kind"),
@@ -3792,7 +3832,7 @@ def _desktop_browser_agent_callback(
                 ),
             }
         return result
-    except DesktopBrowserProtocolError as exc:
+    except (DesktopBrowserProtocolError, DesktopBrowserSafetyError) as exc:
         return {"success": False, "error": str(exc), "desktop_browser": True}
 
 

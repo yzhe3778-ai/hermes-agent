@@ -70,8 +70,94 @@ class DesktopBrowserProtocolError(ValueError):
     """The Desktop browser request cannot be executed safely."""
 
 
+def validate_desktop_browser_live_request(
+    live: object,
+    max_events: object = None,
+) -> tuple[str, int]:
+    """Validate and normalize a Desktop ``browser_snapshot`` live request."""
+    if live not in {"start", "poll", "stop"}:
+        raise DesktopBrowserProtocolError(
+            "Desktop browser live mode must be one of: start, poll, stop"
+        )
+
+    if max_events is None:
+        normalized_max_events = 50
+    elif isinstance(max_events, bool) or not isinstance(max_events, int):
+        raise DesktopBrowserProtocolError(
+            "Desktop browser max_events must be an integer from 1 to 100"
+        )
+    else:
+        normalized_max_events = max_events
+
+    if not 1 <= normalized_max_events <= 100:
+        raise DesktopBrowserProtocolError(
+            "Desktop browser max_events must be an integer from 1 to 100"
+        )
+
+    return str(live), normalized_max_events
+
+
 def _clean(value: Any, limit: int = 2_000) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+
+def _nonnegative_int(value: object) -> int:
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def normalize_desktop_browser_live_result(
+    raw: object,
+    *,
+    max_events: int = 50,
+) -> dict[str, Any]:
+    """Bound, sanitize, and redact a renderer live-watch result."""
+    _, event_limit = validate_desktop_browser_live_request("poll", max_events)
+    if not isinstance(raw, dict):
+        raise DesktopBrowserProtocolError("Desktop browser live watch returned no data")
+    if raw.get("ok") is not True:
+        raise DesktopBrowserProtocolError(
+            _clean(raw.get("error")) or "Desktop browser live watch failed"
+        )
+
+    allowed_kinds = {"comment", "gift", "follow", "enter", "system", "unknown"}
+    live_events: list[dict[str, Any]] = []
+    source_events = raw.get("events") if isinstance(raw.get("events"), list) else []
+    for event in source_events[:event_limit]:
+        if not isinstance(event, dict):
+            continue
+        kind = _clean(event.get("kind"), 100).lower()
+        if kind not in allowed_kinds:
+            kind = "unknown"
+        live_events.append(
+            {
+                "eventId": _clean(event.get("eventId"), 500),
+                "kind": kind,
+                "userName": _clean(event.get("userName"), 200),
+                "text": _clean(event.get("text"), 2_000),
+                "observedAt": _nonnegative_int(event.get("observedAt")),
+                "sequence": _nonnegative_int(event.get("sequence")),
+            }
+        )
+
+    result = {
+        "live_watch": {
+            "ok": True,
+            "status": _clean(raw.get("status"), 100) or "unknown",
+            "url": _clean(raw.get("url"), 8_000),
+            "roomId": _clean(raw.get("roomId"), 500),
+            "dropped": _nonnegative_int(raw.get("dropped")),
+        },
+        "live_events": live_events,
+    }
+
+    from tools.browser_tool import _redact_browser_output
+
+    return _redact_browser_output(result)
 
 
 def _multiline(value: Any, limit: int = 200_000) -> str:

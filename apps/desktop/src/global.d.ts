@@ -206,6 +206,8 @@ declare global {
         completeAction?: (payload: DesktopBrowserActionCompletePayload) => Promise<{ ok: boolean }>
         snapshot?: (sessionId?: string) => Promise<DesktopBrowserSnapshot>
         completeSnapshot?: (payload: DesktopBrowserSnapshotResult) => Promise<{ ok: boolean }>
+        watch?: (request: DesktopBrowserWatchRequest, sessionId?: string) => Promise<DesktopBrowserWatchResult>
+        completeWatch?: (payload: DesktopBrowserWatchCompletePayload) => Promise<{ ok: boolean }>
         updateState?: (patch: Partial<DesktopBrowserState>) => Promise<DesktopBrowserState>
         reload?: (sessionId?: string) => Promise<void>
         goBack?: (sessionId?: string) => Promise<void>
@@ -218,7 +220,7 @@ declare global {
   }
 }
 
-export type DesktopBrowserDriveAction = 'act' | 'goBack' | 'goForward' | 'navigate' | 'open' | 'reload' | 'snapshot'
+export type DesktopBrowserDriveAction = 'act' | 'goBack' | 'goForward' | 'navigate' | 'open' | 'reload' | 'snapshot' | 'watch'
 
 export type DesktopBrowserDomActionKind = 'click' | 'press' | 'scroll' | 'select' | 'setValue' | 'type'
 
@@ -255,6 +257,38 @@ export interface DesktopBrowserDrivePayload {
   sessionId?: string
   title?: string
   url?: string
+  watch?: DesktopBrowserWatchRequest
+}
+
+export interface DesktopBrowserWatchRequest {
+  live: 'poll' | 'start' | 'stop'
+  maxEvents?: number
+}
+
+export interface DesktopBrowserLiveEvent {
+  eventId: string
+  kind: string
+  observedAt: number
+  sequence: number
+  text: string
+  userName: string
+}
+
+export interface DesktopBrowserWatchResult {
+  dropped: number
+  events: DesktopBrowserLiveEvent[]
+  ok: boolean
+  sessionId: string
+  status: string
+  url: string
+  roomId?: string
+  error?: string
+}
+
+export interface DesktopBrowserWatchCompletePayload {
+  requestId?: string
+  result: DesktopBrowserWatchResult
+  sessionId: string
 }
 
 export interface DesktopBrowserState {

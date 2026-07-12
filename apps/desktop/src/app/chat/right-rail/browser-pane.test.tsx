@@ -4,7 +4,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $browserCurrentState, driveBrowser, resetBrowserRegistryForTests, setBrowserSessionState } from '@/store/browser'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
-import { BROWSER_SNAPSHOT_SCRIPT, browserActionScript, BrowserPane } from './browser-pane'
+import { BROWSER_SNAPSHOT_SCRIPT, browserActionScript, browserLiveWatchScript, BrowserPane } from './browser-pane'
+
+interface LiveWatchResult {
+  dropped: number
+  events: Array<{ eventId: string; kind: string; sequence: number; text: string; userName: string }>
+  ok: boolean
+  status: string
+}
+
+function runLiveWatch(live: 'poll' | 'start' | 'stop', maxEvents?: number): LiveWatchResult {
+  return window.eval(browserLiveWatchScript({ live, maxEvents })) as LiveWatchResult
+}
+
+async function flushMutations() {
+  await new Promise(resolve => setTimeout(resolve, 0))
+}
 
 describe('BrowserPane', () => {
   beforeEach(() => {
@@ -126,6 +141,193 @@ describe('BrowserPane', () => {
         title: '商家后台',
         url: 'https://fxg.jinritemai.com/'
       })
+    })
+  })
+
+  it('establishes a live baseline and drains each newly visible Douyin comment once', async () => {
+    window.history.replaceState({}, '', '/123456')
+    document.body.innerHTML = `
+      <section data-e2e="live-chat-list">
+        <div data-e2e="live-chat-message" data-message-id="old-1">
+          <span data-e2e="live-chat-user-name">旧观众</span>
+          <span data-e2e="live-chat-message-text">开播了吗</span>
+        </div>
+      </section>
+    `
+
+    const started = runLiveWatch('start')
+    expect(started).toMatchObject({ events: [], ok: true, status: 'watching' })
+
+    document.querySelector('[data-e2e="live-chat-list"]')?.insertAdjacentHTML(
+      'beforeend',
+      `<div data-e2e="live-chat-message" data-message-id="new-1">
+        <span data-e2e="live-chat-user-name">新观众</span>
+        <span data-e2e="live-chat-message-text">主播你好</span>
+      </div>`
+    )
+    await flushMutations()
+
+    const firstPoll = runLiveWatch('poll')
+    expect(firstPoll.events).toEqual([
+      expect.objectContaining({
+        eventId: expect.any(String),
+        kind: 'comment',
+        sequence: 1,
+        text: '主播你好',
+        userName: '新观众'
+      })
+    ])
+    expect(runLiveWatch('poll').events).toEqual([])
+  })
+
+  it('observes virtual-list text reuse and deduplicates repeated DOM mutations', async () => {
+    document.body.innerHTML = `
+      <section data-e2e="live-chat-list">
+        <div data-e2e="live-chat-message" data-message-id="virtual-row">
+          <span data-e2e="live-chat-user-name">观众</span>
+          <span data-e2e="live-chat-message-text">第一条</span>
+        </div>
+      </section>
+    `
+    runLiveWatch('start')
+
+    const textNode = document.querySelector('[data-e2e="live-chat-message-text"]')?.firstChild
+    if (!textNode) throw new Error('missing fixture text node')
+    textNode.textContent = '第二条'
+    await flushMutations()
+    textNode.textContent = '第二条 '
+    await flushMutations()
+
+    expect(runLiveWatch('poll').events).toEqual([
+      expect.objectContaining({ kind: 'comment', sequence: 1, text: '第二条', userName: '观众' })
+    ])
+  })
+
+  it('bounds live event text, user names, queue capacity, and poll batches', async () => {
+    document.body.innerHTML = '<section data-e2e="live-chat-list"></section>'
+    runLiveWatch('start')
+    const container = document.querySelector('[data-e2e="live-chat-list"]')
+    const longUserName = '用'.repeat(250)
+    const longText = '评'.repeat(2_100)
+
+    for (let index = 0; index < 505; index += 1) {
+      container?.insertAdjacentHTML(
+        'beforeend',
+        `<div data-e2e="live-chat-message" data-message-id="message-${index}">
+          <span data-e2e="live-chat-user-name">${longUserName}</span>
+          <span data-e2e="live-chat-message-text">${longText}${index}</span>
+        </div>`
+      )
+    }
+    await flushMutations()
+
+    const firstPoll = runLiveWatch('poll', 2)
+    expect(firstPoll.dropped).toBe(5)
+    expect(firstPoll.events).toHaveLength(2)
+    expect(firstPoll.events[0]).toMatchObject({ sequence: 6 })
+    expect(firstPoll.events[0].userName).toHaveLength(200)
+    expect(firstPoll.events[0].text).toHaveLength(2_000)
+    expect(runLiveWatch('poll', 500).events).toHaveLength(100)
+  })
+
+  it('classifies visible Douyin gift, follow, enter, system, and unknown events', async () => {
+    document.body.innerHTML = '<section data-e2e="live-chat-list"></section>'
+    runLiveWatch('start')
+    const container = document.querySelector('[data-e2e="live-chat-list"]')
+    container?.insertAdjacentHTML(
+      'beforeend',
+      [
+        '<div data-e2e="live-gift-item" data-message-id="gift-1">小明 送出 小心心</div>',
+        '<div data-e2e="live-follow-item" data-message-id="follow-1">小红 关注了主播</div>',
+        '<div data-e2e="live-enter-item" data-message-id="enter-1">小刚 进入直播间</div>',
+        '<div data-e2e="live-system-message" data-message-id="system-1">请文明互动</div>',
+        '<div data-e2e="live-chat-item" data-message-id="unknown-1">神秘互动</div>'
+      ].join('')
+    )
+    await flushMutations()
+
+    expect(runLiveWatch('poll').events.map(event => event.kind)).toEqual([
+      'gift',
+      'follow',
+      'enter',
+      'system',
+      'unknown'
+    ])
+  })
+
+  it('rejects polling after the watched URL changes', () => {
+    window.history.replaceState({}, '', '/room-a')
+    document.body.innerHTML = '<section data-e2e="live-chat-list"></section>'
+    runLiveWatch('start')
+
+    window.history.pushState({}, '', '/room-b')
+
+    expect(runLiveWatch('poll')).toMatchObject({
+      events: [],
+      ok: false,
+      status: 'url-changed'
+    })
+  })
+
+  it('stops the observer and clears buffered events', async () => {
+    document.body.innerHTML = '<section data-e2e="live-chat-list"></section>'
+    runLiveWatch('start')
+    const container = document.querySelector('[data-e2e="live-chat-list"]')
+    container?.insertAdjacentHTML(
+      'beforeend',
+      '<div data-e2e="live-chat-message" data-message-id="before-stop">停止前</div>'
+    )
+    await flushMutations()
+
+    expect(runLiveWatch('stop')).toMatchObject({ events: [], ok: true, status: 'stopped' })
+    container?.insertAdjacentHTML(
+      'beforeend',
+      '<div data-e2e="live-chat-message" data-message-id="after-stop">停止后</div>'
+    )
+    await flushMutations()
+
+    expect(runLiveWatch('poll')).toMatchObject({ events: [], ok: false, status: 'stopped' })
+  })
+
+  it('executes watch drive commands in the live webview and completes the request', async () => {
+    const completeWatch = vi.fn().mockResolvedValue({ ok: true })
+    window.hermesDesktop = {
+      ...window.hermesDesktop,
+      browser: {
+        ...window.hermesDesktop?.browser,
+        completeWatch,
+        navigate: vi.fn().mockResolvedValue(undefined),
+        open: vi.fn().mockResolvedValue(undefined),
+        updateState: vi.fn()
+      }
+    }
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+    const webview = document.querySelector('webview') as HTMLElement & {
+      executeJavaScript?: ReturnType<typeof vi.fn>
+    }
+    webview.executeJavaScript = vi.fn().mockResolvedValue({
+      dropped: 0,
+      events: [],
+      ok: true,
+      roomId: '123456',
+      status: 'watching',
+      url: 'https://live.douyin.com/123456'
+    })
+
+    act(() => driveBrowser({ action: 'watch', requestId: 'watch-1', watch: { live: 'start', maxEvents: 25 } }))
+
+    await waitFor(() => expect(completeWatch).toHaveBeenCalled())
+    expect(webview.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('__hermesLiveWatch'), false)
+    expect(completeWatch).toHaveBeenCalledWith({
+      requestId: 'watch-1',
+      result: expect.objectContaining({
+        events: [],
+        ok: true,
+        roomId: '123456',
+        sessionId: 'session-1',
+        status: 'watching'
+      }),
+      sessionId: 'session-1'
     })
   })
 

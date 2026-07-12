@@ -252,6 +252,62 @@ describe('usePreviewRouting', () => {
     expect(JSON.parse(response.text)).toEqual({ ok: true, snapshot })
   })
 
+  it('routes live watch requests through the active webview and returns a fresh snapshot', async () => {
+    const requestGateway = vi.fn().mockResolvedValue({})
+    const watchResult = {
+      dropped: 0,
+      events: [],
+      ok: true,
+      sessionId: 'session-1',
+      status: 'watching',
+      url: 'https://live.douyin.com/123'
+    }
+    const snapshot = {
+      capturedAt: 123,
+      elements: [],
+      headings: [],
+      ok: true,
+      sessionId: 'session-1',
+      tables: [],
+      text: '直播评论',
+      title: '抖音直播',
+      url: 'https://live.douyin.com/123'
+    }
+    const watch = vi.fn().mockResolvedValue(watchResult)
+    window.hermesDesktop.browser = {
+      ...window.hermesDesktop.browser,
+      navigate: vi.fn().mockResolvedValue(undefined),
+      open: vi.fn().mockResolvedValue(undefined),
+      snapshot: vi.fn().mockResolvedValue(snapshot),
+      watch
+    }
+    render(
+      <PreviewRoutingHarness
+        onEvent={handler => {
+          handleEvent = handler
+        }}
+        requestGateway={requestGateway}
+      />
+    )
+
+    act(() =>
+      handleEvent({
+        payload: {
+          operation: 'watch',
+          payload: { live: 'poll', maxEvents: 25 },
+          request_id: 'browser-watch'
+        },
+        session_id: 'session-1',
+        type: 'browser.request'
+      })
+    )
+
+    await waitFor(() => expect(requestGateway).toHaveBeenCalled())
+    expect(watch).toHaveBeenCalledWith({ live: 'poll', maxEvents: 25 }, 'session-1')
+    const response = JSON.parse(requestGateway.mock.calls[0][1].text)
+    expect(response).toEqual({ ok: true, snapshot, watch: watchResult })
+  })
+
   it('rejects browser requests for an inactive session without touching its webview', async () => {
     const requestGateway = vi.fn().mockResolvedValue({})
     const snapshot = vi.fn()

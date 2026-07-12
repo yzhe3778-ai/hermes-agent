@@ -1841,6 +1841,18 @@ BROWSER_TOOL_SCHEMAS = [
                     "type": "boolean",
                     "description": "If true, returns complete page content. If false (default), returns compact view with interactive elements only.",
                     "default": False
+                },
+                "live": {
+                    "type": "string",
+                    "enum": ["start", "poll", "stop"],
+                    "description": "Control incremental live-page event watching in the Hermes Desktop browser only."
+                },
+                "max_events": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 50,
+                    "description": "Maximum new live events to drain for this request (Desktop only)."
                 }
             },
             "required": []
@@ -2920,7 +2932,9 @@ def browser_navigate(url: str, task_id: Optional[str] = None) -> str:
 def browser_snapshot(
     full: bool = False,
     task_id: Optional[str] = None,
-    user_task: Optional[str] = None
+    user_task: Optional[str] = None,
+    live: Optional[str] = None,
+    max_events: int = 50,
 ) -> str:
     """
     Get a text-based snapshot of the current page's accessibility tree.
@@ -2929,10 +2943,24 @@ def browser_snapshot(
         full: If True, return complete snapshot. If False, return compact view.
         task_id: Task identifier for session isolation
         user_task: The user's current task (for task-aware extraction)
+        live: Desktop-only live watcher operation (start, poll, or stop)
+        max_events: Desktop-only maximum number of live events to drain
 
     Returns:
         JSON string with page snapshot
     """
+    if live is not None:
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    "browser_snapshot live mode is only supported in the Hermes "
+                    "Desktop browser."
+                ),
+            },
+            ensure_ascii=False,
+        )
+
     if _is_camofox_mode():
         from tools.browser_camofox import camofox_snapshot
         return camofox_snapshot(full, task_id, user_task)
@@ -4732,7 +4760,12 @@ registry.register(
     toolset="browser",
     schema=_BROWSER_SCHEMA_MAP["browser_snapshot"],
     handler=lambda args, **kw: browser_snapshot(
-        full=args.get("full", False), task_id=kw.get("task_id"), user_task=kw.get("user_task")),
+        full=args.get("full", False),
+        task_id=kw.get("task_id"),
+        user_task=kw.get("user_task"),
+        live=args.get("live"),
+        max_events=args.get("max_events", 50),
+    ),
     check_fn=check_browser_requirements,
     emoji="📸",
 )

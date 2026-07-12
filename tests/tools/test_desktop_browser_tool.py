@@ -2,6 +2,8 @@ import json
 
 import pytest
 
+import tools.desktop_browser_tool as desktop_browser_tool
+from tools.browser_tool import BROWSER_TOOL_SCHEMAS, browser_snapshot
 from tools.desktop_browser_tool import (
     DesktopBrowserProtocolError,
     build_desktop_browser_action,
@@ -42,6 +44,102 @@ def _snapshot():
         "title": "抖音商家后台",
         "url": "https://fxg.jinritemai.com/im",
     }
+
+
+def test_browser_snapshot_schema_exposes_bounded_desktop_live_options():
+    schema = next(item for item in BROWSER_TOOL_SCHEMAS if item["name"] == "browser_snapshot")
+    properties = schema["parameters"]["properties"]
+
+    assert properties["live"] == {
+        "type": "string",
+        "enum": ["start", "poll", "stop"],
+        "description": "Control incremental live-page event watching in the Hermes Desktop browser only.",
+    }
+    assert properties["max_events"] == {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100,
+        "default": 50,
+        "description": "Maximum new live events to drain for this request (Desktop only).",
+    }
+
+
+def test_non_desktop_browser_snapshot_rejects_live_without_running_backend(monkeypatch):
+    monkeypatch.setattr(
+        "tools.browser_tool._run_browser_command",
+        lambda *_args, **_kwargs: pytest.fail("live must not fall through to a non-Desktop backend"),
+    )
+
+    result = json.loads(browser_snapshot(live="poll", max_events=7))
+
+    assert result["success"] is False
+    assert "only supported in the Hermes Desktop browser" in result["error"]
+
+
+def test_desktop_live_request_validation_applies_defaults_and_bounds():
+    validate = desktop_browser_tool.validate_desktop_browser_live_request
+
+    assert validate("start", None) == ("start", 50)
+    assert validate("poll", 1) == ("poll", 1)
+    assert validate("stop", 100) == ("stop", 100)
+
+    for live, max_events in (("stream", 50), ("poll", 0), ("poll", 101), ("poll", True)):
+        with pytest.raises(DesktopBrowserProtocolError):
+            validate(live, max_events)
+
+
+def test_desktop_live_result_is_redacted_truncated_and_event_bounded(monkeypatch):
+    secret = "live-event-secret"
+    redaction_inputs = []
+
+    def fake_redact(value):
+        redaction_inputs.append(value)
+        return json.loads(json.dumps(value, ensure_ascii=False).replace(secret, "[redacted]"))
+
+    monkeypatch.setattr("tools.browser_tool._redact_browser_output", fake_redact)
+    raw = {
+        "ok": True,
+        "status": "watching",
+        "url": f"https://live.douyin.com/123?token={secret}",
+        "roomId": "123",
+        "dropped": 4,
+        "events": [
+            {
+                "eventId": f"event-{index}",
+                "kind": "comment",
+                "userName": "用" * 250,
+                "text": secret + ("文" * 2_100),
+                "observedAt": 123 + index,
+                "sequence": index + 1,
+                "cookie": "must-not-reach-the-model",
+            }
+            for index in range(3)
+        ],
+    }
+
+    result = desktop_browser_tool.normalize_desktop_browser_live_result(raw, max_events=2)
+
+    assert result["live_watch"] == {
+        "ok": True,
+        "status": "watching",
+        "url": result["live_watch"]["url"],
+        "roomId": "123",
+        "dropped": 4,
+    }
+    assert len(result["live_events"]) == 2
+    assert len(result["live_events"][0]["userName"]) == 200
+    assert len(result["live_events"][0]["text"]) <= 2_000
+    assert set(result["live_events"][0]) == {
+        "eventId",
+        "kind",
+        "userName",
+        "text",
+        "observedAt",
+        "sequence",
+    }
+    assert secret not in str(result)
+    assert redaction_inputs
+    assert "must-not-reach-the-model" not in str(result)
 
 
 def test_snapshot_uses_stable_refs_and_drops_form_values():

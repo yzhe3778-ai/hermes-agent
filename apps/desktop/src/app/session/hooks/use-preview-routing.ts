@@ -256,6 +256,26 @@ export function usePreviewRouting({
           return
         }
 
+        if (operation === 'watch') {
+          const live = payload.live
+          const maxEvents = payload.maxEvents
+
+          if (!browser.watch || !browser.snapshot || !['poll', 'start', 'stop'].includes(String(live))) {
+            throw new Error('Desktop browser live watch request is invalid')
+          }
+          if (maxEvents !== undefined && (!Number.isInteger(maxEvents) || Number(maxEvents) < 1 || Number(maxEvents) > 100)) {
+            throw new Error('Desktop browser live watch maxEvents is invalid')
+          }
+
+          const watch = await browser.watch(
+            { live: live as 'poll' | 'start' | 'stop', ...(maxEvents === undefined ? {} : { maxEvents: Number(maxEvents) }) },
+            sessionId
+          )
+          await respond({ ok: true, snapshot: await browser.snapshot(sessionId), watch })
+
+          return
+        }
+
         if (operation === 'navigate') {
           const url = typeof payload.url === 'string' ? payload.url : ''
 

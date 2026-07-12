@@ -6785,6 +6785,7 @@ let browserRailState = {
 
 const pendingBrowserSnapshots = new Map()
 const pendingBrowserActions = new Map()
+const pendingBrowserWatches = new Map()
 
 function settleBrowserSnapshot(requestId, result, error = null) {
   const pending = pendingBrowserSnapshots.get(requestId)
@@ -6813,6 +6814,25 @@ function settleBrowserAction(requestId, result, error = null) {
   }
 
   pendingBrowserActions.delete(requestId)
+  clearTimeout(pending.timer)
+
+  if (error) {
+    pending.reject(error)
+  } else {
+    pending.resolve(result)
+  }
+
+  return true
+}
+
+function settleBrowserWatch(requestId, result, error = null) {
+  const pending = pendingBrowserWatches.get(requestId)
+
+  if (!pending) {
+    return false
+  }
+
+  pendingBrowserWatches.delete(requestId)
   clearTimeout(pending.timer)
 
   if (error) {
@@ -6903,6 +6923,39 @@ ipcMain.handle('hermes:browser:actionResult', (_event, payload) => {
   }
 
   return { ok: settleBrowserAction(requestId, payload.result || null) }
+})
+
+ipcMain.handle('hermes:browser:watch', (event, watch, sessionId) => {
+  const requestId = crypto.randomUUID()
+  const key = optionalBrowserSessionKey(sessionId)
+
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      settleBrowserWatch(
+        requestId,
+        null,
+        new Error(`Browser live watch timed out for session ${key || 'current'}`)
+      )
+    }, BROWSER_SNAPSHOT_TIMEOUT_MS)
+
+    pendingBrowserWatches.set(requestId, { reject, resolve, timer })
+    event.sender.send('hermes:browser:drive', {
+      action: 'watch',
+      requestId,
+      watch: watch && typeof watch === 'object' ? watch : null,
+      ...(key ? { sessionId: key } : {})
+    })
+  })
+})
+
+ipcMain.handle('hermes:browser:watchResult', (_event, payload) => {
+  const requestId = payload && typeof payload === 'object' ? payload.requestId : null
+
+  if (typeof requestId !== 'string' || !requestId) {
+    return { ok: false }
+  }
+
+  return { ok: settleBrowserWatch(requestId, payload.result || null) }
 })
 
 ipcMain.handle('hermes:browser:snapshot', (event, sessionId) => {

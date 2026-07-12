@@ -547,6 +547,70 @@ def _desktop_snapshot(*, text="查看视频", tag="a", href="https://www.douyin.
     }
 
 
+def test_desktop_browser_callback_live_poll_uses_watch_and_refreshes_snapshot_refs(monkeypatch):
+    sid = "desktop-browser-live-test"
+    monkeypatch.setitem(server._sessions, sid, {"session_key": "desktop-key", "source": "desktop"})
+    requests = []
+
+    def fake_block(event, owner_sid, payload, timeout=300):
+        requests.append((event, owner_sid, dict(payload), timeout))
+        if payload["operation"] == "watch":
+            return json.dumps(
+                {
+                    "ok": True,
+                    "snapshot": _desktop_snapshot(text="直播详情", tag="button", href=""),
+                    "watch": {
+                        "ok": True,
+                        "status": "watching",
+                        "url": "https://live.douyin.com/123",
+                        "roomId": "123",
+                        "events": [
+                            {
+                                "eventId": "comment-1",
+                                "kind": "comment",
+                                "userName": "Alice",
+                                "text": "你好",
+                                "observedAt": 123,
+                                "sequence": 1,
+                            }
+                        ],
+                        "dropped": 0,
+                    },
+                }
+            )
+        if payload["operation"] == "action":
+            return json.dumps(
+                {
+                    "action": {"action": "click", "ok": True},
+                    "ok": True,
+                    "snapshot": _desktop_snapshot(text="直播详情", tag="button", href=""),
+                }
+            )
+        raise AssertionError(payload)
+
+    monkeypatch.setattr(server, "_block", fake_block)
+    callback = server._agent_cbs(sid)["desktop_browser_callback"]
+
+    result = callback("browser_snapshot", {"live": "poll", "max_events": 2})
+    action_result = callback("browser_click", {"ref": "@e0"})
+
+    assert result["success"] is True
+    assert result["live_watch"] == {
+        "ok": True,
+        "status": "watching",
+        "url": "https://live.douyin.com/123",
+        "roomId": "123",
+        "dropped": 0,
+    }
+    assert result["live_events"][0]["eventId"] == "comment-1"
+    assert action_result["success"] is True
+    assert requests[0][2] == {
+        "operation": "watch",
+        "payload": {"live": "poll", "maxEvents": 2},
+    }
+    assert requests[1][2]["payload"]["action"]["target"]["text"] == "直播详情"
+
+
 def test_desktop_browser_callback_reads_and_acts_against_same_webview(monkeypatch):
     sid = "desktop-browser-test"
     monkeypatch.setitem(server._sessions, sid, {"session_key": "desktop-key", "source": "desktop"})
@@ -610,6 +674,49 @@ def test_desktop_browser_callback_requires_approval_before_douyin_button_click(m
     assert result["success"] is False
     assert "BLOCKED" in result["error"]
     assert [request["operation"] for request in requests] == ["snapshot"]
+
+
+def test_approved_desktop_browser_write_runs_guard_and_records_success(monkeypatch):
+    sid = "desktop-browser-write-guard-test"
+    monkeypatch.setitem(server._sessions, sid, {"session_key": "desktop-key", "source": "desktop"})
+    calls = []
+
+    class FakeGuard:
+        def check(self, action, session_key):
+            calls.append(("check", action["kind"], session_key))
+
+        def record_failure(self, action, session_key, error):
+            calls.append(("failure", action["kind"], session_key, type(error).__name__))
+
+        def record_success(self, action, session_key):
+            calls.append(("success", action["kind"], session_key))
+
+    def fake_block(_event, _owner_sid, payload, timeout=300):
+        if payload["operation"] == "snapshot":
+            return json.dumps({"ok": True, "snapshot": _desktop_snapshot(text="发布", tag="button", href="")})
+        if payload["operation"] == "action":
+            return json.dumps(
+                {
+                    "action": {"action": "click", "ok": True},
+                    "ok": True,
+                    "snapshot": _desktop_snapshot(text="已发布", tag="button", href=""),
+                }
+            )
+        raise AssertionError(payload)
+
+    monkeypatch.setattr(server, "_block", fake_block)
+    monkeypatch.setattr(server, "_request_desktop_browser_approval", lambda *_args: True)
+    monkeypatch.setattr(server, "_desktop_browser_write_guard", FakeGuard())
+    callback = server._agent_cbs(sid)["desktop_browser_callback"]
+
+    callback("browser_snapshot", {})
+    result = callback("browser_click", {"ref": "@e0"})
+
+    assert result["success"] is True
+    assert calls == [
+        ("check", "click", "desktop-key"),
+        ("success", "click", "desktop-key"),
+    ]
 
 
 def test_non_desktop_tui_callbacks_do_not_hijack_browser_tools(monkeypatch):
@@ -6885,17 +6992,20 @@ def test_browser_manage_connect_default_local_reports_launch_hint(monkeypatch):
         resp["result"]["messages"][0]
         == "Chromium-family browser isn't running with remote debugging — attempting to launch..."
     )
+    messages = resp["result"]["messages"]
     assert any(
-        "No supported Chromium-family browser executable was found" in line
-        for line in resp["result"]["messages"]
+        "Start a Chromium-family browser with remote debugging, then retry /browser connect:" in line
+        or "No supported Chromium-family browser executable was found" in line
+        for line in messages
     )
-    assert any(
-        "--remote-debugging-port=9222" in line for line in resp["result"]["messages"]
+    assert any("--remote-debugging-port=9222" in line for line in messages)
+    assert (
+        messages[-1]
+        == "Browser not connected — start a Chromium-family browser with remote debugging and retry /browser connect"
     )
     assert "BROWSER_CDP_URL" not in os.environ
     progress = [p["message"] for evt, p in emitted if evt == "browser.progress"]
     assert progress == resp["result"]["messages"]
-
 
 def test_browser_manage_connect_no_session_skips_progress_events(monkeypatch):
     """Without a session_id the TUI prints messages from the response;

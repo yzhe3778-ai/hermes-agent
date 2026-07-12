@@ -25,7 +25,8 @@ const AGENT_ACTION_LABELS = {
   navigate: 'Navigate',
   open: 'Open',
   reload: 'Reload',
-  snapshot: 'Snapshot'
+  snapshot: 'Snapshot',
+  watch: 'Watch'
 }
 
 type BrowserWebview = HTMLElement & {
@@ -104,6 +105,22 @@ interface BrowserActionResult {
   target?: BrowserActionTarget
   title?: string
   url?: string
+  error?: string
+}
+
+interface BrowserWatchRequest {
+  live: 'poll' | 'start' | 'stop'
+  maxEvents?: number
+}
+
+interface BrowserWatchResult {
+  dropped: number
+  events: Array<{ eventId: string; kind: string; observedAt: number; sequence: number; text: string; userName: string }>
+  ok: boolean
+  sessionId: string
+  status: string
+  url: string
+  roomId?: string
   error?: string
 }
 
@@ -219,6 +236,161 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
     url: location.href
   }
 })()`
+
+export function browserLiveWatchScript(request: { live: 'poll' | 'start' | 'stop'; maxEvents?: number }): string {
+  return `(() => {
+  const request = ${JSON.stringify(request)}
+  const CONTAINER_SELECTOR = [
+    '[data-e2e="live-chat-list"]',
+    '[data-e2e="live-chatroom"]',
+    '[data-e2e="live-room-chat-list"]',
+    '[aria-label*="公屏"]'
+  ].join(',')
+  const EVENT_SELECTOR = [
+    '[data-e2e="live-chat-message"]',
+    '[data-e2e="live-chat-item"]',
+    '[data-e2e="live-comment-item"]',
+    '[data-message-id]'
+  ].join(',')
+  const USER_SELECTOR = [
+    '[data-e2e="live-chat-user-name"]',
+    '[data-e2e="live-user-name"]',
+    '[data-e2e="message-user-name"]'
+  ].join(',')
+  const TEXT_SELECTOR = [
+    '[data-e2e="live-chat-message-text"]',
+    '[data-e2e="live-comment-text"]',
+    '[data-e2e="message-text"]'
+  ].join(',')
+  const clean = value => String(value || '').replace(/\\s+/g, ' ').trim()
+  const clip = (value, max) => clean(value).slice(0, max)
+  const hash = value => {
+    let result = 2166136261
+    for (let index = 0; index < value.length; index += 1) {
+      result ^= value.charCodeAt(index)
+      result = Math.imul(result, 16777619)
+    }
+    return (result >>> 0).toString(36)
+  }
+  const roomId = () => location.pathname.split('/').filter(Boolean)[0] || undefined
+  const eventKind = (element, text) => {
+    const marker = clean(element.getAttribute('data-e2e')).toLowerCase()
+    if (marker.includes('gift') || /送出|礼物/.test(text)) return 'gift'
+    if (marker.includes('follow') || text.includes('关注了主播')) return 'follow'
+    if (marker.includes('enter') || text.includes('进入直播间')) return 'enter'
+    if (marker.includes('system')) return 'system'
+    if (marker.includes('comment') || marker.includes('chat-message')) return 'comment'
+    return 'unknown'
+  }
+  const parseEvent = element => {
+    const rawUserName = clean(element.querySelector(USER_SELECTOR)?.textContent)
+    const explicitText = clean(element.querySelector(TEXT_SELECTOR)?.textContent)
+    const wholeText = clean(element.textContent)
+    const rawText =
+      explicitText || (rawUserName && wholeText.startsWith(rawUserName) ? clean(wholeText.slice(rawUserName.length)) : wholeText)
+    if (!rawText) return null
+    const kind = eventKind(element, rawText)
+    const sourceId = element.getAttribute('data-message-id') || element.id || ''
+    const fingerprint = [sourceId, kind, rawUserName, rawText].join('|')
+    return {
+      eventId: 'douyin-' + hash(fingerprint),
+      kind,
+      text: clip(rawText, 2000),
+      userName: clip(rawUserName, 200)
+    }
+  }
+  const eventElements = root => {
+    const elements = []
+    if (root instanceof Element && root.matches(EVENT_SELECTOR)) elements.push(root)
+    if (root instanceof Element || root instanceof DocumentFragment) elements.push(...root.querySelectorAll(EVENT_SELECTOR))
+    return Array.from(new Set(elements))
+  }
+  const response = (state, extra = {}) => ({
+    dropped: state?.dropped || 0,
+    events: [],
+    ok: true,
+    roomId: roomId(),
+    status: state?.status || 'stopped',
+    url: location.href,
+    ...extra
+  })
+  const previous = globalThis.__hermesLiveWatch
+
+  if (request.live === 'start') {
+    previous?.observer?.disconnect?.()
+    const container = document.querySelector(CONTAINER_SELECTOR)
+    if (!container) {
+      globalThis.__hermesLiveWatch = undefined
+      return response(undefined, { error: 'Douyin live event container was not found', ok: false, status: 'no-container' })
+    }
+    const state = {
+      dropped: 0,
+      nextSequence: 1,
+      observer: null,
+      queue: [],
+      seen: new Set(),
+      startedAt: Date.now(),
+      status: 'watching',
+      url: location.href
+    }
+    const remember = eventId => {
+      state.seen.add(eventId)
+      if (state.seen.size > 2000) state.seen.delete(state.seen.values().next().value)
+    }
+    for (const element of eventElements(container)) {
+      const event = parseEvent(element)
+      if (event) remember(event.eventId)
+    }
+    const enqueue = element => {
+      const event = parseEvent(element)
+      if (!event || state.seen.has(event.eventId)) return
+      remember(event.eventId)
+      state.queue.push({ ...event, observedAt: Date.now(), sequence: state.nextSequence++ })
+      if (state.queue.length > 500) {
+        state.queue.shift()
+        state.dropped += 1
+      }
+    }
+    state.observer = new MutationObserver(records => {
+      for (const record of records) {
+        if (record.type === 'characterData') {
+          const element = record.target.parentElement?.closest(EVENT_SELECTOR)
+          if (element && container.contains(element)) enqueue(element)
+          continue
+        }
+        for (const node of record.addedNodes) {
+          for (const element of eventElements(node)) enqueue(element)
+        }
+      }
+    })
+    state.observer.observe(container, { characterData: true, childList: true, subtree: true })
+    globalThis.__hermesLiveWatch = state
+    return response(state)
+  }
+
+  if (request.live === 'stop') {
+    previous?.observer?.disconnect?.()
+    if (previous) {
+      previous.queue.length = 0
+      previous.seen.clear()
+      previous.status = 'stopped'
+    }
+    globalThis.__hermesLiveWatch = undefined
+    return response(undefined)
+  }
+
+  if (!previous) return response(undefined, { error: 'Live watcher is not running', ok: false })
+  if (previous.url !== location.href) {
+    previous.observer?.disconnect?.()
+    previous.queue.length = 0
+    previous.seen.clear()
+    previous.status = 'url-changed'
+    return response(previous, { error: 'Page URL changed; start a new live watcher', ok: false, status: 'url-changed' })
+  }
+  const maxEvents = Math.min(100, Math.max(1, Number(request.maxEvents) || 50))
+  return response(previous, { events: previous.queue.splice(0, maxEvents) })
+})()`
+}
 
 export function browserActionScript(action: BrowserDomActionPayload): string {
   return `(async () => {
@@ -621,6 +793,40 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     [sessionId]
   )
 
+  const completeWatchRequest = useCallback(
+    async (watch: BrowserWatchRequest | undefined, requestId?: string) => {
+      const webview = webviewRef.current
+      let result: BrowserWatchResult
+
+      try {
+        if (!watch?.live) {
+          throw new Error('Browser live watch payload is missing')
+        }
+        if (!webview?.executeJavaScript) {
+          throw new Error('Browser webview live watch API is unavailable')
+        }
+        const raw = await webview.executeJavaScript(browserLiveWatchScript(watch), false)
+        if (!raw || typeof raw !== 'object') {
+          throw new Error('Browser live watch returned no data')
+        }
+        result = { ...(raw as Omit<BrowserWatchResult, 'sessionId'>), sessionId }
+      } catch (error) {
+        result = {
+          dropped: 0,
+          events: [],
+          error: error instanceof Error ? error.message : String(error),
+          ok: false,
+          sessionId,
+          status: 'error',
+          url: webview?.getURL?.() || currentUrl
+        }
+      }
+
+      void window.hermesDesktop?.browser?.completeWatch?.({ requestId, result, sessionId })
+    },
+    [currentUrl, sessionId]
+  )
+
   const toggleDevTools = useCallback(() => {
     const webview = webviewRef.current
 
@@ -792,6 +998,12 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
       return
     }
 
+    if (driveCommand.action === 'watch') {
+      void completeWatchRequest(driveCommand.watch, driveCommand.requestId)
+
+      return
+    }
+
     const webview = webviewRef.current
 
     if (!webview) {
@@ -805,7 +1017,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     } else if (driveCommand.action === 'goForward') {
       webview.goForward?.()
     }
-  }, [completeActionRequest, completeSnapshotRequest, driveCommand, reload, sessionId])
+  }, [completeActionRequest, completeSnapshotRequest, completeWatchRequest, driveCommand, reload, sessionId])
 
   const activeDriveCommand = driveCommand?.sessionId === sessionId ? driveCommand : null
   const agentActionLabel = activeDriveCommand ? AGENT_ACTION_LABELS[activeDriveCommand.action] : null
