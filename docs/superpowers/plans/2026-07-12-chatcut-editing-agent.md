@@ -473,17 +473,17 @@ Update `chatcut-editing/SKILL.md` to require `chatcut_secure_import` for every l
 Run:
 
 ```bash
-./venv/bin/python -m hermes_cli.main -p editing-agent skills list | rg 'chatcut-editing'
-./venv/bin/python -m hermes_cli.main -p editing-agent tools list | rg 'chatcut_secure_import'
-./venv/bin/python -c 'from pathlib import Path; import yaml; p=Path("/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/config.yaml"); c=yaml.safe_load(p.read_text()); assert c["mcp_servers"]["chatcut"]["url"] == "https://api.chatcut.io/api/external-mcp/mcp"; print("PASS chatcut_config_static=true")'
+HERMES_HOME="/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home" ./.venv/bin/python -m hermes_cli.main -p editing-agent skills list | rg 'chatcut-editing'
+HERMES_HOME="/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home" ./.venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/verify_static_registration.py"
+./.venv/bin/python -c 'from pathlib import Path; import yaml; p=Path("/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/config.yaml"); c=yaml.safe_load(p.read_text(encoding="utf-8")); assert c["mcp_servers"]["chatcut"]["url"] == "https://api.chatcut.io/api/external-mcp/mcp"; print("PASS chatcut_config_static=true")'
 ```
 
-This is static discovery only. Do not run `mcp test` or reauthenticate against the long-lived profile; the only active live MCP test is Task 11 with the temporary `HERMES_HOME`.
+This is static discovery only. The dedicated verifier asserts the exact `chatcut_secure_import` registry entry and `chatcut_secure` toolset without running MCP discovery. Do not use `tools list` as exact tool-registration evidence, run `mcp test`, or reauthenticate against the long-lived profile; the only active live MCP test is Task 11 with the temporary `HERMES_HOME`.
 
 Do not place synthetic tokens or signed URLs into a long-lived profile conversation. Test both guards only through the plugin's temporary-home/fake-transport pytest cases:
 
 ```bash
-HERMES_HOME="/tmp/chatcut-secure-guard-unit-home" ./venv/bin/python -m pytest -q \
+HERMES_HOME="/tmp/chatcut-secure-guard-unit-home" ./.venv/bin/python -m pytest -q \
   "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_secure_import.py" \
   -k 'raw_import_guard or signed_secret_guard or internal_dispatch'
 ```
@@ -532,13 +532,13 @@ HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python "/tmp
   --source-path "$SOURCE_PATH" \
   --config "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/config.yaml" \
   --report "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/signed-origin-discovery.json"
-HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent tools list | rg 'chatcut_secure_import'
+./.venv/bin/python "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/verify_static_registration.py" --hermes-home "/tmp/hermes-chatcut-secure-e2e/hermes-home"
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -c 'from pathlib import Path; import yaml; p=Path("/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/config.yaml"); origins=yaml.safe_load(p.read_text())["plugins"]["entries"]["chatcut-secure-import"]["allowed_signed_upload_origins"]; assert origins and all(x.startswith("https://") for x in origins); print(f"PASS signed_origin_reload origins={len(origins)}")'
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent chat -q \
   "读取 workspace/chatcut-smoke-test/signed-origin-discovery.json 的安全 projectId 和 sourcePath；在已重启并重新加载配置的临时 profile 中调用 chatcut_secure_import 导入该素材，创建 1080x1920 时间线，插入素材并读回验证。只把无密钥证据写到 workspace/chatcut-smoke-test/verification.md，不创建新项目，不导出，不改源文件。"
 ```
 
-Expected discovery stdout: `PASS signed_origin_discovery public_https=true config_scope=temp secrets_persisted=0 bytes_uploaded=0`; the next fresh Hermes process prints `PASS signed_origin_reload origins=1` or the actual positive count. The discovery process must shut down its MCP loop before exit; the subsequent `tools list` is the required process restart/reload. The OAuth browser flow and all origin/config state remain under `/tmp/hermes-chatcut-secure-e2e/hermes-home`. Require `uploadState: complete`, `remoteReady: true`, a durable timeline item, and a clean `app.chatcut.io` editor URL with no token/query secret. No command in this step may use the long-lived Hermes Dev home.
+Expected discovery stdout: `PASS signed_origin_discovery public_https=true config_scope=temp secrets_persisted=0 bytes_uploaded=0`; the next fresh Hermes process prints the static registration PASS plus `PASS signed_origin_reload origins=1` or the actual positive count. The discovery process must shut down its MCP loop before exit; the subsequent dedicated registry verifier is the required process restart/reload and does not start MCP or OAuth. The OAuth browser flow and all origin/config state remain under `/tmp/hermes-chatcut-secure-e2e/hermes-home`. Require `uploadState: complete`, `remoteReady: true`, a durable timeline item, and a clean `app.chatcut.io` editor URL with no token/query secret. No command in this step may use the long-lived Hermes Dev home.
 
 - [ ] **Step 3: Prove source integrity and state zero-secret**
 
@@ -676,13 +676,13 @@ Expected pytest lines: `5 passed` and `2 passed`; sync line: `PASS temp_profile_
 Verify isolation:
 
 ```bash
-./venv/bin/python -m hermes_cli.main -p editing-agent plugins list --plain | rg '^chatcut-multicam-sync\b'
-if ./venv/bin/python -m hermes_cli.main plugins list --plain | rg -q '^chatcut-multicam-sync\b'; then exit 1; fi
+HERMES_HOME="/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home" ./.venv/bin/python -m hermes_cli.main -p editing-agent plugins list --plain | rg '^chatcut-multicam-sync\b'
+if HERMES_HOME="/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home" ./.venv/bin/python -m hermes_cli.main plugins list --plain | rg -q '^chatcut-multicam-sync\b'; then exit 1; fi
 for profile_dir in "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles"/*; do
   test -d "$profile_dir" || continue
   profile_name=$(basename "$profile_dir")
   test "$profile_name" = "editing-agent" && continue
-  if ./venv/bin/python -m hermes_cli.main -p "$profile_name" plugins list --plain | rg -q '^chatcut-multicam-sync\b'; then exit 1; fi
+  if HERMES_HOME="/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home" ./.venv/bin/python -m hermes_cli.main -p "$profile_name" plugins list --plain | rg -q '^chatcut-multicam-sync\b'; then exit 1; fi
 done
 echo 'PASS multicam_isolation editing_agent=true default=false other_profiles=false'
 ```
