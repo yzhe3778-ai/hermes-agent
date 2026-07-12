@@ -16,12 +16,72 @@ Success means the agent can discover its ChatCut instructions and MCP tools, aut
 
 ## Architecture
 
-The integration has two profile-local parts:
+The integration has three profile-local parts:
 
 1. A `chatcut-editing` skill containing the editing workflow, supported operations, local import guidance, verification rules, and Hermes-specific editor handoff.
 2. A profile-scoped remote MCP registration for `https://api.chatcut.io/api/external-mcp/mcp`, authenticated through Hermes' supported OAuth path.
+3. A `chatcut-secure-import` plugin that consumes short-lived import credentials inside the host process and exposes only a secret-free local import tool.
 
-The skill is the operating policy. The remote MCP provides structured project and timeline operations. Local media import uses the smallest supported ChatCut upload or CLI route available in the Hermes runtime. The editor opens through Hermes' browser surface or a clean external URL; Codex-only boot-token and in-app-browser conventions are excluded.
+The skill is the operating policy. The remote MCP provides structured project and timeline operations. Local media import uses the profile-local secure plugin described below. The editor opens through Hermes' browser surface or a clean external URL; Codex-only boot-token and in-app-browser conventions are excluded.
+
+## Approved expansion: secure import and Codex-parity closure
+
+Approved on 2026-07-12 after the first live Hermes smoke test proved MCP discovery and project creation but also proved that raw `import_media` results are persisted in conversation state. This section expands the approved implementation. Where it differs from the earlier minimal-import wording, this section controls.
+
+The target is functional parity with the installed Codex ChatCut experience for `editing-agent`: the same editing outcome must be available through Hermes even when the host-specific implementation differs. Parity is not established by tool enumeration alone. Each capability must have either durable read-back evidence, a non-mutating schema/availability proof where execution would spend credits, or an explicitly tested Hermes adapter. Unsupported behavior remains a named gap; it must not be presented as complete.
+
+### Profile-local secure-import plugin
+
+Add a third profile-local component at `editing-agent/plugins/chatcut-secure-import/`. It registers a single model-facing `chatcut_secure_import` tool and a `pre_tool_call` policy hook. The tool accepts only non-secret inputs such as `projectId`, an absolute local `sourcePath`, and import options. It never accepts an OAuth token, import token, import endpoint, presigned URL, or arbitrary request headers.
+
+`register(ctx)` retains the host-supplied `PluginContext` in the handler closure. The handler calls the already authenticated `mcp_chatcut_import_media` tool internally through `ctx.dispatch_tool()` to create an import session. The returned short-lived token and endpoint are parsed and consumed in process memory only. They must never be returned to the model, passed to a shell command, placed in argv or environment variables, written to a temp/status file, or included in logs or exceptions. Internal registry dispatch is required; re-entering the agent loop to ask the model to call raw `import_media` is forbidden.
+
+The plugin performs registration and upload itself with `httpx`, which is already a pinned Hermes dependency. It posts the import protocol to the authenticated endpoint and streams file bytes directly from a read-only file handle. For multipart uploads it requests bounded batches of part URLs, streams each byte range, retains only the ETag and part number required for completion, and then completes the upload. It must not buffer the whole source in memory. Redirects are disabled. Import and signed-upload origins are exact allow-lists in profile plugin configuration; URLs must be HTTPS, must come from the current authenticated import response, and must reject user-controlled/private-network targets. Token, endpoint, query string, request headers, and signed URLs are redacted before any error crosses the handler boundary.
+
+The model-facing success result is limited to this stable schema:
+
+```json
+{
+  "ok": true,
+  "projectId": "project UUID",
+  "assetId": "asset UUID",
+  "sourcePath": "/absolute/read-only/source/path",
+  "sourceSha256": "hex digest",
+  "bytesUploaded": 123,
+  "uploadState": "complete",
+  "remoteReady": true,
+  "transcriptionState": "not_requested_or_pending",
+  "warnings": []
+}
+```
+
+Failure results contain only `ok`, `stage`, a stable `code`, a redacted human message, and `retryable`. They never echo a raw upstream response. A registered placeholder is not reported as a completed import; `uploadState: "complete"` and `remoteReady: true` require upload completion plus ChatCut read-back.
+
+Before reading a source, the plugin resolves the real path, requires a regular non-symlink file under a configured source root, checks the allowed media type and size, opens it read-only, and hashes the exact bytes it uploads. Any compatible-media normalization is a clean-room implementation using the user's system `ffprobe`/`ffmpeg` into a plugin-owned temporary directory; secrets never enter those commands and the original remains untouched.
+
+### Raw-tool and signed-URL guards
+
+The `pre_tool_call` hook blocks every model-originated raw ChatCut import-session call, including the canonical `mcp_chatcut_import_media` name and sanitized aliases, and directs the agent to `chatcut_secure_import`. The internal `PluginContext.dispatch_tool()` path is not model-originated and therefore remains usable by the plugin.
+
+The same hook rejects any model-originated tool arguments containing an import bearer token, an `Authorization: Bearer` header, or signed-upload markers such as `X-Amz-Signature`, `X-Amz-Credential`, or `X-Goog-Signature`. This guard applies before terminal, browser, HTTP, file-write, and other registered tools dispatch. It is defense in depth, not a replacement for keeping secrets out of the tool result.
+
+The regression gate is a zero-secret persistence test. A synthetic import response uses a unique canary token and signed URL, completes through a fake HTTP transport, and then scans the test `state.db`, `state.db-wal`, and `state.db-shm` as bytes. No canary, bearer header, signature parameter, import endpoint, or secret-bearing raw response may be present. The live test performs the same pattern-only scan without printing matching content. A non-zero finding is a release blocker.
+
+### Image-generation fallback
+
+Prefer ChatCut's `submit_image` when it is present on the Hermes MCP surface. If it is absent or returns a capability-unavailable error, `editing-agent` may call Hermes' profile-configured `image_generate` tool, save the generated artifact inside its workspace, and import that artifact with `chatcut_secure_import`. The fallback must return a ChatCut `assetId` and pass project read-back before it is considered equivalent. It may not silently change model, resolution, reference-image semantics, safety settings, or cost; those differences are disclosed before generation.
+
+### Multicam limitation and adapter boundary
+
+ChatCut's `multicam_sync` is editor-local: the target project must be open and connected to the user's editor. Hermes must first try the discovered `mcp_chatcut_multicam_sync` path with the clean project URL open in the Hermes browser surface. If the tool is missing from the Hermes surface or cannot reach the open editor, the capability is `PARTIAL`, not `PASS`.
+
+The only acceptable adapter is a narrow profile-local `chatcut_multicam_sync` wrapper that opens or verifies the approved project, dispatches the vendor tool through `PluginContext.dispatch_tool()`, and reads the project back. It must never approximate synchronization by hand-computing source offsets. A reference clip that crosses a cut is split first, matching ChatCut's own constraint. Full parity requires a real two-angle test with aligned audio/lip-sync and durable item positions; until that proof exists, the limitation stays visible in the parity report.
+
+### Licensing constraints
+
+The installed Codex plugin and its `upload-media.mjs`/`@chatcut/skill` helper are behavioral references, not source dependencies. No ChatCut helper source, bundled binary, or specialist-skill prose is copied, vendored, imported, linked, or redistributed unless a compatible license and required notices are first recorded. In particular, a GPL-licensed or license-unclear helper cannot be Hermes' primary import implementation. Optional execution of a separately installed user tool is a future interoperability fallback only and cannot be required for the secure path.
+
+The secure uploader is a clean-room Python implementation based on the authenticated MCP/runtime protocol and uses Hermes' pinned `httpx` dependency. System `ffmpeg`/`ffprobe` may be invoked for media compatibility but are not bundled; their actual build license/configuration must be recorded before distribution. Every clean-room specialist skill must cite its permitted source basis and use original wording.
 
 ## Authentication and secrets
 
@@ -68,3 +128,5 @@ The final report must separate verified successes from unsupported or untested f
 - Cloud or local final export.
 - Changes to Hermes core, global MCP catalogs, or production Hermes profiles.
 - Sharing ChatCut access with other Hermes agents.
+
+These exclusions apply to the initial secure-import proof. The expanded parity audit still inventories export and the other Codex capabilities, ports their operating guidance where licensing permits, and records each as `PASS`, `PARTIAL`, `BLOCKED`, or `UNTESTED`. It does not spend generation credits, launch a full production render, or upload all 39 files without a separate user-authorized test.
