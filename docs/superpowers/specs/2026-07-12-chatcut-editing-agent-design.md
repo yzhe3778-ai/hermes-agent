@@ -34,6 +34,42 @@ The target is functional parity with the installed Codex ChatCut experience for 
 
 Add a third profile-local component at `editing-agent/plugins/chatcut-secure-import/`. It registers a single model-facing `chatcut_secure_import` tool and a `pre_tool_call` policy hook. The tool accepts only non-secret inputs such as `projectId`, an absolute local `sourcePath`, and import options. It never accepts an OAuth token, import token, import endpoint, presigned URL, or arbitrary request headers.
 
+The tool input is exactly this JSON Schema; the implementation registers this schema unchanged:
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projectId", "sourcePath"],
+  "properties": {
+    "projectId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sourcePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^/"
+    },
+    "transcribe": {
+      "type": "boolean",
+      "default": true
+    },
+    "normalization": {
+      "type": "string",
+      "enum": ["auto", "never"],
+      "default": "auto"
+    },
+    "uploadMode": {
+      "type": "string",
+      "enum": ["auto", "single", "multipart"],
+      "default": "auto"
+    }
+  }
+}
+```
+
 `register(ctx)` retains the host-supplied `PluginContext` in the handler closure. The handler calls the already authenticated `mcp_chatcut_import_media` tool internally through `ctx.dispatch_tool()` to create an import session. The returned short-lived token and endpoint are parsed and consumed in process memory only. They must never be returned to the model, passed to a shell command, placed in argv or environment variables, written to a temp/status file, or included in logs or exceptions. Internal registry dispatch is required; re-entering the agent loop to ask the model to call raw `import_media` is forbidden.
 
 The plugin performs registration and upload itself with `httpx`, which is already a pinned Hermes dependency. It posts the import protocol to the authenticated endpoint and streams file bytes directly from a read-only file handle. For multipart uploads it requests bounded batches of part URLs, streams each byte range, retains only the ETag and part number required for completion, and then completes the upload. It must not buffer the whole source in memory. Redirects are disabled. Import and signed-upload origins are exact allow-lists in profile plugin configuration; URLs must be HTTPS, must come from the current authenticated import response, and must reject user-controlled/private-network targets. Token, endpoint, query string, request headers, and signed URLs are redacted before any error crosses the handler boundary.
@@ -65,7 +101,9 @@ The `pre_tool_call` hook blocks every model-originated raw ChatCut import-sessio
 
 The same hook rejects any model-originated tool arguments containing an import bearer token, an `Authorization: Bearer` header, or signed-upload markers such as `X-Amz-Signature`, `X-Amz-Credential`, or `X-Goog-Signature`. This guard applies before terminal, browser, HTTP, file-write, and other registered tools dispatch. It is defense in depth, not a replacement for keeping secrets out of the tool result.
 
-The regression gate is a zero-secret persistence test. A synthetic import response uses a unique canary token and signed URL, completes through a fake HTTP transport, and then scans the test `state.db`, `state.db-wal`, and `state.db-shm` as bytes. No canary, bearer header, signature parameter, import endpoint, or secret-bearing raw response may be present. The live test performs the same pattern-only scan without printing matching content. A non-zero finding is a release blocker.
+The regression gate is a zero-secret persistence test. A synthetic import response uses separate canaries for its token, signed URL, and raw response, completes through a fake HTTP transport, and then scans the test `state.db`, `state.db-wal`, and `state.db-shm` as bytes. The scanner is fixed at `editing-agent/plugins/chatcut-secure-import/tests/scan_state_db.py`. It accepts the main database path, checks the `-wal` and `-shm` siblings when present, treats an absent sidecar as `missing-not-an-error`, and emits only file presence, pattern names, and counts. It never prints matching bytes. No canary prefix, bearer header, signature parameter, or long JSON token value may be present. Generic operation names are not treated as secrets because they also occur legitimately in skill/tool descriptions. The live test uses the same scanner. A non-zero finding is a release blocker.
+
+Protected configuration is verified separately with `editing-agent/plugins/chatcut-secure-import/tests/hash_protected_configs.py`. The non-secret manifest is `editing-agent/workspace/chatcut-smoke-test/protected-config-hashes.json`; it stores only absolute path, present/absent state, and SHA-256. The capture set is production `/Users/ruoyu/.hermes/config.yaml`, Hermes Dev's default `hermes-home/config.yaml`, and every `hermes-home/profiles/*/config.yaml` except `editing-agent/config.yaml`. A pre-change `capture` and post-change `verify` must match exactly without dumping file contents.
 
 ### Image-generation fallback
 
@@ -75,7 +113,29 @@ Prefer ChatCut's `submit_image` when it is present on the Hermes MCP surface. If
 
 ChatCut's `multicam_sync` is editor-local: the target project must be open and connected to the user's editor. Hermes must first try the discovered `mcp_chatcut_multicam_sync` path with the clean project URL open in the Hermes browser surface. If the tool is missing from the Hermes surface or cannot reach the open editor, the capability is `PARTIAL`, not `PASS`.
 
-The only acceptable adapter is a narrow profile-local `chatcut_multicam_sync` wrapper that opens or verifies the approved project, dispatches the vendor tool through `PluginContext.dispatch_tool()`, and reads the project back. It must never approximate synchronization by hand-computing source offsets. A reference clip that crosses a cut is split first, matching ChatCut's own constraint. Full parity requires a real two-angle test with aligned audio/lip-sync and durable item positions; until that proof exists, the limitation stays visible in the parity report.
+The local adapter has a fixed profile-local layout: `plugins/chatcut-multicam-sync/plugin.yaml`, `plugins/chatcut-multicam-sync/README.md`, `plugins/chatcut-multicam-sync/__init__.py`, `plugins/chatcut-multicam-sync/adapter.py`, and `plugins/chatcut-multicam-sync/tests/test_multicam_sync.py`. It registers `chatcut_multicam_sync`, validates an `https://app.chatcut.io/editor/` URL whose project UUID equals the request, opens or verifies that URL through the configured Hermes browser tool, dispatches `mcp_chatcut_multicam_sync` through `PluginContext.dispatch_tool()`, and reads the project back through `mcp_chatcut_read_project`. It is enabled only in `editing-agent/config.yaml` under `plugins.enabled` and `plugins.entries.chatcut-multicam-sync`; default, production, and every other profile must not discover it.
+
+The adapter must never approximate synchronization by hand-computing source offsets. A reference clip that crosses a cut is split first, matching ChatCut's own constraint. If the upstream vendor tool is absent, the adapter returns `UPSTREAM_MULTICAM_UNAVAILABLE`; that state is upstream-only and fails functional parity rather than silently substituting another algorithm. Full parity requires a real two-angle test with aligned audio/lip-sync and durable item positions; until that proof exists, the limitation stays visible in the parity report.
+
+### Exact specialist skill set
+
+The base `chatcut-editing` skill covers ChatCut plugin basics and secure asset import. The only additional specialist skill directories are:
+
+- `chatcut-motion-graphics`
+- `chatcut-export`
+- `chatcut-image-generation`
+- `chatcut-known-errors`
+- `chatcut-music`
+- `chatcut-product-help`
+- `chatcut-shader-generation`
+- `chatcut-talking-head`
+- `chatcut-transcription`
+- `chatcut-verification`
+- `chatcut-video-generation`
+- `chatcut-voice`
+- `chatcut-widget-forms`
+
+Each directory contains exactly one `SKILL.md` operating contract and one `evals/evals.json` routing suite. Together with `chatcut-editing`, the parity target is 14 profile-local skills. No wildcard-named directory or unspecified specialist module is part of the implementation.
 
 ### Licensing constraints
 

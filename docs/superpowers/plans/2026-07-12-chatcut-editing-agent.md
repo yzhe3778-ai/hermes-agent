@@ -25,8 +25,38 @@ The approved expansion in the design replaces Node/ChatCut helper upload as the 
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/__init__.py` — secure tool registration and raw-tool guards.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/importer.py` — clean-room import protocol, streaming upload, redaction, and read-back verification.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_secure_import.py` — fake-transport, guard, schema, and zero-secret persistence tests.
-- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-*/SKILL.md` — clean-room specialist guidance for the supported ChatCut domains.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/scan_state_db.py` — non-secret SQLite/main/WAL/SHM pattern scanner.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/hash_protected_configs.py` — SHA-256 capture/verify utility for protected profile configs.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/plugin.yaml` — profile-local multicam adapter manifest.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/README.md` — adapter boundary and upstream dependency.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/__init__.py` — `chatcut_multicam_sync` registration.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/adapter.py` — editor URL validation, upstream dispatch, and read-back.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_multicam_sync.py` — adapter unit/isolation tests.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-editing/evals/run_routing_evals.py` — routing suite runner for all 14 profile skills.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-image-generation/tests/test_fallback.py` — preferred/fallback/cost-disclosure tests.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/run_multicam_e2e.py` — real editor-local multicam proof.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/validate_parity_matrix.py` — exact tool/skill/status matrix validator.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/parity-matrix.md` — Codex-to-Hermes capability evidence and limitations.
+
+The specialist skill files are exactly:
+
+| Skill directory | Operating contract | Routing suite |
+|---|---|---|
+| `chatcut-motion-graphics` | `skills/chatcut-motion-graphics/SKILL.md` | `skills/chatcut-motion-graphics/evals/evals.json` |
+| `chatcut-export` | `skills/chatcut-export/SKILL.md` | `skills/chatcut-export/evals/evals.json` |
+| `chatcut-image-generation` | `skills/chatcut-image-generation/SKILL.md` | `skills/chatcut-image-generation/evals/evals.json` |
+| `chatcut-known-errors` | `skills/chatcut-known-errors/SKILL.md` | `skills/chatcut-known-errors/evals/evals.json` |
+| `chatcut-music` | `skills/chatcut-music/SKILL.md` | `skills/chatcut-music/evals/evals.json` |
+| `chatcut-product-help` | `skills/chatcut-product-help/SKILL.md` | `skills/chatcut-product-help/evals/evals.json` |
+| `chatcut-shader-generation` | `skills/chatcut-shader-generation/SKILL.md` | `skills/chatcut-shader-generation/evals/evals.json` |
+| `chatcut-talking-head` | `skills/chatcut-talking-head/SKILL.md` | `skills/chatcut-talking-head/evals/evals.json` |
+| `chatcut-transcription` | `skills/chatcut-transcription/SKILL.md` | `skills/chatcut-transcription/evals/evals.json` |
+| `chatcut-verification` | `skills/chatcut-verification/SKILL.md` | `skills/chatcut-verification/evals/evals.json` |
+| `chatcut-video-generation` | `skills/chatcut-video-generation/SKILL.md` | `skills/chatcut-video-generation/evals/evals.json` |
+| `chatcut-voice` | `skills/chatcut-voice/SKILL.md` | `skills/chatcut-voice/evals/evals.json` |
+| `chatcut-widget-forms` | `skills/chatcut-widget-forms/SKILL.md` | `skills/chatcut-widget-forms/evals/evals.json` |
+
+All table paths are relative to `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/`. The base `skills/chatcut-editing/SKILL.md` and `skills/chatcut-editing/evals/evals.json` make the fourteenth skill.
 
 ### Task 1: Capture the isolated baseline
 
@@ -103,10 +133,10 @@ Include the standard smoke-test sequence: list/create project, import one asset,
 Run:
 
 ```bash
-rg -n "codex|editor-boot-token|~/.hermes|TODO|TBD" "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-editing"
+rg -n "codex|editor-boot-token|~/.hermes" "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-editing"
 ```
 
-Expected: only explicit prohibitions may mention Codex or boot tokens; no `TODO`, `TBD`, production-home dependency, or external Vault path.
+Expected: only explicit prohibitions may mention Codex or boot tokens; there is no unfinished-marker text, production-home dependency, or external Vault path.
 
 ### Task 3: Add a preflight script
 
@@ -302,6 +332,8 @@ Record `PASS`, `PARTIAL`, or `FAIL` in `verification.md`. `PASS` requires discov
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/plugin.yaml`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/README.md`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_secure_import.py`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/scan_state_db.py`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/hash_protected_configs.py`
 
 - [ ] **Step 1: Record the dependency and license basis before implementation**
 
@@ -309,7 +341,43 @@ Record in `plugin.yaml` and an adjacent README that the implementation is clean-
 
 - [ ] **Step 2: Define the model-facing schema**
 
-Define `chatcut_secure_import` with required `projectId` and absolute `sourcePath`, plus bounded booleans/options for transcription and compatibility normalization. The schema must not accept `token`, `endpoint`, `url`, `headers`, or arbitrary request bodies. Test that additional properties are rejected.
+Register this exact schema for `chatcut_secure_import`:
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projectId", "sourcePath"],
+  "properties": {
+    "projectId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sourcePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^/"
+    },
+    "transcribe": {
+      "type": "boolean",
+      "default": true
+    },
+    "normalization": {
+      "type": "string",
+      "enum": ["auto", "never"],
+      "default": "auto"
+    },
+    "uploadMode": {
+      "type": "string",
+      "enum": ["auto", "single", "multipart"],
+      "default": "auto"
+    }
+  }
+}
+```
+
+Test all required fields, both boolean values, every enum value, every default, absolute-path rejection, UUID rejection, and `additionalProperties: false`. The schema cannot accept `token`, `endpoint`, `url`, `headers`, or arbitrary request bodies.
 
 Success JSON must contain only `ok`, `projectId`, `assetId`, `sourcePath`, `sourceSha256`, `bytesUploaded`, `uploadState`, `remoteReady`, `transcriptionState`, and `warnings`. Error JSON must contain only `ok`, `stage`, `code`, `message`, and `retryable`.
 
@@ -327,11 +395,35 @@ Use `httpx.MockTransport` and a fake `PluginContext.dispatch_tool()` response co
 - signed-secret marker blocking across terminal, browser, HTTP, and file-write tool arguments;
 - internal `PluginContext.dispatch_tool()` remaining callable by the secure handler.
 
-- [ ] **Step 4: Add the state database canary test**
+- [ ] **Step 4: Add the state database canary scanner and test**
 
-Run a minimal Hermes test session against a temporary `HERMES_HOME`, use a unique `CHATCUT_IMPORT_CANARY_<uuid>` token and signed URL, and finish the fake upload through the plugin. Scan `state.db`, `state.db-wal`, and `state.db-shm` as raw bytes without printing matched values. Assert that the canary, `Authorization: Bearer`, signature parameters, import endpoint, and raw secret-bearing response are absent.
+Implement `tests/scan_state_db.py` with required `--db`, optional `--report`, and `--require-zero`. It scans the requested file plus its `-wal` and `-shm` siblings as raw bytes. Missing WAL/SHM files are recorded as `missing-not-an-error`; a missing main database is an error. The JSON report contains only `files`, `missingSidecars`, `counts`, and `totalFindings`, never matched bytes or surrounding content. The fixed byte/regex patterns are the canary prefixes `CHATCUT_IMPORT_CANARY_`, `CHATCUT_SIGNED_URL_CANARY_`, and `CHATCUT_RAW_IMPORT_RESPONSE_CANARY_`; `Authorization: Bearer`; `X-Amz-Signature`; `X-Amz-Credential`; `X-Goog-Signature`; and a JSON `token` string value of 20 or more token characters. Generic action/field names are excluded to avoid false positives from legitimate skill and schema text.
 
-- [ ] **Step 5: Prove the tests fail for the missing implementation**
+Run a minimal Hermes test session against a temporary `HERMES_HOME`; the test appends `uuid.uuid4()` to each of the three canary prefixes, then finishes the fake signed upload through the plugin. Run:
+
+```bash
+./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/scan_state_db.py" \
+  --db "/tmp/chatcut-secure-import-hermes-home/state.db" \
+  --report "/tmp/chatcut-secure-import-state-scan.json" \
+  --require-zero
+```
+
+Expected stdout: `PASS state_db_scan total_findings=0 missing_sidecars_allowed=true`; exit `0`. The test also creates runs with only `state.db`, with `state.db-wal`, and with both sidecars so absent-file handling is covered.
+
+- [ ] **Step 5: Capture protected configuration hashes before profile changes**
+
+Implement `tests/hash_protected_configs.py` with `capture` and `verify` subcommands. It records only absolute path, present/absent state, and SHA-256. The fixed set is `/Users/ruoyu/.hermes/config.yaml`, `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/config.yaml`, and every `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/*/config.yaml` except `editing-agent/config.yaml`.
+
+Run before Tasks 10-12 mutate the editing profile:
+
+```bash
+./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/hash_protected_configs.py" capture \
+  --manifest "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/protected-config-hashes.json"
+```
+
+Expected stdout: `PASS protected_config_hashes action=capture excluded_profile=editing-agent`; the manifest must include production, Hermes Dev default, and all other present profile configs without file contents.
+
+- [ ] **Step 6: Prove the tests fail for the missing implementation**
 
 Run:
 
@@ -407,6 +499,7 @@ Run the default and `video-studio` tool/plugin lists. Expected: neither exposes 
 
 **Files:**
 - Modify: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/verification.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/state-db-secret-scan.json`
 
 - [ ] **Step 1: Start a fresh isolated Hermes session**
 
@@ -418,7 +511,16 @@ Have the real profile call `chatcut_secure_import`, create or reuse the named sm
 
 - [ ] **Step 3: Prove source integrity and state zero-secret**
 
-Record identical source hashes before/after. With a local script that reports only pattern name and count, scan the new session's `state.db`, `state.db-wal`, and `state.db-shm` for bearer headers, signed-query keys, import endpoint fragments, raw `create_session` payload fields, and known expired-test canaries. Expected: zero findings. Do not print surrounding database bytes.
+Record identical source hashes before/after. Run the fixed scanner against the profile database:
+
+```bash
+./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/scan_state_db.py" \
+  --db "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/state.db" \
+  --report "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/state-db-secret-scan.json" \
+  --require-zero
+```
+
+Expected stdout: `PASS state_db_scan total_findings=0 missing_sidecars_allowed=true`; exit `0`. The report may mark `state.db-wal` or `state.db-shm` `missing-not-an-error`, but all present files must have zero counts. Do not print surrounding database bytes.
 
 - [ ] **Step 4: Record exact live evidence**
 
@@ -427,9 +529,42 @@ Append session ID, project/timeline/asset IDs, safe import result, read-back sum
 ### Task 12: Port specialist workflows and close the parity matrix
 
 **Files:**
-- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-*/SKILL.md`
-- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-*/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-motion-graphics/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-motion-graphics/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-export/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-export/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-image-generation/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-image-generation/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-known-errors/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-known-errors/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-music/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-music/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-product-help/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-product-help/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-shader-generation/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-shader-generation/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-talking-head/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-talking-head/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-transcription/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-transcription/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-verification/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-verification/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-video-generation/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-video-generation/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-voice/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-voice/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-widget-forms/SKILL.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-widget-forms/evals/evals.json`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-editing/evals/run_routing_evals.py`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-image-generation/tests/test_fallback.py`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/plugin.yaml`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/README.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/__init__.py`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/adapter.py`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_multicam_sync.py`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/run_multicam_e2e.py`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/parity-matrix.md`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/validate_parity_matrix.py`
 
 - [ ] **Step 1: Inventory both surfaces**
 
@@ -437,15 +572,83 @@ Export only names, descriptions, and JSON schemas for all discovered `mcp_chatcu
 
 - [ ] **Step 2: Create clean-room specialist skills**
 
-Write original Hermes guidance and routing evals for each capability group that needs more than the base skill. Use current Hermes MCP schemas as the executable contract and reference `chatcut_secure_import` for local assets. Do not copy Codex skill prose, helper source, or bundled binaries. Each skill records its permitted source basis and requires project read-back after mutation.
+Create exactly the 13 specialist directories and 26 `SKILL.md`/`evals/evals.json` files listed in this task's file list. Together with `chatcut-editing`, the runtime must discover exactly 14 profile-local ChatCut skills. Write original Hermes guidance, use current Hermes MCP schemas as the executable contract, and reference `chatcut_secure_import` for local assets. Do not copy Codex skill prose, helper source, or bundled binaries. Each skill records its permitted source basis and requires project read-back after mutation.
+
+Each `evals/evals.json` contains exactly three cases: two prompts that must select that skill and one adjacent-domain prompt that must not. Implement `skills/chatcut-editing/evals/run_routing_evals.py` to run all 42 cases through `editing-agent`, inspect the selected skill event rather than the final prose, and write a non-secret JSON report. Run:
+
+```bash
+./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-editing/evals/run_routing_evals.py" \
+  --profile editing-agent \
+  --skills-root "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills" \
+  --report "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/routing-evals.json"
+```
+
+Expected stdout: `PASS routing total=42 passed=42 failed=0`; exit `0`. Any wrong trigger, missed trigger, or unlisted fifteenth ChatCut skill fails the task.
 
 - [ ] **Step 3: Add and test image-generation fallback**
 
 Prefer `mcp_chatcut_submit_image`. When it is missing or explicitly capability-unavailable, call the profile-configured `image_generate`, save the result in the isolated workspace, and pass it through `chatcut_secure_import`. Before any paid generation, disclose provider/model, size, count, and cost implications. A fallback is `PASS` only when the resulting ChatCut `assetId` is present in project read-back; otherwise record `PARTIAL` with the exact layer that failed.
 
-- [ ] **Step 4: Test multicam and implement the narrow adapter if needed**
+Create `skills/chatcut-image-generation/tests/test_fallback.py` with exactly three deterministic tests: ChatCut-native preference, Hermes `image_generate` fallback followed by secure import/read-back, and refusal when cost/model/size/count disclosure is missing. Use fake provider results and a temporary image so the regression spends no credits. Run:
 
-Open the clean smoke-project URL in the Hermes browser surface, place two same-take clips with shared audio, split any follower spanning a reference cut, and call discovered `mcp_chatcut_multicam_sync`. If the model-facing tool is absent but the vendor tool exists in the registry, register a profile-local `chatcut_multicam_sync` wrapper that uses `PluginContext.dispatch_tool()` and verifies the open project before/after. Never synthesize manual source offsets. Mark `PASS` only after durable positions and audio/lip-sync are verified in the open editor; otherwise keep `PARTIAL` and name the editor-local/vendor dependency.
+```bash
+./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-image-generation/tests/test_fallback.py"
+```
+
+Expected final pytest line: `3 passed`; exit `0`. A live paid generation is a separate user-authorized check and is recorded in the matrix, not silently executed by this regression.
+
+- [ ] **Step 4: Implement and test the exact multicam adapter**
+
+Create the five `plugins/chatcut-multicam-sync/` files listed above. Register `chatcut_multicam_sync` with required `projectId`, `editorUrl`, `itemIds` containing at least two item UUIDs, optional `referenceItemId`, and `additionalProperties: false`. The adapter must validate `https://app.chatcut.io/editor/`, require the URL project UUID to equal `projectId`, open/verify it through the Hermes browser tool, dispatch `mcp_chatcut_multicam_sync` internally, and read back through `mcp_chatcut_read_project`. It returns `UPSTREAM_MULTICAM_UNAVAILABLE` if the vendor tool is absent and never computes offsets itself.
+
+Add only this profile-local configuration:
+
+```yaml
+plugins:
+  enabled:
+    - chatcut-secure-import
+    - chatcut-multicam-sync
+  entries:
+    chatcut-multicam-sync:
+      allowed_editor_hosts:
+        - app.chatcut.io
+      browser_tool: desktop_browser_navigate
+      upstream_tool: mcp_chatcut_multicam_sync
+      readback_tool: mcp_chatcut_read_project
+```
+
+Merge with existing `plugins` keys without removing other enabled plugins. Create exactly five unit tests: URL/project binding, browser-before-upstream order, upstream argument forwarding, durable read-back, and fail-closed upstream absence. Run:
+
+```bash
+./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_multicam_sync.py"
+```
+
+Expected final pytest line: `5 passed`; exit `0`.
+
+Verify isolation:
+
+```bash
+./venv/bin/python -m hermes_cli.main -p editing-agent plugins list --plain | rg '^chatcut-multicam-sync\b'
+if ./venv/bin/python -m hermes_cli.main plugins list --plain | rg -q '^chatcut-multicam-sync\b'; then exit 1; fi
+for profile_dir in "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles"/*; do
+  test -d "$profile_dir" || continue
+  profile_name=$(basename "$profile_dir")
+  test "$profile_name" = "editing-agent" && continue
+  if ./venv/bin/python -m hermes_cli.main -p "$profile_name" plugins list --plain | rg -q '^chatcut-multicam-sync\b'; then exit 1; fi
+done
+echo 'PASS multicam_isolation editing_agent=true default=false other_profiles=false'
+```
+
+Expected final stdout line: `PASS multicam_isolation editing_agent=true default=false other_profiles=false`; exit `0`.
+
+Open the clean smoke-project URL, place two same-take clips with shared audio, split any follower spanning a reference cut, then run the E2E script. It reads project/item IDs from `verification.md`, so the command contains no credential or placeholder:
+
+```bash
+./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/run_multicam_e2e.py" \
+  --verification "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/verification.md"
+```
+
+Completion output must be exactly `PASS multicam editor_connected=true durable_readback=true`; exit `0`. `UPSTREAM_MULTICAM_UNAVAILABLE` or an editor connection failure leaves the parity task incomplete and is recorded as upstream-only; no local offset algorithm is substituted.
 
 - [ ] **Step 5: Audit licensing and distribution boundaries**
 
@@ -453,8 +656,47 @@ For every installed specialist skill and executable dependency, record source, v
 
 - [ ] **Step 6: Execute the parity audit and publish an honest verdict**
 
-For non-costing mutations, run representative create/mutate/read-back tests. For paid generation/export, use schema/availability proof unless the user separately authorizes spend. Give every row `PASS`, `PARTIAL`, `BLOCKED`, or `UNTESTED`, with evidence and the next concrete adapter/test. Overall parity is `PASS` only when every Codex capability is `PASS` or has a user-approved equivalent whose differences are disclosed; tool enumeration alone never qualifies.
+For non-costing mutations, run representative create/mutate/read-back tests. For paid generation/export, use schema/availability proof unless the user separately authorizes spend. Give every row `PASS`, `PARTIAL`, `BLOCKED`, or `UNTESTED`, with evidence and the next concrete adapter/test. The matrix must map the verified 53-tool Codex surface and all 14 skill groups.
+
+Implement `workspace/chatcut-smoke-test/validate_parity_matrix.py` to require 53 unique Codex tool rows, 53 mapped Hermes tool/adapter rows, 14 unique skill rows, evidence for every row, and zero `PARTIAL`, `BLOCKED`, or `UNTESTED` statuses for a final pass. Run:
+
+```bash
+./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/validate_parity_matrix.py" \
+  --matrix "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/parity-matrix.md" \
+  --codex-tool-count 53 \
+  --skill-count 14 \
+  --require-resolved
+```
+
+Expected stdout: `PASS parity codex_tools=53 mapped=53 specialist_skills=14 unresolved=0`; exit `0`. Tool enumeration alone never qualifies.
 
 - [ ] **Step 7: Run final regression and protected-state checks**
 
-Run the secure plugin tests, profile skill routing evals, ChatCut MCP test, secure one-file import, project read-back, state zero-secret scan, and source/profile isolation hashes again. Confirm repository status still preserves the unrelated browser-pane changes and no production `$HOME/.hermes` file changed.
+Run these commands from `/Users/ruoyu/Documents/diannao/hermes-agent` after the live secure import and multicam proof:
+
+```bash
+./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_secure_import.py"
+./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-image-generation/tests/test_fallback.py"
+./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_multicam_sync.py"
+./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-editing/evals/run_routing_evals.py" --profile editing-agent --skills-root "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills" --report "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/routing-evals.json"
+./venv/bin/python -m hermes_cli.main -p editing-agent mcp test chatcut
+./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/scan_state_db.py" --db "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/state.db" --report "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/state-db-secret-scan.json" --require-zero
+./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/run_multicam_e2e.py" --verification "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/verification.md"
+./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/validate_parity_matrix.py" --matrix "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/parity-matrix.md" --codex-tool-count 53 --skill-count 14 --require-resolved
+./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/hash_protected_configs.py" verify --manifest "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/protected-config-hashes.json"
+git status --short
+```
+
+Required success lines are:
+
+```text
+3 passed
+5 passed
+PASS routing total=42 passed=42 failed=0
+PASS state_db_scan total_findings=0 missing_sidecars_allowed=true
+PASS multicam editor_connected=true durable_readback=true
+PASS parity codex_tools=53 mapped=53 specialist_skills=14 unresolved=0
+PASS protected_config_hashes action=verify changed=0 excluded_profile=editing-agent
+```
+
+The secure-import pytest file must also end in `passed`, and `mcp test chatcut` must report a successful connection/tool discovery. `git status --short` must still show the pre-existing unrelated browser-pane changes and no new repository path. Any missing required line, changed protected hash, state secret finding, unresolved parity row, or source hash mismatch keeps Task 12 incomplete.
