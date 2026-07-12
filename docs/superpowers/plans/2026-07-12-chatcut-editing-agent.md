@@ -4,7 +4,7 @@
 
 **Goal:** Install and prove a profile-local ChatCut editing capability for Hermes Dev's `editing-agent`, then close or explicitly adapt every Codex ChatCut capability without modifying Hermes core or production `~/.hermes`.
 
-**Architecture:** Maintain a 14-skill ChatCut suite, one profile-scoped OAuth HTTP MCP entry, a profile-local `chatcut-secure-import` plugin, and a profile-local `chatcut-multicam-sync` wrapper. Secure import consumes raw credentials only inside `PluginContext.dispatch_tool()` and streams uploads with `httpx`. Multicam never dispatches desktop/browser tools; the normal agent executor opens the editor before the wrapper calls ChatCut's upstream sync tool. Validate discovery, authentication, secret non-persistence, real project/media/timeline mutations, specialist workflows, and a capability-by-capability parity matrix.
+**Architecture:** Maintain a 14-skill ChatCut suite, one profile-scoped OAuth HTTP MCP entry, a profile-local `chatcut-secure-import` plugin, and a profile-local `chatcut-multicam-sync` wrapper. Secure import consumes raw credentials only inside `PluginContext.dispatch_tool()` and streams uploads with `httpx`. Multicam never dispatches desktop/browser tools; the normal agent executor calls canonical `browser_navigate` and proves the Desktop callback route opened the editor before the wrapper calls ChatCut's upstream sync tool. Validate discovery, authentication, secret non-persistence, real project/media/timeline mutations, specialist workflows, and a capability-by-capability parity matrix.
 
 **Tech Stack:** Hermes profile skills/plugins, YAML configuration, Hermes MCP OAuth 2.1 client, ChatCut remote MCP, Python 3, pinned `httpx`, optional system `ffmpeg`/`ffprobe`, pytest/shell assertions.
 
@@ -24,7 +24,9 @@ The approved expansion in the design replaces Node/ChatCut helper upload as the 
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/README.md` — clean-room provenance, dependency licenses, and operator configuration.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/__init__.py` — secure tool registration and raw-tool guards.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/importer.py` — clean-room import protocol, streaming upload, redaction, and read-back verification.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/scripts/discover_signed_origins.py` — non-model temporary-home signed-origin discovery.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_secure_import.py` — fake-transport, guard, schema, and zero-secret persistence tests.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_signed_origin_discovery.py` — normalization, public-origin, temp-scope, config-write, reload, and DB-canary tests.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/scan_state_db.py` — non-secret SQLite/main/WAL/SHM pattern scanner.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/hash_protected_configs.py` — SHA-256 capture/verify utility for protected profile configs.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/prepare_temp_profile.py` — allow-listed temporary profile clone, evidence export, teardown, and quarantine.
@@ -301,6 +303,8 @@ Record `historicalDirectMcpVerdict: PARTIAL` in `verification.md`. Do not reuse 
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/plugin.yaml`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/README.md`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_secure_import.py`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/scripts/discover_signed_origins.py`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_signed_origin_discovery.py`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/scan_state_db.py`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/hash_protected_configs.py`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/prepare_temp_profile.py`
@@ -365,9 +369,11 @@ Use `httpx.MockTransport` and a fake `PluginContext.dispatch_tool()` response co
 - signed-secret marker blocking across terminal, browser, HTTP, and file-write tool arguments;
 - internal `PluginContext.dispatch_tool()` remaining callable by the secure handler.
 
+In `tests/test_signed_origin_discovery.py`, add exactly seven fake-transport tests: internal import-session dispatch with no model; HTTPS origin normalization; rejection of HTTP/userinfo/fragment/private or non-public DNS/redirect responses; temp-config-only update; token/endpoint/full-URL/raw-response redaction; database/WAL/SHM canary absence; and a new-process reload reading the normalized origin. Use `CHATCUT_ORIGIN_TOKEN_CANARY_`, `CHATCUT_ORIGIN_SIGNED_URL_CANARY_`, and `CHATCUT_ORIGIN_RAW_RESPONSE_CANARY_` plus a generated UUID. The fake transport must prove no bytes are uploaded during discovery.
+
 - [ ] **Step 4: Add the state database canary scanner and test**
 
-Implement `tests/scan_state_db.py` with required `--db`, optional `--report`, and `--require-zero`. It scans the requested file plus its `-wal` and `-shm` siblings as raw bytes. Missing WAL/SHM files are recorded as `missing-not-an-error`; a missing main database is an error. The JSON report contains only `files`, `missingSidecars`, `counts`, and `totalFindings`, never matched bytes or surrounding content. The fixed byte/regex patterns are the canary prefixes `CHATCUT_IMPORT_CANARY_`, `CHATCUT_SIGNED_URL_CANARY_`, and `CHATCUT_RAW_IMPORT_RESPONSE_CANARY_`; `Authorization: Bearer`; `X-Amz-Signature`; `X-Amz-Credential`; `X-Goog-Signature`; and a JSON `token` string value of 20 or more token characters. Generic action/field names are excluded to avoid false positives from legitimate skill and schema text.
+Implement `tests/scan_state_db.py` with required `--db`, optional `--report`, and `--require-zero`. It scans the requested file plus its `-wal` and `-shm` siblings as raw bytes. Missing WAL/SHM files are recorded as `missing-not-an-error`; a missing main database is an error. The JSON report contains only `files`, `missingSidecars`, `counts`, and `totalFindings`, never matched bytes or surrounding content. The fixed byte/regex patterns are the canary prefixes `CHATCUT_IMPORT_CANARY_`, `CHATCUT_SIGNED_URL_CANARY_`, `CHATCUT_RAW_IMPORT_RESPONSE_CANARY_`, `CHATCUT_ORIGIN_TOKEN_CANARY_`, `CHATCUT_ORIGIN_SIGNED_URL_CANARY_`, and `CHATCUT_ORIGIN_RAW_RESPONSE_CANARY_`; `Authorization: Bearer`; `X-Amz-Signature`; `X-Amz-Credential`; `X-Goog-Signature`; and a JSON `token` string value of 20 or more token characters. Generic action/field names are excluded to avoid false positives from legitimate skill and schema text.
 
 Run a minimal Hermes test session against a temporary `HERMES_HOME`; the test appends `uuid.uuid4()` to each of the three canary prefixes, then finishes the fake signed upload through the plugin. Run:
 
@@ -397,7 +403,7 @@ Expected stdout: `PASS protected_config_hashes action=capture excluded_profile=e
 
 Implement `tests/prepare_temp_profile.py` with `prepare`, `sync-code`, `export-evidence`, `teardown`, and `quarantine` subcommands. Every mutating subcommand accepts only the exact root `/tmp/hermes-chatcut-secure-e2e`, requires or creates `/tmp/hermes-chatcut-secure-e2e/.chatcut-secure-e2e-root`, and refuses symlinks or any resolved path outside that root.
 
-`prepare` copies `skills/`, `plugins/`, and `SOUL.md`; writes a new temporary `profiles/editing-agent/config.yaml` from an allow-list containing the profile/model selector, toolset selection, `mcp_servers.chatcut` URL/auth/non-secret headers, and only allow-listed plugin entries currently present in source config. It must not pre-create `chatcut-multicam-sync`; Task 11's clone contains only `chatcut-secure-import`. `sync-code` refreshes skills/plugins and adds an allow-listed plugin entry only after that entry exists in the source profile. Neither subcommand copies `state.db*`, OAuth/provider auth stores, `.env` files, logs, workspace history, caches, or unknown config keys. After the scan report says zero findings, `export-evidence` copies only `verification.md`, `state-db-secret-scan.json`, `multicam-sources.json`, and `multicam-contact-sheet.jpg`; pass mode rejects a selection file that is absent, unconfirmed, or contains duplicate paths/hashes. `--allow-partial-selection` may export a source-analysis file explicitly marked `PARTIAL`, but its output is also `PARTIAL` and cannot satisfy parity. `teardown` deletes only the validated fixed root after successful export. `quarantine` moves a failed root into a UTC-named mode-`0700` child of `/tmp/hermes-chatcut-secure-e2e-quarantine/` and prints only that path, not database contents.
+`prepare` copies `skills/`, `plugins/`, and `SOUL.md`; writes a new temporary `profiles/editing-agent/config.yaml` from an allow-list containing the profile/model selector, toolset selection, `mcp_servers.chatcut` URL/auth/non-secret headers, and only allow-listed plugin entries currently present in source config. It must not pre-create `chatcut-multicam-sync`; Task 11's clone contains only `chatcut-secure-import`. `sync-code` refreshes skills/plugins and adds an allow-listed plugin entry only after that entry exists in the source profile. Neither subcommand copies `state.db*`, OAuth/provider auth stores, `.env` files, logs, workspace history, caches, or unknown config keys. After the scan report says zero findings, `export-evidence` copies only `verification.md`, `state-db-secret-scan.json`, `signed-origin-discovery.json`, `multicam-sources.json`, and `multicam-contact-sheet.jpg`; pass mode rejects a selection file that is absent, unconfirmed, or contains duplicate paths/hashes. `--allow-partial-selection` may export a source-analysis file explicitly marked `PARTIAL`, but its output is also `PARTIAL` and cannot satisfy parity. `teardown` deletes only the validated fixed root after successful export. `quarantine` moves a failed root into a UTC-named mode-`0700` child of `/tmp/hermes-chatcut-secure-e2e-quarantine/` and prints only that path, not database contents.
 
 Unit tests must prove all excluded file classes remain absent and that teardown/quarantine reject another path.
 
@@ -407,6 +413,7 @@ Run:
 
 ```bash
 ./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_secure_import.py"
+./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_signed_origin_discovery.py"
 ```
 
 Expected: tests fail because the secure plugin implementation does not exist yet; keep the failure output as red-phase evidence.
@@ -416,7 +423,9 @@ Expected: tests fail because the secure plugin implementation does not exist yet
 **Files:**
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/__init__.py`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/importer.py`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/scripts/discover_signed_origins.py`
 - Modify: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_secure_import.py`
+- Modify: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_signed_origin_discovery.py`
 
 - [ ] **Step 1: Register the tool and policy hook**
 
@@ -425,6 +434,8 @@ In `register(ctx)`, capture the real `PluginContext` in the handler closure, reg
 - [ ] **Step 2: Acquire the import session internally**
 
 Resolve the canonical registry name `mcp_chatcut_import_media` exactly and fail closed if it is absent. Call it only through `ctx.dispatch_tool()` with the ChatCut `create_session` action and `projectId`. Parse the returned JSON in memory, validate the expected shape, and immediately place the token/endpoint inside a short-lived import-session object whose `repr` and log formatting are redacted. Never call terminal or write a helper command.
+
+Implement `scripts/discover_signed_origins.py` as a non-model bootstrap around the same plugin context. It requires resolved `HERMES_HOME == /tmp/hermes-chatcut-secure-e2e/hermes-home`, loads the temporary profile registry/MCP, internally dispatches safe project creation and `mcp_chatcut_import_media` session creation, obtains a signed slot without uploading bytes, validates/normalizes only public HTTPS origins, atomically updates only the temporary config, writes a secret-free report, zeroes/discards secret objects, shuts down MCP, and exits. It refuses a long-lived home and never returns token, endpoint, full signed URL, query, headers, or raw response.
 
 - [ ] **Step 3: Validate and fingerprint the source**
 
@@ -438,9 +449,9 @@ Use an injected `httpx.Client` for testability. Disable redirects and environmen
 
 Read the project/assets back through `ctx.dispatch_tool("mcp_chatcut_read_project", ...)`. Return `uploadState: "complete"` and `remoteReady: true` only when the asset is readable and remote-backed. Normalize all failures through one redactor and validate the outgoing key allow-list before JSON serialization.
 
-- [ ] **Step 6: Run the full plugin test file to green**
+- [ ] **Step 6: Run the secure-import and signed-origin tests to green**
 
-Run the Task 8 pytest command. Expected: all tests pass, including multipart, guard, redaction, and zero-secret persistence tests.
+Run both Task 8 pytest commands. Expected: the secure-import suite passes and the signed-origin suite ends `7 passed`, including internal dispatch, normalization/public-host rejection, temp-only config mutation, fresh-process reload, redaction, and zero-secret database tests.
 
 ### Task 10: Install and enable the secure path for editing-agent only
 
@@ -488,6 +499,7 @@ Run the default and `video-studio` tool/plugin lists. Expected: neither exposes 
 **Files:**
 - Create: `/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/verification.md`
 - Create: `/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/state-db-secret-scan.json`
+- Create: `/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/signed-origin-discovery.json`
 - Preserve: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/state.db` — historical contaminated evidence; do not mutate, scan as a pass gate, or delete.
 
 - [ ] **Step 1: Build the fixed fresh temporary profile**
@@ -512,11 +524,21 @@ Select the smallest non-`.LRF` MP4/MOV from `/Users/ruoyu/Downloads/视频测试
 ```bash
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent mcp login chatcut
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent mcp test chatcut
+SOURCE_PATH=$(find "/Users/ruoyu/Downloads/视频测试牛肉面" -type f \( -iname '*.mov' -o -iname '*.mp4' \) -print0 | xargs -0 stat -f '%z	%N' | sort -n | head -1 | cut -f2-)
+test -n "$SOURCE_PATH"
+HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/scripts/discover_signed_origins.py" \
+  --profile editing-agent \
+  --project-name "Hermes-Editing-Agent-ChatCut-Secure-E2E-2026-07-12" \
+  --source-path "$SOURCE_PATH" \
+  --config "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/config.yaml" \
+  --report "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/signed-origin-discovery.json"
+HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent tools list | rg 'chatcut_secure_import'
+HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -c 'from pathlib import Path; import yaml; p=Path("/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/config.yaml"); origins=yaml.safe_load(p.read_text())["plugins"]["entries"]["chatcut-secure-import"]["allowed_signed_upload_origins"]; assert origins and all(x.startswith("https://") for x in origins); print(f"PASS signed_origin_reload origins={len(origins)}")'
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent chat -q \
-  "使用 chatcut-editing 和 chatcut_secure_import 在全新的临时 profile 中创建 Hermes-Editing-Agent-ChatCut-Secure-E2E-2026-07-12；导入选定的最小牛肉面原始视频，创建 1080x1920 时间线，插入素材并读回验证。只把无密钥证据写到 workspace/chatcut-smoke-test/verification.md，不导出，不改源文件。"
+  "读取 workspace/chatcut-smoke-test/signed-origin-discovery.json 的安全 projectId 和 sourcePath；在已重启并重新加载配置的临时 profile 中调用 chatcut_secure_import 导入该素材，创建 1080x1920 时间线，插入素材并读回验证。只把无密钥证据写到 workspace/chatcut-smoke-test/verification.md，不创建新项目，不导出，不改源文件。"
 ```
 
-The OAuth browser flow must create credentials only under `/tmp/hermes-chatcut-secure-e2e/hermes-home`. Require `uploadState: complete`, `remoteReady: true`, a durable timeline item, and a clean `app.chatcut.io` editor URL with no token/query secret. No command in this step may use the long-lived Hermes Dev home.
+Expected discovery stdout: `PASS signed_origin_discovery public_https=true config_scope=temp secrets_persisted=0 bytes_uploaded=0`; the next fresh Hermes process prints `PASS signed_origin_reload origins=1` or the actual positive count. The discovery process must shut down its MCP loop before exit; the subsequent `tools list` is the required process restart/reload. The OAuth browser flow and all origin/config state remain under `/tmp/hermes-chatcut-secure-e2e/hermes-home`. Require `uploadState: complete`, `remoteReady: true`, a durable timeline item, and a clean `app.chatcut.io` editor URL with no token/query secret. No command in this step may use the long-lived Hermes Dev home.
 
 - [ ] **Step 3: Prove source integrity and state zero-secret**
 
@@ -622,7 +644,7 @@ Expected final pytest line: `3 passed`; exit `0`. A live paid generation is a se
 
 - [ ] **Step 4: Implement and test the exact multicam adapter**
 
-Create the six `plugins/chatcut-multicam-sync/` files listed above. Register `chatcut_multicam_sync` with required `projectId`, `itemIds` containing at least two item UUIDs, optional `referenceItemId`, and `additionalProperties: false`. The adapter dispatches only `mcp_chatcut_multicam_sync` internally and reads back through `mcp_chatcut_read_project`. It must not register or dispatch `desktop_browser_navigate`, Computer Use, or any desktop callback. It returns `UPSTREAM_MULTICAM_UNAVAILABLE` if the vendor tool is absent and never computes offsets itself.
+Create the six `plugins/chatcut-multicam-sync/` files listed above. Register `chatcut_multicam_sync` with required `projectId`, `itemIds` containing at least two item UUIDs, optional `referenceItemId`, and `additionalProperties: false`. The adapter dispatches only `mcp_chatcut_multicam_sync` internally and reads back through `mcp_chatcut_read_project`. It must not register or dispatch `browser_navigate`, Computer Use, or any desktop callback. It returns `UPSTREAM_MULTICAM_UNAVAILABLE` if the vendor tool is absent and never computes offsets itself.
 
 Add only this profile-local configuration:
 
@@ -637,7 +659,7 @@ plugins:
       readback_tool: mcp_chatcut_read_project
 ```
 
-Merge with existing `plugins` keys without removing other enabled plugins. Create exactly five unit tests: schema/project binding, upstream argument forwarding, durable read-back proving two items map to two different assets, fail-closed upstream absence, and a negative assertion that no browser/desktop tool is dispatched by the plugin. Create two executor integration tests: the normal agent executor records successful `desktop_browser_navigate` before plugin invocation, and a failed/missing browser result prevents plugin invocation. Run:
+Merge with existing `plugins` keys without removing other enabled plugins. Create exactly five unit tests: schema/project binding, upstream argument forwarding, durable read-back proving two items map to two different assets, fail-closed upstream absence, and a negative assertion that no browser/desktop tool is dispatched by the plugin. Create two executor integration tests: the normal agent executor calls canonical `browser_navigate` and records `route=desktop_callback` before plugin invocation, and a failed/missing/non-Desktop browser result prevents plugin invocation. Run:
 
 ```bash
 ./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_multicam_sync.py"
@@ -665,7 +687,7 @@ echo 'PASS multicam_isolation editing_agent=true default=false other_profiles=fa
 
 Expected final stdout line: `PASS multicam_isolation editing_agent=true default=false other_profiles=false`; exit `0`.
 
-Use this conditional verification schema. Multicam asset/item fields exist only for `PASS`; a `PARTIAL` result contains status, reason, and source analysis only:
+Use this conditional verification schema. `CANDIDATE` is the valid pre-E2E state with source analysis only. Multicam asset/item fields exist only after E2E finalizes `PASS`; a `PARTIAL` result contains status, reason, and source analysis only:
 
 ```json
 {
@@ -673,7 +695,7 @@ Use this conditional verification schema. Multicam asset/item fields exist only 
   "additionalProperties": true,
   "required": ["multicamStatus", "multicamSourceAnalysis"],
   "properties": {
-    "multicamStatus": {"enum": ["PASS", "PARTIAL"]},
+    "multicamStatus": {"enum": ["CANDIDATE", "PASS", "PARTIAL"]},
     "multicamReason": {"type": "string", "minLength": 1},
     "multicamSourceAnalysis": {"type": "object", "minProperties": 1},
     "editorOpenViaExecutor": {"type": "boolean"},
@@ -692,6 +714,17 @@ Use this conditional verification schema. Multicam asset/item fields exist only 
     "referenceItemId": {"type": "string", "format": "uuid"}
   },
   "oneOf": [
+    {
+      "properties": {"multicamStatus": {"const": "CANDIDATE"}},
+      "not": {
+        "anyOf": [
+          {"required": ["editorOpenViaExecutor"]},
+          {"required": ["multicamAssetIds"]},
+          {"required": ["multicamItemIds"]},
+          {"required": ["referenceItemId"]}
+        ]
+      }
+    },
     {
       "properties": {"multicamStatus": {"const": "PASS"}},
       "required": ["editorOpenViaExecutor", "multicamAssetIds", "multicamItemIds", "referenceItemId"]
@@ -712,7 +745,7 @@ Use this conditional verification schema. Multicam asset/item fields exist only 
 }
 ```
 
-For `PASS`, the verifier also requires `editorOpenViaExecutor == true`, equal asset/item array lengths, `referenceItemId == multicamItemIds[0]`, and project read-back proving `multicamItemIds[i]` references `multicamAssetIds[i]`. For `PARTIAL`, all four PASS-only fields (`editorOpenViaExecutor` and the three ID fields) must be absent; only status, reason, and source analysis describe multicam.
+For `PASS`, the verifier also requires `editorOpenViaExecutor == true`, equal asset/item array lengths, `referenceItemId == multicamItemIds[0]`, and project read-back proving `multicamItemIds[i]` references `multicamAssetIds[i]`. For `CANDIDATE` and `PARTIAL`, all four PASS-only fields (`editorOpenViaExecutor` and the three ID fields) must be absent. `PARTIAL` additionally requires a reason.
 
 Select and confirm two honest multicam sources before import. `select_multicam_sources.py analyze` accepts only distinct resolved files with different SHA-256 hashes; uses timecode/creation metadata plus ffmpeg-extracted mono audio to require at least 10 seconds of overlap and normalized cross-correlation of at least `0.80`; and produces a contact sheet for angle review. Run:
 
@@ -731,10 +764,11 @@ A candidate prints `CANDIDATE multicam_sources files=2 distinct_hashes=true same
 ./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/select_multicam_sources.py" confirm \
   --selection "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/multicam-sources.json" \
   --contact-sheet "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/multicam-contact-sheet.jpg" \
+  --verification "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/verification.md" \
   --distinct-angle-observed
 ```
 
-Expected confirmation stdout: `PASS multicam_source_selection files=2 distinct_hashes=true same_take=true distinct_angles=true`; exit `0`. The script also provides a read-only `verify` subcommand that re-hashes both paths and requires the stored same-take metrics plus angle confirmation. If analysis finds no qualifying audio/timecode pair, or visual review does not show different angles, it prints `PARTIAL multicam_source_selection reason=no_suitable_same_take_angles`; write only `multicamStatus: PARTIAL`, `multicamReason: no_suitable_same_take_angles`, and `multicamSourceAnalysis` to verification, omit all three ID fields, record the parity row `PARTIAL`, and stop this path. Do not duplicate one file, reuse one ChatCut asset, or substitute unrelated shots to force a pass.
+Expected confirmation stdout: `CANDIDATE multicam_source_selection files=2 distinct_hashes=true same_take=true distinct_angles=true verification_schema=valid`; exit `0`. Before any import, `confirm` atomically writes `multicamStatus: CANDIDATE` plus the complete `multicamSourceAnalysis` to verification and writes the source/correlation/contact-sheet record to `multicam-sources.json`; no PASS-only field is present. The script also provides a read-only `verify` subcommand that re-hashes both paths and requires the stored same-take metrics plus angle confirmation. If analysis finds no qualifying audio/timecode pair, or visual review does not show different angles, it prints `PARTIAL multicam_source_selection reason=no_suitable_same_take_angles`; write only `multicamStatus: PARTIAL`, `multicamReason: no_suitable_same_take_angles`, and `multicamSourceAnalysis` to verification, omit all PASS-only fields, record the parity row `PARTIAL`, and stop this path. Do not duplicate one file, reuse one ChatCut asset, or substitute unrelated shots to force a pass.
 
 If no suitable confirmed same-take angle pair is available, the verdict is `PARTIAL`, never `PASS`.
 
@@ -751,43 +785,44 @@ Import both confirmed files separately through the secure plugin and populate th
 
 ```bash
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent chat -q \
-  "读取 workspace/chatcut-smoke-test/multicam-sources.json。对其中两个不同的 sourcePath 分别调用一次 chatcut_secure_import，必须获得两个不同且 remoteReady 的 assetId，并按参考机位在前写入 verification.md 的 multicamAssetIds。读回项目确认两个 asset 均存在且各自 sourceSha256 与 selection 文件一致。任何重复 assetId、重复哈希、导入失败或读回不一致都停止；禁止把一个素材放两次冒充多机位。"
+  "读取 workspace/chatcut-smoke-test/multicam-sources.json。对其中两个不同的 sourcePath 分别调用一次 chatcut_secure_import，必须获得两个不同且 remoteReady 的 assetId，并按参考机位在前写回 multicam-sources.json 的 candidateMulticamAssetIds，不要提前写入 verification.md 的 PASS-only 字段。读回项目确认两个 asset 均存在且各自 sourceSha256 与 selection 文件一致。任何重复 assetId、重复哈希、导入失败或读回不一致都停止；禁止把一个素材放两次冒充多机位。"
 ```
 
 Then populate item evidence deterministically:
 
-1. Require `multicamAssetIds` contains at least two unique UUIDs whose read-back source hashes match the two confirmed files.
+1. Require candidate `candidateMulticamAssetIds` contains at least two unique UUIDs whose read-back source hashes match the two confirmed files.
 2. Read the temporary project's timeline and retain the complete pre-insertion item-ID set.
-3. Place one item from `multicamAssetIds[0]` as the primary reference and one item from `multicamAssetIds[1]` as the follower; split the follower first if it spans a reference cut.
-4. Record the two mutation-returned item UUIDs in insertion order as `multicamItemIds` and set `referenceItemId` to `multicamItemIds[0]`.
-5. If either mutation response omits its item UUID, read the project back and compute `afterItemIds - beforeItemIds`; then filter by the two distinct asset IDs, target track IDs, and requested start times. Require exactly two unique matches, order them to align with `multicamAssetIds`, and write them. Any zero/one/more-than-two or ambiguous match stops the test.
-6. Read back again and require `multicamItemIds[i]` references `multicamAssetIds[i]` at both indexes; two items referencing one asset fail.
+3. Place one item from `candidateMulticamAssetIds[0]` as the primary reference and one item from `candidateMulticamAssetIds[1]` as the follower; split the follower first if it spans a reference cut.
+4. Record the two mutation-returned item UUIDs in insertion order as `candidateMulticamItemIds` and set `candidateReferenceItemId` to the first item, all in `multicam-sources.json`.
+5. If either mutation response omits its item UUID, read the project back and compute `afterItemIds - beforeItemIds`; then filter by the two distinct asset IDs, target track IDs, and requested start times. Require exactly two unique matches, order them to align with `candidateMulticamAssetIds`, and write them only to the candidate file. Any zero/one/more-than-two or ambiguous match stops the test.
+6. Read back again and require `candidateMulticamItemIds[i]` references `candidateMulticamAssetIds[i]` at both indexes; two items referencing one asset fail.
 
 Run the placement/population turn only in the temporary home:
 
 ```bash
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent chat -q \
-  "读取 workspace/chatcut-smoke-test/verification.md 指定的临时项目和两个不同 multicamAssetIds。保存插入前 item ID 集合；分别用第一个 asset 放参考片段、第二个 asset 放跟随片段；再次读回。把两个唯一 item UUID 按对应 asset 顺序写入 multicamItemIds，把第一个写入 referenceItemId。若工具未返回 ID，只能按新增集合、两个不同资产 ID、轨道 ID、起始时间做唯一匹配；不唯一或两个 item 指向同一 asset 就停止。不要写入任何令牌或 URL 查询参数。"
+  "读取 workspace/chatcut-smoke-test/verification.md 的 CANDIDATE 状态和 multicam-sources.json 的两个不同 candidateMulticamAssetIds。保存插入前 item ID 集合；分别用第一个 asset 放参考片段、第二个 asset 放跟随片段；再次读回。把两个唯一 item UUID 按对应 asset 顺序写回 candidateMulticamItemIds，把第一个写为 candidateReferenceItemId。不要提前写 verification.md 的 PASS-only 字段。若工具未返回 ID，只能按新增集合、两个不同资产 ID、轨道 ID、起始时间做唯一匹配；不唯一或两个 item 指向同一 asset 就停止。不要写入任何令牌或 URL 查询参数。"
 ```
 
-Open the verified editor URL through the normal agent executor before invoking the plugin. This turn must call the regular `desktop_browser_navigate` tool, verify that the resulting URL contains the same `projectId`, write `editorOpenViaExecutor: true`, and stop without calling `chatcut_multicam_sync`:
+Open the verified editor URL through the normal agent executor before invoking the plugin. This turn must call canonical `browser_navigate`, verify that its result reports `route=desktop_callback` and a final URL containing the same `projectId`, record that proof in the candidate file, and stop without calling `chatcut_multicam_sync`:
 
 ```bash
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent chat -q \
-  "读取 workspace/chatcut-smoke-test/verification.md 的 editorUrl 和 projectId。通过正常智能体工具执行器调用 desktop_browser_navigate 打开该 URL，确认最终 URL 仍是 app.chatcut.io/editor 且项目 UUID 一致，然后写入 editorOpenViaExecutor: true 并停止。本轮禁止调用 chatcut_multicam_sync。"
+  "读取 workspace/chatcut-smoke-test/verification.md 的 editorUrl 和 projectId。通过正常智能体工具执行器调用 canonical browser_navigate 打开该 URL，确认工具结果 route=desktop_callback、最终 URL 仍是 app.chatcut.io/editor 且项目 UUID 一致，把 candidateEditorOpenViaExecutor 证明写入 multicam-sources.json，不要提前写 verification.md 的 PASS-only 字段，然后停止。本轮禁止调用 chatcut_multicam_sync。"
 ```
 
 The temporary session log must contain a successful normal-executor browser tool result before any multicam plugin result. The plugin itself must have zero browser/desktop dispatches.
 
-Then run the E2E script. It consumes the conditional PASS fields, checks equal array lengths and the recorded executor event, and refuses to guess timeline items or accept duplicate assets:
+Then run the E2E script. It consumes the separate candidate record, checks equal array lengths and the recorded executor event, and refuses to guess timeline items or accept duplicate assets. It alone atomically finalizes verification after upstream sync/read-back succeeds:
 
 ```bash
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/run_multicam_e2e.py" \
   --verification "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/verification.md" \
+  --candidate "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/multicam-sources.json" \
   --require-executor-browser-event
 ```
 
-Completion output must be exactly `PASS multicam distinct_assets=true executor_browser=true editor_connected=true durable_readback=true`; only then write `multicamStatus: PASS` and retain the three ID fields. No suitable same-take angle pair, duplicate source/asset mapping, missing normal-executor browser event, `UPSTREAM_MULTICAM_UNAVAILABLE`, or an editor connection failure writes the conditional `PARTIAL` shape and leaves overall parity `PARTIAL`; no plugin-side browser call, local offset algorithm, or duplicated media is substituted.
+Completion output must be exactly `PASS multicam distinct_assets=true executor_browser=true editor_connected=true durable_readback=true verification_finalized=true`; only then atomically replace `CANDIDATE` with `multicamStatus: PASS`, `editorOpenViaExecutor: true`, and the three finalized ID fields from the validated candidate. On failure, atomically replace `CANDIDATE` with the conditional `PARTIAL` shape and omit every PASS-only field. No suitable same-take angle pair, duplicate source/asset mapping, missing normal-executor browser event, `UPSTREAM_MULTICAM_UNAVAILABLE`, or editor connection failure may leave a stale candidate looking like PASS.
 
 - [ ] **Step 5: Audit licensing and distribution boundaries**
 
@@ -815,6 +850,7 @@ Run these commands from `/Users/ruoyu/Documents/diannao/hermes-agent` after the 
 
 ```bash
 ./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_secure_import.py"
+./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_signed_origin_discovery.py"
 ./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-image-generation/tests/test_fallback.py"
 ./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_multicam_sync.py"
 ./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_executor_integration.py"
@@ -822,7 +858,7 @@ HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python "/tmp
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent mcp test chatcut
 ./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/scan_state_db.py" --db "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/state.db" --report "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/state-db-secret-scan.json" --require-zero
 ./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/select_multicam_sources.py" verify --selection "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/multicam-sources.json" --require-confirmed
-HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/run_multicam_e2e.py" --verification "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/verification.md" --require-executor-browser-event
+HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/run_multicam_e2e.py" --verification "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/verification.md" --candidate "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/multicam-sources.json" --require-executor-browser-event
 ./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/validate_parity_matrix.py" --matrix "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/parity-matrix.md" --codex-tool-count 53 --skill-count 14 --require-resolved
 ./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/hash_protected_configs.py" verify --manifest "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/protected-config-hashes.json"
 ./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/prepare_temp_profile.py" export-evidence --temp-root "/tmp/hermes-chatcut-secure-e2e" --destination "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test"
@@ -834,21 +870,23 @@ Required success lines are:
 
 ```text
 3 passed
+7 passed
 5 passed
 2 passed
 PASS routing total=42 passed=42 failed=0
 PASS state_db_scan total_findings=0 missing_sidecars_allowed=true
+PASS signed_origin_discovery public_https=true config_scope=temp secrets_persisted=0 bytes_uploaded=0
 PASS multicam_source_selection files=2 distinct_hashes=true same_take=true distinct_angles=true
-PASS multicam distinct_assets=true executor_browser=true editor_connected=true durable_readback=true
+PASS multicam distinct_assets=true executor_browser=true editor_connected=true durable_readback=true verification_finalized=true
 PASS parity codex_tools=53 mapped=53 specialist_skills=14 unresolved=0
 PASS protected_config_hashes action=verify changed=0 excluded_profile=editing-agent
-PASS temp_profile_evidence_export files=4 secret_findings=0
+PASS temp_profile_evidence_export files=5 secret_findings=0
 PASS temp_profile_teardown removed=true
 verification secureImportSmokeVerdict=PASS
 verification overallParityVerdict=PASS
 ```
 
-The secure-import pytest file must also end in `passed`, and the temporary-home `mcp test chatcut` must report a successful connection/tool discovery. `export-evidence` copies only the four allow-listed safe files and must run before teardown. `git status --short` must still show the pre-existing unrelated browser-pane changes and no new repository path. Any missing required line, changed protected hash, temporary-state secret finding, unresolved parity row, duplicate multicam file/hash/asset, item-to-asset mismatch, source hash mismatch, or attempt to scan the long-lived contaminated database keeps Task 12 incomplete. If source selection returns `PARTIAL`, do not run the `--require-resolved` parity validator as though success were possible; record overall `PARTIAL` and report the missing same-take angle source requirement.
+The secure-import pytest file must also end in `passed`, and the temporary-home `mcp test chatcut` must report a successful connection/tool discovery. `export-evidence` copies only the five allow-listed safe files and must run before teardown. `git status --short` must still show the pre-existing unrelated browser-pane changes and no new repository path. Any missing required line, changed protected hash, temporary-state secret finding, unresolved parity row, duplicate multicam file/hash/asset, item-to-asset mismatch, source hash mismatch, or attempt to scan the long-lived contaminated database keeps Task 12 incomplete. If source selection returns `PARTIAL`, do not run the `--require-resolved` parity validator as though success were possible; record overall `PARTIAL` and report the missing same-take angle source requirement.
 
 At the first failure before teardown, stop and run:
 
