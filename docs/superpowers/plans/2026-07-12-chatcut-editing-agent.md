@@ -4,7 +4,7 @@
 
 **Goal:** Install and prove a profile-local ChatCut editing capability for Hermes Dev's `editing-agent`, then close or explicitly adapt every Codex ChatCut capability without modifying Hermes core or production `~/.hermes`.
 
-**Architecture:** Maintain a 14-skill ChatCut suite, one profile-scoped OAuth HTTP MCP entry, a profile-local `chatcut-secure-import` plugin, and a profile-local `chatcut-multicam-sync` wrapper. Secure import consumes raw credentials only inside `PluginContext.dispatch_tool()` and streams uploads with `httpx`. Multicam never dispatches desktop/browser tools; the normal agent executor calls canonical `browser_navigate` and proves the Desktop callback route opened the editor before the wrapper calls ChatCut's upstream sync tool. Validate discovery, authentication, secret non-persistence, real project/media/timeline mutations, specialist workflows, and a capability-by-capability parity matrix.
+**Architecture:** Maintain a 14-skill ChatCut suite, one profile-scoped OAuth HTTP MCP entry, a profile-local `chatcut-secure-import` plugin, and a profile-local `chatcut-multicam-sync` wrapper. Secure import consumes raw credentials only inside `PluginContext.dispatch_tool()` and streams uploads with `httpx`. Multicam never dispatches desktop/browser tools; the normal agent executor in an active Hermes Desktop `/api/ws` gateway session calls canonical `browser_navigate` and proves its same-webview result before the wrapper calls ChatCut's upstream sync tool. Validate discovery, authentication, secret non-persistence, real project/media/timeline mutations, specialist workflows, and a capability-by-capability parity matrix.
 
 **Tech Stack:** Hermes profile skills/plugins, YAML configuration, Hermes MCP OAuth 2.1 client, ChatCut remote MCP, Python 3, pinned `httpx`, optional system `ffmpeg`/`ffprobe`, pytest/shell assertions.
 
@@ -35,7 +35,7 @@ The approved expansion in the design replaces Node/ChatCut helper upload as the 
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/__init__.py` — `chatcut_multicam_sync` registration.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/adapter.py` — editor URL validation, upstream dispatch, and read-back.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_multicam_sync.py` — adapter unit/isolation tests.
-- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_executor_integration.py` — normal-executor browser-before-plugin integration test.
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_gateway_executor_integration.py` — active Desktop gateway/session, same-webview callback, and browser-before-plugin integration tests.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-editing/evals/run_routing_evals.py` — routing suite runner for all 14 profile skills.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-image-generation/tests/test_fallback.py` — preferred/fallback/cost-disclosure tests.
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/run_multicam_e2e.py` — real editor-local multicam proof.
@@ -602,7 +602,7 @@ Expected stdout begins `QUARANTINED temp_profile path_prefix=/tmp/hermes-chatcut
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/__init__.py`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/adapter.py`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_multicam_sync.py`
-- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_executor_integration.py`
+- Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_gateway_executor_integration.py`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/select_multicam_sources.py`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/run_multicam_e2e.py`
 - Create: `/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/parity-matrix.md`
@@ -659,11 +659,13 @@ plugins:
       readback_tool: mcp_chatcut_read_project
 ```
 
-Merge with existing `plugins` keys without removing other enabled plugins. Create exactly five unit tests: schema/project binding, upstream argument forwarding, durable read-back proving two items map to two different assets, fail-closed upstream absence, and a negative assertion that no browser/desktop tool is dispatched by the plugin. Create two executor integration tests: the normal agent executor calls canonical `browser_navigate` and records `route=desktop_callback` before plugin invocation, and a failed/missing/non-Desktop browser result prevents plugin invocation. Run:
+Merge with existing `plugins` keys without removing other enabled plugins. Create exactly five unit tests: schema/project binding, upstream argument forwarding, durable read-back proving two items map to two different assets, fail-closed upstream absence, and a negative assertion that no browser/desktop tool is dispatched by the plugin.
+
+Create exactly two tests in `tests/test_gateway_executor_integration.py`; do not shell out to `hermes ... chat -q`. Bind a fake live Desktop transport with `tui_gateway.transport.bind_transport`, then call `tui_gateway.server.dispatch` with JSON-RPC `session.create` params `{ "cols": 96, "source": "desktop", "profile": "editing-agent", "cwd": TEMP_WORKSPACE }`. Submit the scripted turn through JSON-RPC `prompt.submit`. When the transport receives the gateway's `browser.request`, answer it through JSON-RPC `browser.respond` using the emitted `request_id` and a same-webview snapshot whose final `url` is the requested ChatCut editor project URL. Exercise canonical `browser_navigate` through the normal `AIAgent` tool executor and the session's injected `desktop_browser_callback`, not by calling the callback or plugin directly as the test's system under test. The positive test asserts the parsed browser result has `desktop_browser is True`, `success is True`, and a final URL with the same `app.chatcut.io` host, `/editor/` path, and project UUID before the plugin event. It also asserts the plugin context has zero browser/desktop dispatches. The negative test supplies missing/false `desktop_browser` metadata and a different project UUID and asserts `chatcut_multicam_sync` is never invoked. Run:
 
 ```bash
 ./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_multicam_sync.py"
-./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_executor_integration.py"
+./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_gateway_executor_integration.py"
 ./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/prepare_temp_profile.py" sync-code \
   --source-profile "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent" \
   --temp-root "/tmp/hermes-chatcut-secure-e2e"
@@ -804,14 +806,27 @@ HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m he
   "读取 workspace/chatcut-smoke-test/verification.md 的 CANDIDATE 状态和 multicam-sources.json 的两个不同 candidateMulticamAssetIds。保存插入前 item ID 集合；分别用第一个 asset 放参考片段、第二个 asset 放跟随片段；再次读回。把两个唯一 item UUID 按对应 asset 顺序写回 candidateMulticamItemIds，把第一个写为 candidateReferenceItemId。不要提前写 verification.md 的 PASS-only 字段。若工具未返回 ID，只能按新增集合、两个不同资产 ID、轨道 ID、起始时间做唯一匹配；不唯一或两个 item 指向同一 asset 就停止。不要写入任何令牌或 URL 查询参数。"
 ```
 
-Open the verified editor URL through the normal agent executor before invoking the plugin. This turn must call canonical `browser_navigate`, verify that its result reports `route=desktop_callback` and a final URL containing the same `projectId`, record that proof in the candidate file, and stop without calling `chatcut_multicam_sync`:
+Open the verified editor URL through the normal agent executor in a real, active Hermes Desktop session before invoking the plugin. A standalone `hermes ... chat -q` process cannot satisfy this gate because it does not own the Desktop webview or that session's `desktop_browser_callback`. Keep the target Desktop task selected and its browser rail open for the whole turn.
 
-```bash
-HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent chat -q \
-  "读取 workspace/chatcut-smoke-test/verification.md 的 editorUrl 和 projectId。通过正常智能体工具执行器调用 canonical browser_navigate 打开该 URL，确认工具结果 route=desktop_callback、最终 URL 仍是 app.chatcut.io/editor 且项目 UUID 一致，把 candidateEditorOpenViaExecutor 证明写入 multicam-sources.json，不要提前写 verification.md 的 PASS-only 字段，然后停止。本轮禁止调用 chatcut_multicam_sync。"
+Use Hermes Desktop's existing renderer/gateway flow; do not add a new HTTP endpoint or a second browser driver. Selecting `editing-agent` and creating the task causes the renderer to make these exact calls on its active `JsonRpcGatewayClient` connection to `/api/ws`:
+
+```ts
+const created = await requestGateway<SessionCreateResponse>('session.create', {
+  cols: 96,
+  source: 'desktop',
+  profile: 'editing-agent',
+  cwd: '/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test'
+})
+
+await requestGateway('prompt.submit', {
+  session_id: created.session_id,
+  text: '读取 verification.md 的 editorUrl 和 projectId。通过正常智能体工具执行器调用 canonical browser_navigate 打开该 URL；仅当工具结果中 desktop_browser 严格为 true、success 严格为 true、最终 url 的主机为 app.chatcut.io、路径为 /editor/ 且项目 UUID 与 projectId 一致时，才把 candidateEditorOpenViaExecutor 写入 multicam-sources.json。证明对象必须包含 gatewaySessionId、toolName、requestedUrl、finalUrl、desktop_browser、success、matchedProjectId。不要提前写 verification.md 的 PASS-only 字段，然后停止。本轮禁止调用 chatcut_multicam_sync。'
+})
 ```
 
-The temporary session log must contain a successful normal-executor browser tool result before any multicam plugin result. The plugin itself must have zero browser/desktop dispatches.
+These are the repository APIs used by `apps/desktop/src/app/session/hooks/use-session-actions/index.ts` and `apps/desktop/src/app/session/hooks/use-prompt-actions/submit.ts`; the user performs them through the Desktop task/composer, not a shell or DevTools console. The gateway injects `desktop_browser_callback` from `tui_gateway.server._agent_cbs` for `source: 'desktop'`. During `browser_navigate`, it emits `browser.request` to that session; `apps/desktop/src/app/session/hooks/use-preview-routing.ts` drives the active webview and returns the serialized result through `requestGateway('browser.respond', { request_id, text })`.
+
+The resulting `candidateEditorOpenViaExecutor` object must have `gatewaySessionId` equal to `created.session_id`, `toolName: "browser_navigate"`, `desktop_browser: true`, `success: true`, `requestedUrl` equal to the clean stored `editorUrl`, `finalUrl` normalized to the same ChatCut editor project, and `matchedProjectId` equal to the stored project UUID. The active gateway session history must contain this successful normal-executor browser result before any multicam plugin result. The plugin itself must have zero browser/desktop dispatches. Any inactive/mismatched Desktop session, missing callback response, false/missing `desktop_browser`, unsuccessful result, or project URL mismatch writes the conditional `PARTIAL` state and stops before plugin invocation.
 
 Then run the E2E script. It consumes the separate candidate record, checks equal array lengths and the recorded executor event, and refuses to guess timeline items or accept duplicate assets. It alone atomically finalizes verification after upstream sync/read-back succeeds:
 
@@ -853,7 +868,7 @@ Run these commands from `/Users/ruoyu/Documents/diannao/hermes-agent` after the 
 ./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/test_signed_origin_discovery.py"
 ./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/skills/chatcut-image-generation/tests/test_fallback.py"
 ./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_multicam_sync.py"
-./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_executor_integration.py"
+./venv/bin/python -m pytest -q "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-multicam-sync/tests/test_gateway_executor_integration.py"
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/skills/chatcut-editing/evals/run_routing_evals.py" --profile editing-agent --skills-root "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/skills" --report "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/routing-evals.json"
 HERMES_HOME="/tmp/hermes-chatcut-secure-e2e/hermes-home" ./venv/bin/python -m hermes_cli.main -p editing-agent mcp test chatcut
 ./venv/bin/python "/Users/ruoyu/Library/Application Support/Hermes Dev/hermes-home/profiles/editing-agent/plugins/chatcut-secure-import/tests/scan_state_db.py" --db "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/state.db" --report "/tmp/hermes-chatcut-secure-e2e/hermes-home/profiles/editing-agent/workspace/chatcut-smoke-test/state-db-secret-scan.json" --require-zero
