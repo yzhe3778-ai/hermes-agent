@@ -67,6 +67,18 @@ class TestVoiceService(unittest.TestCase):
             all(v.startswith(("zh-CN", "en-US")) for v in filtered)
         )
 
+    def test_get_audio_duration_supports_uploaded_wav_files(self):
+        with tempfile.NamedTemporaryFile(suffix=".wav") as audio_file, patch.object(
+            vs,
+            "AudioFileClip",
+        ) as audio_file_clip:
+            audio_file_clip.return_value.__enter__.return_value.duration = 4.25
+
+            duration = vs.get_audio_duration(audio_file.name)
+
+        self.assertEqual(duration, 4.25)
+        audio_file_clip.assert_called_once_with(audio_file.name)
+
     def test_no_voice_tts_generates_silent_audio_and_subtitle_timeline(self):
         """
         无配音模式不调用任何外部 TTS provider，只生成静音音频作为时间轴占位。

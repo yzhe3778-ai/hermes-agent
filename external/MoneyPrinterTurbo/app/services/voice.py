@@ -1123,6 +1123,11 @@ def gemini_tts(
             logger.error(f"Failed to load PCM audio: {e}")
             return None
         
+        # Fresh installs may not have created storage/temp yet. Keep Gemini's
+        # output contract aligned with the other TTS providers by publishing
+        # the requested parent directory before exporting the file.
+        os.makedirs(os.path.dirname(os.path.abspath(voice_file)), exist_ok=True)
+
         # 导出为MP3格式
         audio_segment.export(voice_file, format="mp3")
         
@@ -1718,32 +1723,33 @@ def _get_audio_duration_from_submaker(sub_maker: SubMaker):
         return 0.0
     return legacy_offsets[-1][1] / 10000000
 
-def _get_audio_duration_from_mp3(mp3_file: str) -> float:
+def _get_audio_duration_from_file(audio_file: str) -> float:
     """
-    获取MP3音频时长
+    获取本地音频文件时长
     """
-    if not os.path.exists(mp3_file):
-        logger.error(f"MP3 file does not exist: {mp3_file}")
+    if not os.path.exists(audio_file):
+        logger.error(f"Audio file does not exist: {audio_file}")
         return 0.0
 
     try:
-        # Use moviepy to get the duration of the MP3 file
-        with AudioFileClip(mp3_file) as audio:
+        # MoviePy delegates decoding to FFmpeg and supports every custom-audio
+        # extension accepted by the upload boundary, not only MP3.
+        with AudioFileClip(audio_file) as audio:
             return audio.duration  # Duration in seconds
     except Exception as e:
-        logger.error(f"Failed to get audio duration from MP3: {str(e)}")
+        logger.error(f"Failed to get audio duration: {str(e)}")
         return 0.0
 
 def get_audio_duration(target: Union[str, SubMaker]) -> float:
     """
     获取音频时长
     如果是SubMaker对象，则从SubMaker中获取时长
-    如果是MP3文件，则从MP3文件中获取时长
+    如果是音频文件路径，则通过MoviePy获取时长
     """
     if isinstance(target, SubMaker):
         return _get_audio_duration_from_submaker(target)
-    elif isinstance(target, str) and target.endswith(".mp3"):
-        return _get_audio_duration_from_mp3(target)
+    elif isinstance(target, str) and target:
+        return _get_audio_duration_from_file(target)
     else:
         logger.error(f"Invalid target type: {type(target)}")
         return 0.0
