@@ -135,10 +135,10 @@ interface BrowserLoadErrorState {
 }
 
 const TITLEBAR_GROUP_ID = 'browser'
-const BROWSER_PARTITION = 'persist:hermes-browser'
+const BROWSER_PARTITION_PREFIX = 'persist:hermes-browser'
 
-function browserPartition(): string {
-  return BROWSER_PARTITION
+function browserPartition(sessionId: string): string {
+  return `${BROWSER_PARTITION_PREFIX}-${encodeURIComponent(sessionId)}`
 }
 
 export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
@@ -802,13 +802,17 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
         if (!watch?.live) {
           throw new Error('Browser live watch payload is missing')
         }
+
         if (!webview?.executeJavaScript) {
           throw new Error('Browser webview live watch API is unavailable')
         }
+
         const raw = await webview.executeJavaScript(browserLiveWatchScript(watch), false)
+
         if (!raw || typeof raw !== 'object') {
           throw new Error('Browser live watch returned no data')
         }
+
         result = { ...(raw as Omit<BrowserWatchResult, 'sessionId'>), sessionId }
       } catch (error) {
         result = {
@@ -889,7 +893,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     const initialUrl = $browserCurrentState.get().url
     const webview = document.createElement('webview') as BrowserWebview
     webview.className = 'flex h-full w-full flex-1 bg-white dark:bg-black'
-    webview.setAttribute('partition', browserPartition())
+    webview.setAttribute('partition', browserPartition(sessionId))
     webview.setAttribute('src', initialUrl)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
 

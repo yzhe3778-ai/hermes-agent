@@ -33,15 +33,22 @@ describe('BrowserPane', () => {
     vi.unstubAllGlobals()
   })
 
-  it('renders a profile-persistent browser webview', () => {
+  it('renders a persistent browser webview isolated by session', () => {
     render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
 
-    const webview = document.querySelector('webview')
+    const firstWebview = document.querySelector('webview')
 
-    expect(webview).toBeInstanceOf(HTMLElement)
-    expect(webview?.getAttribute('partition')).toBe('persist:hermes-browser')
-    expect(webview?.getAttribute('webpreferences')).toContain('nodeIntegration=no')
-    expect(webview?.getAttribute('src')).toBe('about:blank')
+    expect(firstWebview).toBeInstanceOf(HTMLElement)
+    expect(firstWebview?.getAttribute('partition')).toBe('persist:hermes-browser-session-1')
+    expect(firstWebview?.getAttribute('webpreferences')).toContain('nodeIntegration=no')
+    expect(firstWebview?.getAttribute('src')).toBe('about:blank')
+
+    act(() => $activeSessionId.set('session / 二'))
+
+    const secondWebview = document.querySelector('webview')
+
+    expect(secondWebview).not.toBe(firstWebview)
+    expect(secondWebview?.getAttribute('partition')).toBe('persist:hermes-browser-session%20%2F%20%E4%BA%8C')
   })
 
   it('normalizes address submissions and persists the session URL', () => {
@@ -192,7 +199,11 @@ describe('BrowserPane', () => {
     runLiveWatch('start')
 
     const textNode = document.querySelector('[data-e2e="live-chat-message-text"]')?.firstChild
-    if (!textNode) throw new Error('missing fixture text node')
+
+    if (!textNode) {
+      throw new Error('missing fixture text node')
+    }
+
     textNode.textContent = '第二条'
     await flushMutations()
     textNode.textContent = '第二条 '
@@ -219,6 +230,7 @@ describe('BrowserPane', () => {
         </div>`
       )
     }
+
     await flushMutations()
 
     const firstPoll = runLiveWatch('poll', 2)
@@ -301,10 +313,13 @@ describe('BrowserPane', () => {
         updateState: vi.fn()
       }
     }
+
     render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
     const webview = document.querySelector('webview') as HTMLElement & {
       executeJavaScript?: ReturnType<typeof vi.fn>
     }
+
     webview.executeJavaScript = vi.fn().mockResolvedValue({
       dropped: 0,
       events: [],
