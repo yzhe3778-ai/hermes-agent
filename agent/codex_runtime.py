@@ -26,6 +26,39 @@ from typing import Any, Dict, List
 logger = logging.getLogger(__name__)
 
 
+def _is_openai_sdk_null_output_parse_error(exc: BaseException) -> bool:
+    return isinstance(exc, TypeError) and "NoneType" in str(exc) and "iterable" in str(exc)
+
+
+def _synthetic_codex_response_from_stream(
+    *,
+    output_items: list,
+    text_deltas: list[str],
+    has_tool_calls: bool = False,
+):
+    if output_items:
+        return SimpleNamespace(
+            output=list(output_items),
+            output_text="".join(text_deltas),
+            status="completed",
+            usage=None,
+        )
+    if text_deltas and not has_tool_calls:
+        assembled = "".join(text_deltas)
+        return SimpleNamespace(
+            output=[SimpleNamespace(
+                type="message",
+                role="assistant",
+                status="completed",
+                content=[SimpleNamespace(type="output_text", text=assembled)],
+            )],
+            output_text=assembled,
+            status="completed",
+            usage=None,
+        )
+    return None
+
+
 def run_codex_app_server_turn(
     agent,
     *,
@@ -287,6 +320,37 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 exc,
             )
             return agent._run_codex_create_stream_fallback(api_kwargs, client=active_client)
+        except TypeError as exc:
+            if _is_openai_sdk_null_output_parse_error(exc):
+                synthetic = _synthetic_codex_response_from_stream(
+                    output_items=collected_output_items,
+                    text_deltas=agent._codex_streamed_text_parts,
+                    has_tool_calls=has_tool_calls,
+                )
+                if synthetic is not None:
+                    logger.debug(
+                        "Codex stream: recovered from OpenAI SDK null output parse error "
+                        "using %d output items and %d text delta chars",
+                        len(collected_output_items),
+                        sum(len(p) for p in agent._codex_streamed_text_parts),
+                    )
+                    return synthetic
+                if attempt < max_stream_retries:
+                    logger.debug(
+                        "Codex stream hit OpenAI SDK null output parse error with no "
+                        "recoverable stream data (attempt %s/%s); retrying. %s",
+                        attempt + 1,
+                        max_stream_retries + 1,
+                        agent._client_log_context(),
+                    )
+                    continue
+                logger.debug(
+                    "Codex stream hit OpenAI SDK null output parse error; "
+                    "falling back to create(stream=True). %s",
+                    agent._client_log_context(),
+                )
+                return agent._run_codex_create_stream_fallback(api_kwargs, client=active_client)
+            raise
         except RuntimeError as exc:
             err_text = str(exc)
             missing_completed = "response.completed" in err_text
@@ -433,6 +497,22 @@ def run_codex_create_stream_fallback(agent, api_kwargs: dict, client: Any = None
                             len(collected_text_deltas), len(assembled),
                         )
                 return terminal_response
+    except TypeError as exc:
+        if _is_openai_sdk_null_output_parse_error(exc):
+            synthetic = _synthetic_codex_response_from_stream(
+                output_items=collected_output_items,
+                text_deltas=collected_text_deltas,
+                has_tool_calls=False,
+            )
+            if synthetic is not None:
+                logger.debug(
+                    "Codex fallback stream: recovered from OpenAI SDK null output parse error "
+                    "using %d output items and %d text delta chars",
+                    len(collected_output_items),
+                    sum(len(p) for p in collected_text_deltas),
+                )
+                return synthetic
+        raise
     finally:
         close_fn = getattr(stream_or_response, "close", None)
         if callable(close_fn):

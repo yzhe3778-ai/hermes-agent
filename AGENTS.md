@@ -2,6 +2,28 @@
 
 Instructions for AI coding assistants and developers working on the hermes-agent codebase.
 
+## Project Preferences
+
+- 默认 Hermes 模型使用 `gpt-5.4-mini`。
+- 与用户交流时默认使用简体中文，除非用户明确要求使用其他语言。
+- 公众号文章下载：当用户提到"公众号下载"或要求下载微信公众号文章时，自动调用 `mcpServers.download-mcp`（CC Switch 部署的 changfengbox.top MCP，streamableHttp 类型），输出格式必须为 Markdown（.md），保存到 `/Users/ruoyu/Documents/Obsidian Vault/06-采集库/公众号/文章采集/`，文件名格式 `YYYY-MM-DD 标题.md`。
+- 小红书发布：当用户要求发布小红书时，使用小豆芽工具，有两个可用路径：1) `~/Documents/Obsidian Vault/07-工具库/Skills/xiaodouya-publish-v2` 2) `~/Documents/Obsidian Vault/07-工具库/Skills/xiaodouya-publish`
+- 整点休息提醒（cron job `整点休息提醒`，ID: `d59e05502445`）：每天 8:00-11:00、14:00-23:00 每小时整点提醒用户休息，中午 12:00-14:00 不提醒，投递到微信。
+
+## Hermes Model Diagnostics
+
+- 排查 Hermes 模型/通道问题时，先确认 active profile：默认是 `~/.hermes`，其他 profile 在 `~/.hermes/profiles/<name>`，不要混用配置、auth 和日志。
+- 不要只看 `config.yaml` 的表面配置；必须检查实际请求：`~/.hermes/sessions/request_dump_*.json` 里的 `request.url` 和 `request.body.model` 才是最终打出去的 endpoint/model。
+- 区分错误类型：HTTP 401 是 token/auth 问题，HTTP 429 是额度/限流问题，模型名或通道错误通常会表现为 model-not-found、404、400 或 provider resolution 错误。
+- `openai-codex` 报 `token_invalidated` 时，优先同步当前 Codex CLI auth 到 Hermes 当前 profile，清理旧 token 状态，并重启旧的 CLI/TUI/gateway 进程。
+- `codex-sync` 必须以当前 `~/.codex/auth.json` 为唯一可信来源；同步后 `providers.openai-codex.tokens.access_token` 必须和 `credential_pool.openai-codex[0].access_token` 完全一致，且 `credential_pool.openai-codex` 只能剩 1 个 `device_code` 凭据。必须删除/覆盖旧的 `openai-codex-oauth-*`、旧账号 singleton、旧 exhausted 状态，不允许保留多个 Codex OAuth token 让 `fill_first` 选到旧 token。
+- 用户切换 ChatGPT/Codex 账号后，如果 GPT 模型仍 401，不要先怀疑模型名或 endpoint；先比对 `~/.codex/auth.json`、`~/.hermes/auth.json` 的 `providers.openai-codex` 和 `credential_pool.openai-codex` 是否同一个账号/同一个最新 token。只输出 redacted JWT claims/account/iat/exp，绝不打印完整 token。
+- 修复 `openai-codex` 后必须做真实最小验证：`venv/bin/python ./hermes chat -Q --provider openai-codex --model gpt-5.5 -q '只回复 GPT55_OK'`；如果默认模型应为 GPT，还要再跑默认路径验证。验证通过后重启 gateway，并用进程或日志确认常驻进程加载了新凭据。
+- MiniMax 的 `mmmm` 自定义 provider 应使用 `MiniMax-M2.7` + `https://api.minimaxi.com/v1`。不要把 `mmmm` 切到 `MiniMax-M2.7-highspeed`，除非用户明确要求；highspeed 使用独立 5 小时额度，容易 429。
+- MiniMax 报 429 时，先分别直测 `MiniMax-M2.7` 和 `MiniMax-M2.7-highspeed`。如果普通版 200、highspeed 429，结论是 highspeed 额度到顶，不是 MiniMax 通道坏了。
+- 当某个 provider 因错误被 credential pool 标记为 `exhausted`，修复或确认可用后运行 `hermes auth reset <provider>`，避免旧失败状态影响后续切换。
+- 这个仓库运行 Hermes 命令时先使用 `venv/bin/python ./hermes ...` 或激活 `venv`；直接 `./hermes` 可能走系统 Python 并缺少依赖。
+
 ## Development Environment
 
 ```bash
@@ -257,6 +279,30 @@ The dashboard embeds the real `hermes --tui` — **not** a rewrite.  See `hermes
 **Do not re-implement the primary chat experience in React.** The main transcript, composer/input flow (including slash-command behavior), and PTY-backed terminal belong to the embedded `hermes --tui` — anything new you add to Ink shows up in the dashboard automatically. If you find yourself rebuilding the transcript or composer for the dashboard, stop and extend Ink instead.
 
 **Structured React UI around the TUI is allowed when it is not a second chat surface.** Sidebar widgets, inspectors, summaries, status panels, and similar supporting views (e.g. `ChatSidebar`, `ModelPickerDialog`, `ToolCall`) are fine when they complement the embedded TUI rather than replacing the transcript / composer / terminal. Keep their state independent of the PTY child's session and surface their failures non-destructively so the terminal pane keeps working unimpaired.
+
+## Browser & Anti-Crawling
+
+Hermes 内置 `browser` 工具默认走 Browserbase HeadlessChrome，容易被 Google/Cloudflare 等反爬机制拦截。
+
+**Hermes 反爬场景必须用 Camofox**（本地反检测浏览器），通过 REST API 直接操作：
+- 仓库：`~/camofox-browser`，`npm start` 启动（默认 `localhost:9377`）
+- 流程：`POST /tabs` → `GET /tabs/:id/snapshot` → `POST /tabs/:id/click` 等
+- 所有 profile（default、weixin2 等）统一遵守此规则
+
+## GUI 桌面应用自动化
+
+**所有需要操控桌面 GUI 应用的任务，统一交给 Codex App 执行。**
+
+Hermes 的 `computer_use`（cua-driver）对 Electron 应用无法获取元素坐标（bounds 全零），不可用。Codex 的 Computer Use 插件（SkyComputerUseClient）可以正常操控。
+
+命令格式：
+```bash
+codex exec --dangerously-bypass-approvals-and-sandbox "任务描述"
+```
+
+- 适用场景：小豆芽发布、桌面应用操作、文件选择器交互等
+- Codex 通过 MCP `computer-use` 插件操控，支持 `get_app_state`、`click`、`set_value`、`press_key` 等操作
+- 所有 profile（default、weixin2 等）统一遵守此规则
 
 ---
 
@@ -1130,3 +1176,61 @@ not the specific names.
 
 Reviewers should reject new change-detector tests; authors should convert
 them into invariants before re-requesting review.
+
+---
+
+## 生财风向标日报自动化
+
+### 运行方式
+
+此自动化通过 Codex App 定时触发，使用 Computer Use (CUA) 操控本机 Chrome 浏览 scys.com，采集风向标帖子并写入 Obsidian 日报。
+
+### 浏览器路线（按优先级）
+
+1. **首选：Chrome CUA** — 通过 `get_app_state` + `set_value` + `press_key` 操控本机 Chrome。scys.com 有登录态要求，必须用用户已登录的 Chrome。
+2. **备选：browser-client.mjs** — 如果 Browser Use 安全策略未限制 scys.com，可用 `tab.goto()` 直接导航并执行 JS 提取 DOM。需要先解除 scys.com 限制。
+3. **禁止：in-app Browser / curl** — scys.com 无 Cloudflare 但需要登录态，in-app Browser 无登录态会失败。
+
+### 全自动前置条件
+
+要实现无人值守定时运行，需配置以下两项：
+
+**条件 1：解除 scys.com 的 Browser Use 限制**
+- Codex App 设置 → Browser Use → 将 `scys.com` 从限制站点列表移除
+- 解除后可使用 `browser-client.mjs` 的 `tab.goto()` 直接导航，无需 CUA 逐步操作
+
+**条件 2：Chrome 启用远程调试端口**
+- 启动 Chrome 时加参数：`/Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --remote-debugging-port=9222`
+- 或在已运行的 Chrome 中通过 `chrome://flags/#remote-debugging` 启用
+- 启用后可通过 `curl http://localhost:9222/json/list` 获取 tab 列表，通过 WebSocket 执行 `Runtime.evaluate` 提取 DOM 中的 `img.src`
+
+### CUA 操作流程（当前方案）
+
+```
+get_app_state("Google Chrome")
+→ set_value 地址栏 (element 9) 输入 URL
+→ press_key Return
+→ 等待 3-5 秒让页面加载
+→ get_app_state 读 accessibility tree 提取内容
+→ scroll 翻页
+```
+
+### 图片提取问题
+
+CUA 的 accessibility tree 只返回「图像」标签，不含 `img.src`。要提取图片 OSS URL 需要：
+- 使用 `browser-client.mjs` 的 `tab.evaluate()` 执行 DOM 查询，或
+- 通过 Chrome DevTools Protocol (`Runtime.evaluate`) 执行 JS
+
+### 输出规范
+
+- 文件路径：`/Users/ruoyu/Documents/Obsidian Vault/06-采集库/日报/生财日报/YYYY-MM-DD-生财风向标日报.md`
+- 结构：全部页（近12小时帖子）+ 中标页（按中标确认时间过滤）+ 风险提示 + 采集备注
+- 图片签名唯一性校验：`rg -o 'Signature=[^&)]+' <file> | sort | uniq -c | sort -rn`
+
+### 已知踩坑
+
+| 问题 | 原因 | 解法 |
+|------|------|------|
+| `tab.goto("scys.com")` 被拦截 | Browser Use 安全策略限制 | 在 Codex 设置中解除 scys.com 限制 |
+| 无法提取图片 URL | CUA accessibility tree 无 img.src | 用 CDP 或 browser-client.mjs evaluate |
+| 中标页无符合时间窗口条目 | 批量中标集中在同一时间 | 正常情况，仍需采集并记录 |

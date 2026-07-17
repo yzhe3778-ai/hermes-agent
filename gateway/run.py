@@ -7150,6 +7150,9 @@ class GatewayRunner:
                     return await self._handle_approve_command(event)
                 return await self._handle_deny_command(event)
 
+            if _cmd_def_inner and _cmd_def_inner.name in {"imagine", "video"}:
+                return await self._handle_direct_media_command(event, _cmd_def_inner.name)
+
             # /agents (/tasks alias) should be query-only and never interrupt.
             if _cmd_def_inner and _cmd_def_inner.name == "agents":
                 return await self._handle_agents_command(event)
@@ -7213,6 +7216,10 @@ class GatewayRunner:
                     return await self._handle_profile_command(event)
                 if _cmd_def_inner.name == "update":
                     return await self._handle_update_command(event)
+
+            direct_media_kind = self._detect_direct_media_kind(event.text or "")
+            if direct_media_kind:
+                return await self._handle_direct_media_command(event, direct_media_kind)
 
             # Catch-all: any other recognized slash command reached the
             # running-agent guard. Reject gracefully rather than falling
@@ -7595,6 +7602,9 @@ class GatewayRunner:
         if canonical == "voice":
             return await self._handle_voice_command(event)
 
+        if canonical in {"imagine", "video"}:
+            return await self._handle_direct_media_command(event, canonical)
+
         if self._draining:
             return f"⏳ Gateway is {self._status_action_gerund()} and is not accepting new work right now."
 
@@ -7769,6 +7779,10 @@ class GatewayRunner:
             if self._should_send_telegram_lobby_reminder(source):
                 return self._telegram_topic_root_lobby_message()
             return None
+
+        direct_media_kind = self._detect_direct_media_kind(event.text or "")
+        if direct_media_kind:
+            return await self._handle_direct_media_command(event, direct_media_kind)
 
         # ── Claim this session before any await ───────────────────────
         # Between here and _run_agent registering the real AIAgent, there
@@ -11437,6 +11451,353 @@ class GatewayRunner:
                     os.unlink(p)
                 except OSError:
                     pass
+
+    @staticmethod
+    def _direct_media_usage(kind: str, command: str) -> str:
+        if kind == "imagine":
+            return (
+                f"Usage: /{command} <prompt>\n"
+                f"Optional leading flags: --aspect 16:9|9:16|1:1"
+            )
+        return (
+            f"Usage: /{command} <prompt>\n"
+            f"Optional leading flags: --aspect 16:9|9:16|1:1 "
+            f"--duration 8 --resolution 720p"
+        )
+
+    @staticmethod
+    def _normalize_direct_image_aspect(value: str) -> Optional[str]:
+        raw = (value or "").strip().lower()
+        mapping = {
+            "16:9": "landscape",
+            "landscape": "landscape",
+            "wide": "landscape",
+            "horizontal": "landscape",
+            "横图": "landscape",
+            "9:16": "portrait",
+            "portrait": "portrait",
+            "vertical": "portrait",
+            "竖图": "portrait",
+            "1:1": "square",
+            "square": "square",
+            "方图": "square",
+        }
+        return mapping.get(raw)
+
+    @staticmethod
+    def _normalize_direct_video_aspect(value: str) -> Optional[str]:
+        raw = (value or "").strip()
+        if raw in {"16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3"}:
+            return raw
+        mapped = GatewayRunner._normalize_direct_image_aspect(raw)
+        if mapped == "landscape":
+            return "16:9"
+        if mapped == "portrait":
+            return "9:16"
+        if mapped == "square":
+            return "1:1"
+        return None
+
+    @staticmethod
+    def _split_direct_media_args(raw_args: str, *, kind: str) -> tuple[str, Dict[str, Any]]:
+        """Parse only explicit leading flags; the remaining text is the raw media prompt."""
+        raw_args = (raw_args or "").strip()
+        if not raw_args:
+            return "", {}
+        try:
+            tokens = shlex.split(raw_args)
+        except ValueError:
+            return raw_args, {}
+
+        options: Dict[str, Any] = {}
+        i = 0
+
+        def _next_value(token: str) -> tuple[Optional[str], int]:
+            if "=" in token:
+                return token.split("=", 1)[1], 0
+            if i + 1 < len(tokens):
+                return tokens[i + 1], 1
+            return None, 0
+
+        while i < len(tokens):
+            token = tokens[i]
+            lower = token.lower()
+            consumed = 0
+
+            if lower in {"--aspect", "--aspect-ratio", "--ratio"} or lower.startswith(("--aspect=", "--aspect-ratio=", "--ratio=")):
+                value, consumed = _next_value(token)
+                if not value:
+                    break
+                aspect = (
+                    GatewayRunner._normalize_direct_image_aspect(value)
+                    if kind == "imagine"
+                    else GatewayRunner._normalize_direct_video_aspect(value)
+                )
+                if aspect:
+                    options["aspect_ratio"] = aspect
+                i += 1 + consumed
+                continue
+
+            if kind == "video" and (lower in {"--duration", "--seconds"} or lower.startswith(("--duration=", "--seconds="))):
+                value, consumed = _next_value(token)
+                if not value:
+                    break
+                try:
+                    options["duration"] = int(value)
+                except (TypeError, ValueError):
+                    pass
+                i += 1 + consumed
+                continue
+
+            if kind == "video" and (lower == "--resolution" or lower.startswith("--resolution=")):
+                value, consumed = _next_value(token)
+                if not value:
+                    break
+                options["resolution"] = value
+                i += 1 + consumed
+                continue
+
+            if kind == "video" and (lower in {"--image-url", "--image"} or lower.startswith(("--image-url=", "--image="))):
+                value, consumed = _next_value(token)
+                if not value:
+                    break
+                options["image_url"] = value
+                i += 1 + consumed
+                continue
+
+            break
+
+        if i == 0:
+            return raw_args, {}
+        return " ".join(tokens[i:]).strip(), options
+
+    @staticmethod
+    def _detect_direct_media_kind(text: str) -> Optional[str]:
+        raw = (text or "").strip()
+        if not raw or raw.startswith("/"):
+            return None
+
+        lowered = raw.lower()
+        explicit_video = any(marker in lowered for marker in ("图生视频", "文生视频", "image-to-video", "text-to-video"))
+        leading_video_flags = raw.startswith(("--duration", "--seconds", "--resolution")) or (
+            raw.startswith(("--aspect", "--aspect-ratio", "--ratio"))
+            and any(marker in lowered for marker in ("--duration", "--seconds", "--resolution"))
+        )
+        explicit_image = any(marker in lowered for marker in (
+            "图片", "图像", "画图", "画一张", "海报", "插画", "照片",
+            "image", "picture", "poster", "photo", "illustration",
+        ))
+        bare_image_prompt = raw.startswith((
+            "一张", "一幅", "一张图", "一张图片", "一幅图", "一幅画",
+            "A ", "An ", "a ", "an ",
+        )) and any(marker in lowered for marker in (
+            "16:9", "9:16", "1:1", "photo", "image", "illustration",
+            "poster", "portrait", "landscape", "cinematic", "render",
+            "夜景", "霓虹", "城市", "海报", "插画", "照片", "未来",
+        ))
+        prompt_value_marker = any(marker in lowered for marker in (
+            "提示词为", "提示词：", "提示词:", "prompt:", "prompt=", "prompt is",
+        ))
+        prompt_authoring_request = bool(
+            re.search(r"(帮我|请|生成|写|撰写|制作|优化|改写).{0,24}(提示词|prompt)", lowered)
+            or re.search(r"(write|create|generate|make|draft|improve|rewrite).{0,40}\bprompt\b", lowered)
+            or re.search(r"(提示词|prompt).{0,24}(怎么|如何|教程|解释|分析|写法|优化|改写)", lowered)
+        )
+        if prompt_authoring_request and not prompt_value_marker:
+            return None
+
+        starts_like_generation = raw.startswith((
+            "生成", "画", "绘制", "制作", "做一个", "做一段",
+            "帮我生成", "请生成", "按这个", "用这个",
+            "create ", "generate ", "make ", "draw ",
+        ))
+        asks_for_explanation = any(marker in lowered for marker in ("如何", "怎么", "教程", "解释", "分析"))
+        if asks_for_explanation and not (
+            starts_like_generation
+            or explicit_video
+            or leading_video_flags
+            or explicit_image
+            or bare_image_prompt
+        ):
+            return None
+
+        if (
+            not starts_like_generation
+            and not explicit_video
+            and not leading_video_flags
+            and not explicit_image
+            and not bare_image_prompt
+        ):
+            return None
+
+        if leading_video_flags or explicit_video or any(marker in lowered for marker in ("视频", "影片", "短片", "动画", "video", "movie", "clip")):
+            return "video"
+        if explicit_image or bare_image_prompt:
+            return "imagine"
+        return None
+
+    @staticmethod
+    def _first_direct_media_url(text: str) -> Optional[str]:
+        match = re.search(r"https?://\S+", text or "")
+        if not match:
+            return None
+        url = match.group(0).rstrip("。，、；;,.!?)）]】\"'")
+        image_match = re.search(r"\.(?:png|jpe?g|webp|gif)(?:\?[^，。；、\s]*)?", url, re.IGNORECASE)
+        if image_match:
+            return url[:image_match.end()]
+        return url
+
+    @staticmethod
+    def _infer_direct_media_options(prompt: str, *, kind: str) -> Dict[str, Any]:
+        options: Dict[str, Any] = {}
+        ratio_match = re.search(r"(?<!\d)(16:9|9:16|1:1|4:3|3:4|3:2|2:3)(?!\d)", prompt or "")
+        if ratio_match:
+            aspect = (
+                GatewayRunner._normalize_direct_image_aspect(ratio_match.group(1))
+                if kind == "imagine"
+                else GatewayRunner._normalize_direct_video_aspect(ratio_match.group(1))
+            )
+            if aspect:
+                options["aspect_ratio"] = aspect
+        if kind == "video":
+            url = GatewayRunner._first_direct_media_url(prompt)
+            lowered = (prompt or "").lower()
+            if url and (
+                re.search(r"\.(?:png|jpe?g|webp|gif)(?:\?|$)", url.lower())
+                or any(marker in lowered for marker in ("图生视频", "image-to-video", "按这个图", "参考图", "图床"))
+            ):
+                options["image_url"] = url
+        return options
+
+    @staticmethod
+    def _direct_video_prompt_uses_image(prompt: str) -> bool:
+        lowered = (prompt or "").lower()
+        return any(marker in lowered for marker in (
+            "图生视频", "image-to-video", "按这个图", "参考图", "图床",
+            "这张图", "这个图", "这幅图", "这个图片", "attached image",
+            "this image", "source image", "reference image",
+        ))
+
+    @staticmethod
+    def _first_direct_media_event_image(event: MessageEvent) -> Optional[str]:
+        media_urls = getattr(event, "media_urls", None) or []
+        media_types = getattr(event, "media_types", None) or []
+        for idx, path in enumerate(media_urls):
+            mtype = media_types[idx] if idx < len(media_types) else ""
+            if mtype.startswith("image/") or getattr(event, "message_type", None) == MessageType.PHOTO:
+                return path
+        return None
+
+    @staticmethod
+    def _direct_media_error(label: str, result: Dict[str, Any], raw: str) -> str:
+        error = result.get("error") if isinstance(result, dict) else None
+        if not error:
+            error = raw[:500] if raw else "unknown error"
+        return f"{label} generation failed: {error}"
+
+    @staticmethod
+    async def _direct_image_response(image_ref: str) -> str:
+        ref = (image_ref or "").strip()
+        if not ref:
+            return "Image generation failed: backend returned no image."
+        if ref.startswith(("http://", "https://")):
+            from urllib.parse import urlparse
+
+            from gateway.platforms.base import SUPPORTED_IMAGE_DOCUMENT_TYPES, cache_image_from_url
+
+            ext = Path(urlparse(ref).path).suffix.lower()
+            if ext not in SUPPORTED_IMAGE_DOCUMENT_TYPES:
+                ext = ".jpg"
+            try:
+                ref = await cache_image_from_url(ref, ext=ext)
+            except Exception as exc:
+                logger.warning("Direct image URL download failed; returning URL text: %s", exc)
+                return f"Image generated, but the gateway could not download it:\n{ref}"
+        return f"MEDIA:{ref}"
+
+    async def _download_remote_video_for_gateway(self, url: str) -> str:
+        """Materialize a backend video URL so platform adapters can upload it."""
+        from urllib.parse import urlparse
+
+        import httpx
+
+        from gateway.platforms.base import SUPPORTED_VIDEO_TYPES, cache_video_from_bytes
+
+        async with httpx.AsyncClient(follow_redirects=True, timeout=180) as client:
+            response = await client.get(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (compatible; HermesAgent/1.0)",
+                    "Accept": "video/*,*/*;q=0.8",
+                },
+            )
+            response.raise_for_status()
+
+        parsed = urlparse(url)
+        ext = Path(parsed.path).suffix.lower()
+        if ext not in SUPPORTED_VIDEO_TYPES:
+            content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            by_content_type = {v: k for k, v in SUPPORTED_VIDEO_TYPES.items()}
+            ext = by_content_type.get(content_type, ".mp4")
+        return cache_video_from_bytes(response.content, ext=ext)
+
+    async def _direct_video_response(self, video_ref: str) -> str:
+        ref = (video_ref or "").strip()
+        if not ref:
+            return "Video generation failed: backend returned no video."
+        if ref.startswith(("http://", "https://")):
+            return f"Video generated:\n{ref}"
+        return f"MEDIA:{ref}"
+
+    async def _handle_direct_media_command(self, event: MessageEvent, kind: str) -> str:
+        """Run image/video generation without sending the prompt through AIAgent."""
+        command = event.get_command() or ("imagine" if kind == "imagine" else "video")
+        prompt, options = self._split_direct_media_args(event.get_command_args(), kind=kind)
+        if not prompt:
+            return self._direct_media_usage(kind, command)
+        inferred = self._infer_direct_media_options(prompt, kind=kind)
+        for key, value in inferred.items():
+            options.setdefault(key, value)
+        if (
+            kind == "video"
+            and not options.get("image_url")
+            and self._direct_video_prompt_uses_image(prompt)
+        ):
+            image_ref = self._first_direct_media_event_image(event)
+            if image_ref:
+                options["image_url"] = image_ref
+
+        if kind == "imagine":
+            from tools.image_generation_tool import _handle_image_generate
+
+            args: Dict[str, Any] = {"prompt": prompt}
+            if options.get("aspect_ratio"):
+                args["aspect_ratio"] = options["aspect_ratio"]
+
+            raw = await asyncio.to_thread(_handle_image_generate, args)
+            try:
+                result = json.loads(raw)
+            except (TypeError, json.JSONDecodeError):
+                return self._direct_media_error("Image", {}, str(raw))
+            if not result.get("success"):
+                return self._direct_media_error("Image", result, str(raw))
+            return await self._direct_image_response(str(result.get("image") or ""))
+
+        from tools.video_generation_tool import _handle_video_generate
+
+        args = {"prompt": prompt}
+        for key in ("aspect_ratio", "duration", "resolution", "image_url"):
+            if options.get(key) is not None:
+                args[key] = options[key]
+
+        raw = await asyncio.to_thread(_handle_video_generate, args)
+        try:
+            result = json.loads(raw)
+        except (TypeError, json.JSONDecodeError):
+            return self._direct_media_error("Video", {}, str(raw))
+        if not result.get("success"):
+            return self._direct_media_error("Video", result, str(raw))
+        return await self._direct_video_response(str(result.get("video") or ""))
 
     async def _deliver_media_from_response(
         self,

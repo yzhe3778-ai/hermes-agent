@@ -1180,14 +1180,12 @@ class CredentialPool:
                 if synced is not entry:
                     entry = synced
                     cleared_any = True
-            # For openai-codex entries, same pattern: the user may have
-            # re-authed via `hermes model` / `hermes auth` after a 429/401,
-            # leaving fresh tokens on disk while the pool entry is still
-            # frozen behind last_error_reset_at (can be hours in the
-            # future for ChatGPT weekly windows).
-            if (self.provider == "openai-codex"
-                    and entry.source == "device_code"
-                    and entry.last_status == STATUS_EXHAUSTED):
+            # For openai-codex entries, sync before status checks even when
+            # the entry is not marked exhausted. Codex/VS Code can refresh or
+            # invalidate the singleton token without Hermes recording a pool
+            # failure first; otherwise fill_first keeps selecting a stale
+            # device_code entry and the next request gets token_invalidated.
+            if self.provider == "openai-codex" and entry.source == "device_code":
                 synced = self._sync_codex_entry_from_auth_store(entry)
                 if synced is not entry:
                     entry = synced

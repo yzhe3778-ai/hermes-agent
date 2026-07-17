@@ -192,6 +192,14 @@ COMMAND_REGISTRY: list[CommandDef] = [
                subcommands=("connect", "disconnect", "status")),
     CommandDef("plugins", "List installed plugins and their status",
                "Tools & Skills", cli_only=True),
+    CommandDef("imagine", "Generate an image directly with the configured image backend", "Tools & Skills",
+               gateway_only=True,
+               aliases=("draw", "img", "image_gen", "image-generate", "image_generate"),
+               args_hint="<prompt>"),
+    CommandDef("video", "Generate a video directly with the configured video backend", "Tools & Skills",
+               gateway_only=True,
+               aliases=("vid", "video_gen", "video-generate", "video_generate"),
+               args_hint="<prompt>"),
 
     # Info
     CommandDef("commands", "Browse all commands and skills (paginated)", "Info",
@@ -517,6 +525,8 @@ _TELEGRAM_MENU_PRIORITY = (
     "resume",
     "sessions",
     "model",
+    "imagine",
+    "video",
     # Maintenance / diagnostics — the ones that prompted this priority list.
     "debug",
     "restart",
@@ -1073,6 +1083,14 @@ def slack_native_slashes() -> list[tuple[str, str, str]]:
         if not _is_gateway_available(cmd, overrides):
             continue
         _add(cmd.name, cmd.description, cmd.args_hint or "")
+
+    # Keep high-frequency aliases visible even when new canonical gateway
+    # commands push Slack's 50-slash cap. Other aliases remain reachable
+    # through /hermes <alias> when the cap is full.
+    for alias in ("reset", "bg", "btw", "q"):
+        cmd = resolve_command(alias)
+        if cmd and _is_gateway_available(cmd, overrides):
+            _add(alias, f"Alias for /{cmd.name} — {cmd.description}", cmd.args_hint or "")
 
     # Second pass: aliases.
     for cmd in COMMAND_REGISTRY:

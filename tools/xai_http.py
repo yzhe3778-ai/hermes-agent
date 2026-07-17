@@ -4,7 +4,36 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Dict
+from typing import Any, Dict
+
+
+_PLACEHOLDER_SECRET_VALUES = {
+    "",
+    "changeme",
+    "your_api_key",
+    "your_api_key_here",
+    "your-api-key",
+    "placeholder",
+    "example",
+    "dummy",
+    "null",
+    "none",
+    "redacted",
+}
+
+
+def _has_usable_secret(value: Any, *, min_length: int = 4) -> bool:
+    """Return True when a secret is present and not a redacted placeholder."""
+    if not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    if len(cleaned) < min_length:
+        return False
+    if cleaned.lower() in _PLACEHOLDER_SECRET_VALUES:
+        return False
+    if set(cleaned) == {"*"}:
+        return False
+    return True
 
 
 def has_xai_credentials() -> bool:
@@ -27,7 +56,7 @@ def has_xai_credentials() -> bool:
     other availability scans. Truthful refresh + expiry handling happens
     in ``search()`` (or whichever caller actually makes the request).
     """
-    if os.environ.get("XAI_API_KEY", "").strip():
+    if _has_usable_secret(os.environ.get("XAI_API_KEY", "")):
         return True
     try:
         from hermes_constants import get_hermes_home
@@ -40,7 +69,7 @@ def has_xai_credentials() -> bool:
         xai_state = providers.get("xai-oauth") if isinstance(providers, dict) else None
         tokens = xai_state.get("tokens") if isinstance(xai_state, dict) else None
         access_token = tokens.get("access_token") if isinstance(tokens, dict) else None
-        return bool(str(access_token or "").strip())
+        return _has_usable_secret(access_token)
     except Exception:
         return False
 
@@ -95,7 +124,7 @@ def resolve_xai_http_credentials(*, force_refresh: bool = False) -> Dict[str, st
             runtime = resolve_runtime_provider(requested="xai-oauth")
             access_token = str(runtime.get("api_key") or "").strip()
             base_url = str(runtime.get("base_url") or "").strip().rstrip("/")
-            if access_token:
+            if _has_usable_secret(access_token):
                 return {
                     "provider": "xai-oauth",
                     "api_key": access_token,
@@ -110,7 +139,7 @@ def resolve_xai_http_credentials(*, force_refresh: bool = False) -> Dict[str, st
         creds = resolve_xai_oauth_runtime_credentials(force_refresh=force_refresh)
         access_token = str(creds.get("api_key") or "").strip()
         base_url = str(creds.get("base_url") or "").strip().rstrip("/")
-        if access_token:
+        if _has_usable_secret(access_token):
             return {
                 "provider": "xai-oauth",
                 "api_key": access_token,
@@ -120,6 +149,8 @@ def resolve_xai_http_credentials(*, force_refresh: bool = False) -> Dict[str, st
         pass
 
     api_key = str(get_env_value("XAI_API_KEY") or "").strip()
+    if not _has_usable_secret(api_key):
+        api_key = ""
     base_url = str(get_env_value("XAI_BASE_URL") or "https://api.x.ai/v1").strip().rstrip("/")
     return {
         "provider": "xai",

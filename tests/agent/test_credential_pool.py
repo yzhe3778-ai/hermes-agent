@@ -2209,6 +2209,33 @@ def test_sync_codex_entry_noop_when_tokens_match(tmp_path, monkeypatch):
     assert synced is entry
 
 
+def test_codex_non_exhausted_entry_syncs_before_selection(tmp_path, monkeypatch):
+    """A stale but non-exhausted Codex entry should adopt current auth.json.
+
+    This covers the case where another Codex client refreshes or invalidates
+    the ChatGPT OAuth token before Hermes has marked the pool entry exhausted.
+    """
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    _write_auth_store(tmp_path, _codex_auth_store("access-OLD", "refresh-OLD"))
+
+    from agent.credential_pool import load_pool
+
+    pool = load_pool("openai-codex")
+    first = pool.select()
+    assert first is not None
+    assert first.access_token == "access-OLD"
+    assert first.last_status is None
+
+    # Simulate Codex CLI / VS Code refreshing the singleton token on disk.
+    _write_auth_store(tmp_path, _codex_auth_store("access-FRESH", "refresh-FRESH"))
+
+    selected = pool.select()
+    assert selected is not None
+    assert selected.access_token == "access-FRESH"
+    assert selected.refresh_token == "refresh-FRESH"
+    assert selected.last_status is None
+
+
 def test_codex_exhausted_entry_recovers_via_auth_store_sync(tmp_path, monkeypatch):
     """An exhausted Codex entry should recover when auth.json has newer tokens.
 

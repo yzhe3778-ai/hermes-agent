@@ -307,11 +307,7 @@ class TestCodexOAuthContextLength:
             "gpt-5.5": 272_000,
             "gpt-5.4": 272_000,
             "gpt-5.4-mini": 272_000,
-            "gpt-5.3-codex": 272_000,
             "gpt-5.3-codex-spark": 128_000,
-            "gpt-5.2-codex": 272_000,
-            "gpt-5.1-codex-max": 272_000,
-            "gpt-5.1-codex-mini": 272_000,
         }
 
         with patch("agent.model_metadata.get_cached_context_length", return_value=None), \

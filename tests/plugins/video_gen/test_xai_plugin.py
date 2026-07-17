@@ -98,6 +98,17 @@ def test_xai_resolved_credentials_threaded_through_request(monkeypatch):
     assert headers["Authorization"] == "Bearer oauth-bearer-token"
 
 
+def test_xai_local_image_path_becomes_data_uri(tmp_path):
+    import plugins.video_gen.xai as xai_plugin
+
+    image_path = tmp_path / "reference.png"
+    image_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    data_uri = xai_plugin._coerce_image_url_or_data_uri(str(image_path))
+
+    assert data_uri == "data:image/png;base64,iVBORw0KGgo="
+
+
 def test_xai_no_operation_kwarg():
     """The ABC's generate() signature no longer accepts 'operation'.
     Passing it through **kwargs should be ignored (forward-compat)."""

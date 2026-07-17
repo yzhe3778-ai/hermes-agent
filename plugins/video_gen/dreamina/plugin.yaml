@@ -1,0 +1,5 @@
+name: dreamina
+version: 1.0.0
+description: "Dreamina / 即梦 local CLI video generation backend. Uses the logged-in macOS Keychain session through the dreamina CLI."
+author: local
+kind: backend
