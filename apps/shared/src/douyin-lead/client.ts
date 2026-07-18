@@ -20,10 +20,12 @@ import type {
   ReplyActionResult,
   ReplyDraft,
   RequestReplyApprovalInput,
+  ReviseDraftInput,
   UpdateDouyinLeadConfigInput
 } from './types'
 
 export interface DouyinLeadClient {
+  approveDraft(draftId: string): Promise<ReplyDraft>
   cancelJob(jobId: string): Promise<CollectionJob>
   createJob(input: CreateCollectionJobInput): Promise<CollectionJob>
   createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession>
@@ -40,6 +42,8 @@ export interface DouyinLeadClient {
   listReplyActions(input: ListReplyActionsInput): Promise<CursorPage<ReplyAction>>
   pauseJob(jobId: string): Promise<CollectionJob>
   requestReplyApproval(actionId: string, input: RequestReplyApprovalInput): Promise<ReplyAction>
+  rejectDraft(draftId: string): Promise<ReplyDraft>
+  reviseDraft(draftId: string, input: ReviseDraftInput): Promise<ReplyDraft>
   startJob(jobId: string): Promise<CollectionJob>
   stopLiveSession(liveSessionId: string): Promise<LiveSession>
   updateConfig(input: UpdateDouyinLeadConfigInput): Promise<DouyinLeadConfig>

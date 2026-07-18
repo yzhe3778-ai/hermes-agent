@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   canTransitionCollectionJob,
   canTransitionReplyAction,
+  canTransitionReplyDraft,
   isRetryableReplyAction,
   isTerminalReplyAction
 } from './states'
@@ -24,6 +25,14 @@ describe('douyin lead state contracts', () => {
     expect(isTerminalReplyAction('unknown')).toBe(true)
     expect(isRetryableReplyAction('unknown')).toBe(false)
     expect(isRetryableReplyAction('pending_approval')).toBe(true)
+  })
+
+  it('keeps draft content review separate from external reply actions', () => {
+    expect(canTransitionReplyDraft('needs_review', 'approved')).toBe(true)
+    expect(canTransitionReplyDraft('needs_review', 'rejected')).toBe(true)
+    expect(canTransitionReplyDraft('approved', 'superseded')).toBe(true)
+    expect(canTransitionReplyDraft('approved', 'dispatched' as never)).toBe(false)
+    expect(canTransitionReplyDraft('superseded', 'approved')).toBe(false)
   })
 })
 

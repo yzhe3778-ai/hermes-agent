@@ -254,6 +254,10 @@ export interface GenerateDraftInput {
   tone: string
 }
 
+export interface ReviseDraftInput {
+  text: string
+}
+
 export interface CreateLiveSessionInput {
   roomUrl: string
 }

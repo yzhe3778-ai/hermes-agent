@@ -25,6 +25,14 @@ REPLY_ACTION_TRANSITIONS: Mapping[str, Set[str]] = {
     "verified": frozenset(),
 }
 
+REPLY_DRAFT_TRANSITIONS: Mapping[str, Set[str]] = {
+    "approved": frozenset({"superseded"}),
+    "generated": frozenset({"needs_review", "superseded"}),
+    "needs_review": frozenset({"approved", "rejected", "superseded"}),
+    "rejected": frozenset({"superseded"}),
+    "superseded": frozenset(),
+}
+
 
 class InvalidStateTransition(RuntimeError):
     code = "INVALID_STATE_TRANSITION"
@@ -44,3 +52,8 @@ def require_collection_job_transition(current: str, target: str) -> None:
 def require_reply_action_transition(current: str, target: str) -> None:
     if target not in REPLY_ACTION_TRANSITIONS.get(current, frozenset()):
         raise InvalidStateTransition("reply action", current, target)
+
+
+def require_reply_draft_transition(current: str, target: str) -> None:
+    if target not in REPLY_DRAFT_TRANSITIONS.get(current, frozenset()):
+        raise InvalidStateTransition("reply draft", current, target)

@@ -11,7 +11,7 @@ from plugins.douyin_lead.domain.drafts import (
     GroundedDraftService,
 )
 from plugins.douyin_lead.domain.knowledge import KnowledgeError, KnowledgeStore
-from plugins.douyin_lead.domain.service import DouyinLeadService
+from plugins.douyin_lead.domain.service import DouyinLeadService, DouyinLeadServiceError
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
     AuditEventRepository,
@@ -201,3 +201,46 @@ def test_typed_draft_submission_is_local_review_state_and_audited(
     assert draft.model_ref == "hermes-agent/typed-submission"
     assert [event.action for event in audit] == ["reply_draft.submitted"]
     assert audit[0].result == "needs_review"
+
+
+def test_content_review_and_revision_never_create_an_external_action(
+    database: DouyinLeadDatabase,
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    (root / "product.md").write_text(
+        "可根据空间需求提供木门选型建议。", encoding="utf-8"
+    )
+    knowledge = KnowledgeStore((root,))
+    item = knowledge.list_items()[0]
+    evidence = EvidenceRepository(database)
+    lead, _, _ = _seed_lead(evidence)
+    service = DouyinLeadService(database=database, knowledge_store=knowledge)
+    original = service.save_submitted_draft(
+        "local-default",
+        lead.id,
+        candidate=_candidate(knowledge_ref_ids=(item.id,)),
+        knowledge_ids=(item.id,),
+    )
+
+    approved = service.review_draft("local-default", original.id, decision="approved")
+    revision = service.revise_draft(
+        "local-default",
+        approved.id,
+        text="可以先告诉我空间、预算和隔音需求，我再帮您梳理选型方向。",
+    )
+
+    assert approved.status == "approved"
+    assert evidence.get_reply_draft("local-default", original.id).status == "superseded"
+    assert revision.status == "needs_review"
+    assert revision.id != original.id
+    assert revision.text_sha256 != original.text_sha256
+    assert revision.knowledge_refs == original.knowledge_refs
+    assert "operator_edited_requires_grounding_review" in revision.policy_findings
+    with database.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM reply_actions").fetchone()[0] == 0
+
+    with pytest.raises(DouyinLeadServiceError) as repeated:
+        service.review_draft("local-default", original.id, decision="approved")
+    assert repeated.value.code == "INVALID_STATE_TRANSITION"

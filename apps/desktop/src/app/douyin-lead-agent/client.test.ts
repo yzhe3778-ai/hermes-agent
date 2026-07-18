@@ -49,6 +49,9 @@ describe('DesktopDouyinLeadClient', () => {
       language: 'zh-CN',
       tone: '专业、克制'
     })
+    await client.approveDraft('draft/a?')
+    await client.rejectDraft('draft/a?')
+    await client.reviseDraft('draft/a?', { text: '新的待审核版本' })
     await client.createLiveSession({ roomUrl: 'https://live.douyin.com/123' })
     await client.stopLiveSession('live/a?')
     await client.listLiveEvents('live/a?', { cursor: 'event cursor', eventType: 'comment', limit: 50 })
@@ -57,7 +60,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.executeReplyAction('action/a?')
     await client.verifyReplyAction('action/a?')
 
-    expect(api).toHaveBeenCalledTimes(20)
+    expect(api).toHaveBeenCalledTimes(23)
     const requests = api.mock.calls.map(([request]) => request)
 
     for (const request of requests) {
@@ -69,6 +72,12 @@ describe('DesktopDouyinLeadClient', () => {
 
     expect(requests).toContainEqual({
       path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      body: { text: '新的待审核版本' },
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/drafts/draft%2Fa%3F/revisions',
       profile: 'douyin-lead-agent'
     })
     expect(requests).toContainEqual({

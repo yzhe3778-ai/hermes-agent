@@ -23,7 +23,9 @@ def database(tmp_path: Path) -> DouyinLeadDatabase:
     return database
 
 
-def test_collection_job_transition_is_compare_and_set(database: DouyinLeadDatabase) -> None:
+def test_collection_job_transition_is_compare_and_set(
+    database: DouyinLeadDatabase,
+) -> None:
     jobs = CollectionJobRepository(database)
     job = jobs.create(
         workspace_id="local-default",
@@ -40,7 +42,67 @@ def test_collection_job_transition_is_compare_and_set(database: DouyinLeadDataba
     assert jobs.get(job.id).status == "queued"
 
 
-def test_comment_platform_id_and_fallback_hash_are_idempotent(database: DouyinLeadDatabase) -> None:
+def test_reply_draft_review_is_compare_and_set_without_creating_an_action(
+    database: DouyinLeadDatabase,
+) -> None:
+    evidence = EvidenceRepository(database)
+    content, _ = evidence.put_content_item(
+        workspace_id="local-default",
+        platform="douyin",
+        platform_item_id="work-review",
+        url="https://www.douyin.com/video/work-review",
+        author_id="creator-review",
+        title="审核测试",
+    )
+    comment, _ = evidence.put_comment(
+        workspace_id="local-default",
+        content_item_id=content.id,
+        platform="douyin",
+        platform_comment_id="comment-review",
+        author_id="viewer-review",
+        text="想了解报价。",
+        canonical_hash="hash-review",
+    )
+    lead = evidence.create_lead(
+        workspace_id="local-default",
+        source_kind="comment",
+        source_id=comment.id,
+        intent_score=80,
+        intent_labels=["explicit_need"],
+        risk_labels=[],
+        rationale="明确询价。",
+    )
+    draft = evidence.create_reply_draft(
+        workspace_id="local-default",
+        lead_id=lead.id,
+        knowledge_refs=[],
+        text="请问您更关注材质还是预算？",
+        text_sha256="sha256-review",
+        model_ref="fake/model",
+    )
+
+    approved = evidence.transition_reply_draft(
+        "local-default",
+        draft.id,
+        expected="needs_review",
+        target="approved",
+    )
+
+    assert approved.status == "approved"
+    with pytest.raises(InvalidStateTransition):
+        evidence.transition_reply_draft(
+            "local-default",
+            draft.id,
+            expected="needs_review",
+            target="approved",
+        )
+    with database.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM reply_actions").fetchone()[0] == 0
+
+
+def test_comment_platform_id_and_fallback_hash_are_idempotent(
+    database: DouyinLeadDatabase,
+) -> None:
     evidence = EvidenceRepository(database)
     content, created = evidence.put_content_item(
         workspace_id="local-default",
@@ -202,14 +264,18 @@ def test_audit_repository_is_append_only(database: DouyinLeadDatabase) -> None:
 
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
         with database.transaction() as conn:
-            conn.execute("UPDATE audit_events SET result = 'rewritten' WHERE id = ?", (event.id,))
+            conn.execute(
+                "UPDATE audit_events SET result = 'rewritten' WHERE id = ?", (event.id,)
+            )
 
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
         with database.transaction() as conn:
             conn.execute("DELETE FROM audit_events WHERE id = ?", (event.id,))
 
 
-def test_collection_events_are_idempotent_and_append_only(database: DouyinLeadDatabase) -> None:
+def test_collection_events_are_idempotent_and_append_only(
+    database: DouyinLeadDatabase,
+) -> None:
     jobs = CollectionJobRepository(database)
     job = jobs.create(
         workspace_id="local-default",

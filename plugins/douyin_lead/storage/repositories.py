@@ -23,6 +23,7 @@ from plugins.douyin_lead.domain.models import (
 from plugins.douyin_lead.domain.state_machine import (
     InvalidStateTransition,
     require_collection_job_transition,
+    require_reply_draft_transition,
 )
 
 from .database import DouyinLeadDatabase
@@ -881,6 +882,118 @@ class EvidenceRepository:
                 (workspace_id, lead_id),
             ).fetchall()
         return [_reply_draft(row) for row in rows]
+
+    def get_reply_draft(self, workspace_id: str, draft_id: str) -> ReplyDraftRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM reply_drafts WHERE workspace_id = ? AND id = ?",
+                (workspace_id, draft_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(draft_id)
+        return _reply_draft(row)
+
+    def transition_reply_draft(
+        self,
+        workspace_id: str,
+        draft_id: str,
+        *,
+        expected: str,
+        target: str,
+    ) -> ReplyDraftRecord:
+        require_reply_draft_transition(expected, target)
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE reply_drafts
+                SET status = ?, updated_at = ?
+                WHERE workspace_id = ? AND id = ? AND status = ?
+                """,
+                (target, now, workspace_id, draft_id, expected),
+            )
+            if result.rowcount != 1:
+                row = conn.execute(
+                    "SELECT status FROM reply_drafts WHERE workspace_id = ? AND id = ?",
+                    (workspace_id, draft_id),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(draft_id)
+                raise InvalidStateTransition("reply draft", row["status"], target)
+            row = conn.execute(
+                "SELECT * FROM reply_drafts WHERE workspace_id = ? AND id = ?",
+                (workspace_id, draft_id),
+            ).fetchone()
+        return _reply_draft(row)
+
+    def create_reply_draft_revision(
+        self,
+        workspace_id: str,
+        draft_id: str,
+        *,
+        text: str,
+        text_sha256: str,
+        model_ref: str,
+        policy_finding: str,
+    ) -> ReplyDraftRecord:
+        record_id = _id("draft")
+        now = _now()
+        with self.database.transaction() as conn:
+            source = conn.execute(
+                "SELECT * FROM reply_drafts WHERE workspace_id = ? AND id = ?",
+                (workspace_id, draft_id),
+            ).fetchone()
+            if source is None:
+                raise KeyError(draft_id)
+            require_reply_draft_transition(source["status"], "superseded")
+            if source["text_sha256"] == text_sha256:
+                raise ValueError("reply draft revision must change the text")
+            updated = conn.execute(
+                """
+                UPDATE reply_drafts
+                SET status = 'superseded', updated_at = ?
+                WHERE workspace_id = ? AND id = ? AND status = ?
+                """,
+                (now, workspace_id, draft_id, source["status"]),
+            )
+            if updated.rowcount != 1:
+                current = conn.execute(
+                    "SELECT status FROM reply_drafts WHERE workspace_id = ? AND id = ?",
+                    (workspace_id, draft_id),
+                ).fetchone()
+                raise InvalidStateTransition(
+                    "reply draft",
+                    current["status"] if current else "missing",
+                    "superseded",
+                )
+            findings = json.loads(source["policy_findings_json"])
+            if policy_finding not in findings:
+                findings.append(policy_finding)
+            conn.execute(
+                """
+                INSERT INTO reply_drafts(
+                    id, workspace_id, lead_id, knowledge_refs_json, text,
+                    text_sha256, model_ref, status, policy_findings_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'needs_review', ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    source["lead_id"],
+                    source["knowledge_refs_json"],
+                    text,
+                    text_sha256,
+                    model_ref,
+                    _json(findings),
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM reply_drafts WHERE id = ?", (record_id,)
+            ).fetchone()
+        return _reply_draft(row)
 
 
 class LiveEventRepository:

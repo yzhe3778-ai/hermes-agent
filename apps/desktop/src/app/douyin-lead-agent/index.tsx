@@ -16,12 +16,28 @@ import { type JobCommand, JobsTable } from './jobs-table'
 import { LeadTable } from './lead-table'
 import { DOUYIN_LEAD_PROFILE_ID, ensureDouyinLeadProfile } from './profile'
 import { ReadinessPanel } from './readiness-panel'
+import { ReplyReview } from './reply-review'
 import { TaskBuilder } from './task-builder'
 
 export type DouyinLeadWorkspaceClient = Pick<
   DouyinLeadClient,
-  'cancelJob' | 'createJob' | 'getConfig' | 'getHealth' | 'getLead' | 'listJobs' | 'listLeads' | 'pauseJob' | 'startJob'
+  | 'approveDraft'
+  | 'cancelJob'
+  | 'createJob'
+  | 'getConfig'
+  | 'getHealth'
+  | 'getLead'
+  | 'listJobs'
+  | 'listLeads'
+  | 'pauseJob'
+  | 'rejectDraft'
+  | 'reviseDraft'
+  | 'startJob'
 >
+
+type DraftReviewCommand =
+  | { draftId: string; kind: 'approve' | 'reject' }
+  | { draftId: string; kind: 'revise'; text: string }
 
 export interface LaunchDouyinLeadAgentRequest {
   cwd: string
@@ -201,6 +217,23 @@ export function DouyinLeadAgentView({
     onSuccess: invalidateWorkspace
   })
 
+  const draftReviewMutation = useMutation({
+    mutationFn: (command: DraftReviewCommand) => {
+      if (command.kind === 'revise') {
+        return client.reviseDraft(command.draftId, { text: command.text })
+      }
+
+      if (command.kind === 'approve') {
+        return client.approveDraft(command.draftId)
+      }
+
+      return client.rejectDraft(command.draftId)
+    },
+    onError: error => setActionError(errorMessage(error)),
+    onMutate: () => setActionError(''),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.leads })
+  })
+
   const refresh = async () => {
     setActionError('')
 
@@ -339,11 +372,26 @@ export function DouyinLeadAgentView({
 
           <div className="grid gap-3 lg:grid-cols-12">
             <EmptyPanel className="lg:col-span-5" description="尚未附加直播间" icon="radio-tower" title="直播监听" />
-            <EmptyPanel
+            <ReplyReview
+              busyDraftId={draftReviewMutation.isPending ? (draftReviewMutation.variables?.draftId ?? null) : null}
               className="lg:col-span-7"
-              description="没有待审核回复"
-              icon="comment-draft"
-              title="回复审核队列"
+              leads={leads}
+              loading={leadsQuery.isPending}
+              onApprove={async draftId => {
+                if (!draftReviewMutation.isPending) {
+                  await draftReviewMutation.mutateAsync({ draftId, kind: 'approve' })
+                }
+              }}
+              onReject={async draftId => {
+                if (!draftReviewMutation.isPending) {
+                  await draftReviewMutation.mutateAsync({ draftId, kind: 'reject' })
+                }
+              }}
+              onRevise={async (draftId, text) => {
+                if (!draftReviewMutation.isPending) {
+                  await draftReviewMutation.mutateAsync({ draftId, kind: 'revise', text })
+                }
+              }}
             />
           </div>
         </div>

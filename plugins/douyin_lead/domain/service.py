@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import hashlib
 from typing import Any
 
 from hermes_constants import get_hermes_home
@@ -538,6 +539,99 @@ class DouyinLeadService:
             }
             for item in items
         ]
+
+    def review_draft(
+        self,
+        workspace_id: str,
+        draft_id: str,
+        *,
+        decision: str,
+    ) -> ReplyDraftRecord:
+        self.initialize()
+        if decision not in {"approved", "rejected"}:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "草稿审核决定无效。", status=422
+            )
+        try:
+            current = self.evidence.get_reply_draft(workspace_id, draft_id)
+            draft = self.evidence.transition_reply_draft(
+                workspace_id,
+                draft_id,
+                expected=current.status,
+                target=decision,
+            )
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "回复草稿不存在。", status=404
+            ) from exc
+        except InvalidStateTransition as exc:
+            raise DouyinLeadServiceError(exc.code, str(exc), status=409) from exc
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="current-user",
+            action=f"reply_draft.content_{decision}",
+            target=draft.id,
+            result=decision,
+            payload={"lead_id": draft.lead_id, "text_sha256": draft.text_sha256},
+        )
+        return draft
+
+    def revise_draft(
+        self,
+        workspace_id: str,
+        draft_id: str,
+        *,
+        text: str,
+    ) -> ReplyDraftRecord:
+        self.initialize()
+        try:
+            current = self.evidence.get_reply_draft(workspace_id, draft_id)
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "回复草稿不存在。", status=404
+            ) from exc
+        try:
+            candidate = DraftCandidate.from_mapping({
+                "text": text,
+                "knowledgeRefIds": [item["id"] for item in current.knowledge_refs],
+                "factualClaims": [],
+                "policyFindings": [],
+            }).validate(
+                available_knowledge_ids={item["id"] for item in current.knowledge_refs},
+                prohibited_phrases=_DEFAULT_PROHIBITED_PHRASES,
+            )
+            digest = hashlib.sha256(candidate.text.encode("utf-8")).hexdigest()
+            revision = self.evidence.create_reply_draft_revision(
+                workspace_id,
+                draft_id,
+                text=candidate.text,
+                text_sha256=digest,
+                model_ref="operator/revision",
+                policy_finding="operator_edited_requires_grounding_review",
+            )
+        except DraftValidationError as exc:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", str(exc), status=422
+            ) from exc
+        except ValueError as exc:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", str(exc), status=422
+            ) from exc
+        except InvalidStateTransition as exc:
+            raise DouyinLeadServiceError(exc.code, str(exc), status=409) from exc
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="current-user",
+            action="reply_draft.revised",
+            target=revision.id,
+            result="needs_review",
+            payload={
+                "lead_id": revision.lead_id,
+                "source_draft_id": draft_id,
+                "text_sha256": revision.text_sha256,
+            },
+        )
+        return revision
 
     def _transition(
         self,

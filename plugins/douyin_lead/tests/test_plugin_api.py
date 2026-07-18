@@ -319,3 +319,45 @@ def test_generate_draft_is_grounded_and_stops_at_needs_review(
         {"id": item.id, "label": "product.md", "version": item.version}
     ]
     assert "send" not in response.text.lower()
+
+
+def test_draft_review_revision_and_rejection_are_content_only(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, lead_id = _seed_lead()
+    knowledge_root = Path(os.environ["HERMES_HOME"]) / "douyin-lead" / "knowledge"
+    knowledge_root.mkdir(parents=True)
+    (knowledge_root / "product.md").write_text(
+        "可根据用户的空间需求提供木门选型建议。",
+        encoding="utf-8",
+    )
+    service = DouyinLeadService(
+        draft_adapter=FakeDraftAdapter(),
+        knowledge_store=KnowledgeStore.default(),
+    )
+    monkeypatch.setattr(plugin_api, "_service", lambda: service)
+    item = service.knowledge.list_items()[0]
+    generated = client.post(
+        f"/api/plugins/douyin-lead/leads/{lead_id}/drafts",
+        json={"knowledgeBaseIds": [item.id], "language": "zh-CN", "tone": "helpful"},
+    ).json()[0]
+
+    approved = client.post(f"/api/plugins/douyin-lead/drafts/{generated['id']}/approve")
+    revised = client.post(
+        f"/api/plugins/douyin-lead/drafts/{generated['id']}/revisions",
+        json={"text": "可以先告诉我空间、预算和隔音需求，我再帮您梳理选型方向。"},
+    )
+    rejected = client.post(
+        f"/api/plugins/douyin-lead/drafts/{revised.json()['id']}/reject"
+    )
+
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+    assert revised.status_code == 201
+    assert revised.json()["status"] == "needs_review"
+    assert revised.json()["textSha256"] != generated["textSha256"]
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "rejected"
+    with service.database.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM reply_actions").fetchone()[0] == 0

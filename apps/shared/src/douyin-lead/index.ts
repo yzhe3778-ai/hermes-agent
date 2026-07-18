@@ -9,6 +9,7 @@ export {
 export {
   canTransitionCollectionJob,
   canTransitionReplyAction,
+  canTransitionReplyDraft,
   isRetryableReplyAction,
   isTerminalReplyAction
 } from './states'

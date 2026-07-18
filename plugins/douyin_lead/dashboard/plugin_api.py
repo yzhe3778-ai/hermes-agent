@@ -76,6 +76,10 @@ class GenerateDraftRequest(ApiModel):
     tone: str = Field(default="helpful", min_length=1, max_length=80)
 
 
+class ReviseDraftRequest(ApiModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
 def _service() -> DouyinLeadService:
     return DouyinLeadService()
 
@@ -281,3 +285,40 @@ def generate_drafts(
     except DouyinLeadServiceError as exc:
         return _problem(exc)
     return [reply_draft_to_dict(draft)]
+
+
+@router.post("/drafts/{draft_id}/approve", response_model=None)
+def approve_draft(draft_id: str, request: Request) -> dict[str, Any] | JSONResponse:
+    try:
+        draft = _service().review_draft(
+            _workspace_id(request), draft_id, decision="approved"
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return reply_draft_to_dict(draft)
+
+
+@router.post("/drafts/{draft_id}/reject", response_model=None)
+def reject_draft(draft_id: str, request: Request) -> dict[str, Any] | JSONResponse:
+    try:
+        draft = _service().review_draft(
+            _workspace_id(request), draft_id, decision="rejected"
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return reply_draft_to_dict(draft)
+
+
+@router.post("/drafts/{draft_id}/revisions", status_code=201, response_model=None)
+def revise_draft(
+    draft_id: str,
+    body: ReviseDraftRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    try:
+        draft = _service().revise_draft(
+            _workspace_id(request), draft_id, text=body.text
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return reply_draft_to_dict(draft)

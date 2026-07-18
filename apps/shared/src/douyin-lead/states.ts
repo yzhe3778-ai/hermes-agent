@@ -1,4 +1,4 @@
-import type { CollectionJobStatus, ReplyActionStatus } from './types'
+import type { CollectionJobStatus, ReplyActionStatus, ReplyDraftStatus } from './types'
 
 const COLLECTION_TRANSITIONS: Readonly<Record<CollectionJobStatus, ReadonlySet<CollectionJobStatus>>> = {
   cancelled: new Set(),
@@ -20,6 +20,14 @@ const REPLY_ACTION_TRANSITIONS: Readonly<Record<ReplyActionStatus, ReadonlySet<R
   verified: new Set()
 }
 
+const REPLY_DRAFT_TRANSITIONS: Readonly<Record<ReplyDraftStatus, ReadonlySet<ReplyDraftStatus>>> = {
+  approved: new Set(['superseded']),
+  generated: new Set(['needs_review', 'superseded']),
+  needs_review: new Set(['approved', 'rejected', 'superseded']),
+  rejected: new Set(['superseded']),
+  superseded: new Set()
+}
+
 const TERMINAL_REPLY_ACTIONS: ReadonlySet<ReplyActionStatus> = new Set([
   'verified',
   'verification_failed',
@@ -32,6 +40,10 @@ export function canTransitionCollectionJob(from: CollectionJobStatus, to: Collec
 
 export function canTransitionReplyAction(from: ReplyActionStatus, to: ReplyActionStatus): boolean {
   return REPLY_ACTION_TRANSITIONS[from].has(to)
+}
+
+export function canTransitionReplyDraft(from: ReplyDraftStatus, to: ReplyDraftStatus): boolean {
+  return REPLY_DRAFT_TRANSITIONS[from].has(to)
 }
 
 export function isTerminalReplyAction(status: ReplyActionStatus): boolean {

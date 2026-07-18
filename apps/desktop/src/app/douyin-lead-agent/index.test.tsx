@@ -1,4 +1,4 @@
-import type { CollectionJob, DouyinLeadConfig, DouyinLeadHealth } from '@hermes/shared'
+import type { CollectionJob, DouyinLeadConfig, DouyinLeadHealth, LeadDetail } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,6 +14,9 @@ const createJob = vi.fn()
 const startJob = vi.fn()
 const pauseJob = vi.fn()
 const cancelJob = vi.fn()
+const approveDraft = vi.fn()
+const rejectDraft = vi.fn()
+const reviseDraft = vi.fn()
 const ensureProfile = vi.fn()
 const onLaunchAgent = vi.fn()
 
@@ -88,8 +91,56 @@ const createdJob: CollectionJob = {
   workspaceId: 'local-default'
 }
 
+const leadDetail: LeadDetail = {
+  drafts: [
+    {
+      createdAt: '2026-07-18T08:05:00Z',
+      id: 'draft-1',
+      knowledgeRefs: [{ id: 'kb-1', label: '产品说明.md', version: 'sha256:knowledge-v1' }],
+      leadId: 'lead-1',
+      modelRef: 'fake/model',
+      policyFindings: [],
+      status: 'needs_review',
+      text: '可以先说说您更关注材质、隔音还是预算。',
+      textSha256: 'hash-v1',
+      updatedAt: '2026-07-18T08:05:00Z'
+    }
+  ],
+  evidence: {
+    authorId: 'viewer-hash',
+    authorLabel: '准备装修的小林',
+    contentItem: {
+      authorId: 'creator-hash',
+      authorLabel: '木门工厂老周',
+      id: 'content-1',
+      platformItemId: '7420001',
+      publishedAt: '2026-07-18T07:00:00Z',
+      title: '全屋木门怎么选',
+      url: 'https://www.douyin.com/video/7420001'
+    },
+    id: 'comment-1',
+    platformCommentId: 'comment-platform-1',
+    publishedAt: '2026-07-18T08:00:00Z',
+    text: '最近在装修，想了解木门报价。'
+  },
+  lead: {
+    createdAt: '2026-07-18T08:01:00Z',
+    id: 'lead-1',
+    intentLabels: ['explicit_need'],
+    intentScore: 84,
+    rationale: '用户明确表达装修需求并询问报价。',
+    riskLabels: [],
+    sourceId: 'comment-1',
+    sourceKind: 'comment',
+    status: 'qualified',
+    updatedAt: '2026-07-18T08:01:00Z',
+    workspaceId: 'local-default'
+  }
+}
+
 function renderView() {
   const client = {
+    approveDraft,
     cancelJob,
     createJob,
     getConfig,
@@ -98,6 +149,8 @@ function renderView() {
     listJobs,
     listLeads,
     pauseJob,
+    rejectDraft,
+    reviseDraft,
     startJob
   }
 
@@ -133,6 +186,9 @@ beforeEach(() => {
   startJob.mockResolvedValue({ ...createdJob, status: 'queued' })
   pauseJob.mockResolvedValue({ ...createdJob, status: 'paused' })
   cancelJob.mockResolvedValue({ ...createdJob, status: 'cancelled' })
+  approveDraft.mockResolvedValue({ ...leadDetail.drafts[0], status: 'approved' })
+  rejectDraft.mockResolvedValue({ ...leadDetail.drafts[0], status: 'rejected' })
+  reviseDraft.mockResolvedValue({ ...leadDetail.drafts[0], id: 'draft-2' })
   ensureProfile.mockResolvedValue({ created: true, profileId: 'douyin-lead-agent' })
   onLaunchAgent.mockResolvedValue(true)
 })
@@ -221,5 +277,19 @@ describe('DouyinLeadAgentView', () => {
     await waitFor(() => expect(listJobs.mock.calls.length).toBeGreaterThan(1))
     expect(listLeads.mock.calls.length).toBeGreaterThan(1)
     expect(startJob).not.toHaveBeenCalled()
+  })
+
+  it('approves reply content without creating or executing an external action', async () => {
+    listLeads.mockResolvedValue({ items: [leadDetail.lead], nextCursor: null })
+    getLead.mockResolvedValue(leadDetail)
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '批准文案' }))
+
+    await waitFor(() => expect(approveDraft).toHaveBeenCalledWith('draft-1'))
+    await waitFor(() => expect(listLeads.mock.calls.length).toBeGreaterThan(1))
+    expect(startJob).not.toHaveBeenCalled()
+    expect(createJob).not.toHaveBeenCalled()
   })
 })

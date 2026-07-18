@@ -24,6 +24,7 @@ import {
   type ReplyActionResult,
   type ReplyDraft,
   type RequestReplyApprovalInput,
+  type ReviseDraftInput,
   type UpdateDouyinLeadConfigInput
 } from '@hermes/shared'
 
@@ -206,6 +207,18 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
 
   generateDrafts(leadId: string, input: GenerateDraftInput): Promise<ReplyDraft[]> {
     return this.request(`/leads/${resourceId(leadId)}/drafts`, 'POST', input)
+  }
+
+  approveDraft(draftId: string): Promise<ReplyDraft> {
+    return this.request(`/drafts/${resourceId(draftId)}/approve`, 'POST')
+  }
+
+  rejectDraft(draftId: string): Promise<ReplyDraft> {
+    return this.request(`/drafts/${resourceId(draftId)}/reject`, 'POST')
+  }
+
+  reviseDraft(draftId: string, input: ReviseDraftInput): Promise<ReplyDraft> {
+    return this.request(`/drafts/${resourceId(draftId)}/revisions`, 'POST', input)
   }
 
   createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession> {
