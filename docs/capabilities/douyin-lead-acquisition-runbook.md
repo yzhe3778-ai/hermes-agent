@@ -1,0 +1,204 @@
+# 抖音获客：隔离验收与小样本 POC 运行手册
+
+## 1. 这套链路怎么分工
+
+抖音获客不是靠一个“万能浏览器插件”完成，而是两条权限不同的链路：
+
+| 链路 | 用途 | 写权限 |
+| --- | --- | --- |
+| MediaCrawler 独立 sidecar | 关键词搜索、公开作品和公开评论的小样本采集 | 无；只读导入 Hermes 数据库 |
+| Hermes Desktop 内置浏览器 | 使用隔离登录态监听直播评论、核对目标、执行一次已审批回复、只读核验结果 | 只有一次性审批绑定的回复动作 |
+
+Chrome DevTools MCP 不在正式获客执行路径中。真实回复必须留在同一个 Hermes 内置 webview 中完成“新快照 → 目标核对 → 输入回读 → 派发标记 → 一次发送 → 平台核验”，避免登录态或目标在多个浏览器之间漂移。
+
+MediaCrawler 当前许可证只允许非商业学习/研究。没有书面商业授权记录时，Hermes 强制使用内部 POC 模式，最多 3 个作品、每个作品 20 条一级评论。详见 [第三方集成记录](../../plugins/douyin_lead/THIRD_PARTY.md)。
+
+## 2. 先跑完全离线的 fixture 验收
+
+这一步不会访问抖音、不会打开真实浏览器，也不会读取现有 `~/.hermes`。它使用仓库里的假数据、假 Agent 和假 Desktop 浏览器，验证完整状态机。
+
+```bash
+cd /Users/ruoyu/Documents/diannao/hermes-agent
+.venv/bin/python scripts/douyin_lead_e2e.py \
+  --mode fixture \
+  --output /tmp/douyin-lead-fixture-evidence.json
+.venv/bin/python -m json.tool /tmp/douyin-lead-fixture-evidence.json >/dev/null
+```
+
+合格证据必须满足：
+
+- `verdict` 为 `PASS`；
+- 正常链路 `dispatchCount = 1`、`initialPostDispatchStatus = dispatched`、`finalStatus = verified`；
+- 不确定链路 `dispatchCount = 1`、连续两次操作都进入 `verify`、最终仍为 `unknown`；
+- 重复执行被 `ACTION_ALREADY_DISPATCHED` 拒绝；
+- 重放采集后仍只有 1 个作品、2 条唯一评论；
+- `redaction.matchCount = 0`，证据中没有评论正文、回复正文、账号标识、Cookie、令牌、CDP/WebSocket 地址或用户绝对路径。
+
+证据结构由 [douyin-lead-acquisition-evidence.schema.json](./douyin-lead-acquisition-evidence.schema.json) 约束。
+
+## 3. 真实 POC 的硬前提
+
+以下任一项不满足，都不能开始真实采集或回复：
+
+1. 使用专门的抖音测试账号，不使用主账号、员工日常账号或客户生产账号。
+2. Hermes 的 `HERMES_HOME` 与 Electron `userData` 都是本次 POC 的新目录。
+3. MediaCrawler 使用自己的浏览器 profile；`CDP_CONNECT_EXISTING = False`，不能附加日常 Chrome。
+4. MediaCrawler checkout 与审核记录中的 commit 一致，或重新完成上游 API/许可证审查。
+5. 未记录书面商业授权时，只能使用 `poc=true`、`works_limit<=3`、`comments_per_work<=20`。
+6. Hermes 工作台显示数据库、runner、知识库已就绪；浏览器与采集器的未就绪原因已人工看过。
+7. fixture 验收和本分支发布门禁全部通过。
+
+## 4. 启动隔离的 Hermes Desktop
+
+下面的目录只用于一次性测试。不要把路径指向 `~/.hermes`、现有 Electron 数据目录或仓库根目录。
+
+```bash
+POC_ROOT="$(mktemp -d /tmp/hermes-douyin-poc.XXXXXX)"
+HERMES_DESKTOP_ALLOW_TMP=1 \
+HERMES_DESKTOP_DEV_SESSION=hermes-douyin-poc \
+HERMES_HOME="$POC_ROOT/hermes-home" \
+HERMES_DESKTOP_USER_DATA_DIR="$POC_ROOT/electron-user-data" \
+./scripts/hermes-desktop-dev start
+```
+
+启动后执行：
+
+```bash
+HERMES_DESKTOP_ALLOW_TMP=1 \
+HERMES_DESKTOP_DEV_SESSION=hermes-douyin-poc \
+HERMES_HOME="$POC_ROOT/hermes-home" \
+HERMES_DESKTOP_USER_DATA_DIR="$POC_ROOT/electron-user-data" \
+./scripts/hermes-desktop-dev status
+```
+
+人工确认输出中的两个路径都位于 `$POC_ROOT`。测试结束前保留该目录，不要删除数据库、原始证据或审计记录。
+
+## 5. 配置并检查 MediaCrawler sidecar
+
+MediaCrawler 单独安装、单独启动，Hermes 不复制它的 Cookie，也不把 Cookie 写入配置。开始前检查：
+
+- 健康接口 `/api/health` 可用；
+- checkout 的 `CDP_CONNECT_EXISTING` 为 `False`；
+- `USER_DATA_DIR` 指向本次 POC 专用目录；
+- 没有正在运行的另一个全局 crawler 进程；
+- 保存格式为小样本 JSON，不能改成无界抓取；
+- Hermes 工作台的采集器 origin 只包含 loopback/HTTPS origin，不含凭据、query 或 fragment。
+
+在“抖音获客”工作台创建任务时固定使用：
+
+```text
+POC：开启
+作品数：不超过 3
+每个作品评论数：不超过 20
+评论层级：一级公开评论
+行为：只读采集
+```
+
+先创建任务，再人工点击开始。页面打开本身不会自动启动采集。
+
+## 6. 只读小样本验收
+
+### 6.1 关键词采集
+
+1. 使用一个低风险、业务相关关键词。
+2. 创建 3 × 20 上限以内的 POC 任务。
+3. 观察任务事件直到 `completed`、`failed` 或人工停止。
+4. 再执行一次同样的小样本任务，确认重复评论进入 duplicate 计数，而不是生成重复线索。
+5. 检查线索评分、知识引用和草稿；此阶段只允许生成 `needs_review` 草稿。
+
+### 6.2 直播只读浸泡测试
+
+1. 在隔离内置浏览器中人工登录测试账号并打开一个测试直播间。
+2. 启动“只读监听”，持续至少 30 分钟。
+3. 记录监听开始/结束时间、接收事件数、去重数、关键词命中数和停止原因。
+4. 此阶段不创建外部动作、不审批、不回复。
+
+### 6.3 立即停止条件
+
+出现以下任一情况，立即停止当前站点操作，不尝试绕过：
+
+- CAPTCHA、滑块、安全验证；
+- 登录墙、登录态突然失效；
+- 账号异常、评论功能受限、封禁提示；
+- “操作太频繁”“请稍后再试”等限流提示；
+- 页面 URL 或目标评论发生变化；
+- 页面结构无法唯一定位目标或输入框；
+- MediaCrawler profile 未隔离、版本不匹配、无法确认旧运行状态；
+- 任何要求复制 Cookie、令牌、CDP 地址或连接日常 Chrome 的步骤。
+
+停止后保留状态和审计，不自动重启、不自动换账号、不自动重发。
+
+## 7. 唯一一次真实回复的审批流程
+
+完成只读浸泡后，仍然不能自动回复。必须在准备发送前重新取得用户的一次明确确认，并让用户看到：
+
+- 测试账号；
+- 目标作品/直播间 URL；
+- 目标公开评论；
+- 最终回复文案；
+- 引用的知识版本；
+- “只发送一次、审批 5 分钟失效、结果不确定时不重发”的说明。
+
+工作台中的步骤必须逐个点击，不能合并：
+
+1. `批准文案`：只批准内容，不授予发送权。
+2. `创建外部回复动作`：冻结草稿哈希、目标指纹和幂等键，不发送。
+3. `批准本次外部回复（5 分钟）`：创建短期外部动作审批。
+4. `核对目标并发送一次`：只有浏览器就绪、目标绑定完整、审批未过期时才可用。
+5. 平台未确认时，只能点 `只核验，不重发`。
+
+`dispatched` 表示动作已经派发，不等于平台已经成功展示；只有 `verified` 才表示平台回读确认。`unknown` 或 `verification_failed` 都不能再次执行发送。
+
+## 8. 真实 POC 证据要求
+
+真实证据保存到隔离 workspace，运行时生成，不提交 Git。至少记录：
+
+- 分支 commit 和组件版本；
+- 隔离状态检查结果，不记录真实绝对路径；
+- MediaCrawler 审核 commit 和 POC 上限；
+- 采集、重复、拒绝、线索和草稿计数；
+- 30 分钟监听的开始/结束时间、事件数和停止原因；
+- 文案审核、外部审批、目标核对、派发和平台核验的审计事件名与时间；
+- dispatch 计数；
+- 最终状态；
+- 敏感模式扫描结果。
+
+不得写入证据：
+
+- Cookie、Authorization、令牌、密码；
+- 原始 CDP/WebSocket endpoint；
+- 完整评论正文或回复正文；
+- 真实账号 ID、手机号、设备 ID；
+- MediaCrawler 浏览器 profile 内容；
+- 用户目录绝对路径。
+
+## 9. 发布门禁
+
+```bash
+cd /Users/ruoyu/Documents/diannao/hermes-agent
+git diff --check
+scripts/run_tests.sh \
+  plugins/douyin_lead/tests \
+  tests/e2e/test_douyin_lead_fixture_flow.py \
+  tests/tools/test_desktop_browser_tool.py \
+  tests/tools/test_desktop_browser_safety.py
+npm run --workspace @hermes/shared typecheck
+npm run test:ui --workspace apps/desktop -- \
+  src/app/douyin-lead-agent \
+  src/app/chat/right-rail/site-adapters/douyin \
+  src/app/chat/right-rail/browser-pane.test.tsx \
+  src/app/session/hooks/use-preview-routing.test.tsx
+node --test \
+  apps/desktop/electron/browser-session-policy.test.cjs \
+  apps/desktop/electron/hardening.test.cjs
+```
+
+桌面 TypeScript 全量检查也必须执行。若失败来自本分支之外的已知基线错误，应单独记录文件和错误，不能把它描述为“全部通过”。
+
+## 10. 收尾
+
+1. 先停止直播监听和 MediaCrawler。
+2. 使用相同的隔离环境变量执行 `./scripts/hermes-desktop-dev stop`。
+3. 保存 redacted evidence、数据库和审计副本。
+4. 只有确认不再需要登录态后，才由操作者手工清理测试 `userData`；不要在自动化脚本中递归删除。
+5. 若真实回复结果仍为 `unknown`，保持该状态并人工到平台查看，禁止重发。

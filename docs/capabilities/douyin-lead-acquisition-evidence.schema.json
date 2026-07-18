@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hermes.local/schemas/douyin-lead-acquisition-evidence.schema.json",
+  "title": "Hermes Douyin lead acquisition acceptance evidence",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "assertions",
+    "generatedAt",
+    "mode",
+    "redaction",
+    "schemaVersion",
+    "verdict"
+  ],
+  "properties": {
+    "ambiguousFlow": { "$ref": "#/$defs/flow" },
+    "assertions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/assertion" }
+    },
+    "failureCode": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "pattern": "^[A-Z0-9_]+$"
+    },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "mode": { "const": "fixture" },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["matchCount", "passed"],
+      "properties": {
+        "matchCount": { "type": "integer", "minimum": 0 },
+        "passed": { "type": "boolean" }
+      }
+    },
+    "schemaVersion": { "const": "1.0" },
+    "verdict": { "enum": ["PASS", "FAIL"] },
+    "verifiedFlow": { "$ref": "#/$defs/flow" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "verdict": { "const": "PASS" } },
+        "required": ["verdict"]
+      },
+      "then": {
+        "required": ["ambiguousFlow", "verifiedFlow"],
+        "properties": {
+          "redaction": {
+            "properties": {
+              "matchCount": { "const": 0 },
+              "passed": { "const": true }
+            }
+          }
+        }
+      },
+      "else": { "required": ["failureCode"] }
+    }
+  ],
+  "$defs": {
+    "assertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "passed"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "passed": { "type": "boolean" }
+      }
+    },
+    "flow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "analysis",
+        "audit",
+        "browser",
+        "collection",
+        "dedupeReplay",
+        "draft",
+        "isolation",
+        "reply",
+        "storage"
+      ],
+      "properties": {
+        "analysis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["agentCalls", "intentScore", "leadStatus", "modelRef"],
+          "properties": {
+            "agentCalls": { "type": "integer", "minimum": 1 },
+            "intentScore": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "leadStatus": { "enum": ["candidate", "qualified", "dismissed"] },
+            "modelRef": { "type": "string", "minLength": 1, "maxLength": 300 }
+          }
+        },
+        "audit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["actions"],
+          "properties": {
+            "actions": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 160 }
+            }
+          }
+        },
+        "browser": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["callOrder", "dispatchCount", "verifyCount"],
+          "properties": {
+            "callOrder": {
+              "type": "array",
+              "items": { "enum": ["dispatch", "inspect", "verify"] }
+            },
+            "dispatchCount": { "type": "integer", "minimum": 0, "maximum": 1 },
+            "verifyCount": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "collection": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["commentsAccepted", "jobStatus", "recordsSeen", "worksAccepted"],
+          "properties": {
+            "commentsAccepted": { "type": "integer", "minimum": 0 },
+            "jobStatus": { "const": "completed" },
+            "recordsSeen": { "type": "integer", "minimum": 0 },
+            "worksAccepted": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "dedupeReplay": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "commentsDuplicate",
+            "jobStatus",
+            "uniqueComments",
+            "uniqueWorks",
+            "worksDuplicate"
+          ],
+          "properties": {
+            "commentsDuplicate": { "type": "integer", "minimum": 0 },
+            "jobStatus": { "const": "completed" },
+            "uniqueComments": { "type": "integer", "minimum": 0 },
+            "uniqueWorks": { "type": "integer", "minimum": 0 },
+            "worksDuplicate": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "draft": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "approvalStatus",
+            "generationStatus",
+            "knowledgeRefCount",
+            "modelRef",
+            "textSha256"
+          ],
+          "properties": {
+            "approvalStatus": { "const": "approved" },
+            "generationStatus": { "const": "needs_review" },
+            "knowledgeRefCount": { "type": "integer", "minimum": 0, "maximum": 8 },
+            "modelRef": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "textSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          }
+        },
+        "isolation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["electronUserData", "hermesHome", "productionStateTouched"],
+          "properties": {
+            "electronUserData": { "const": "isolated" },
+            "hermesHome": { "const": "isolated" },
+            "productionStateTouched": { "const": false }
+          }
+        },
+        "reply": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "approvalCreated",
+            "executeRetryCode",
+            "finalStatus",
+            "initialPostDispatchStatus"
+          ],
+          "properties": {
+            "approvalCreated": { "const": true },
+            "executeRetryCode": {
+              "type": ["string", "null"],
+              "maxLength": 120
+            },
+            "finalStatus": {
+              "enum": ["dispatched", "unknown", "verification_failed", "verified"]
+            },
+            "initialPostDispatchStatus": {
+              "enum": ["dispatched", "unknown", "verification_failed", "verified"]
+            }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["contentItems", "leads", "replyActions", "replyDrafts"],
+          "properties": {
+            "contentItems": { "type": "integer", "minimum": 0 },
+            "leads": { "type": "integer", "minimum": 0 },
+            "replyActions": { "type": "integer", "minimum": 0 },
+            "replyDrafts": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    }
+  }
+}
