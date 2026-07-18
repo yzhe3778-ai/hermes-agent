@@ -1,0 +1,67 @@
+from pathlib import Path
+
+import pytest
+
+from plugins.douyin_lead.adapters.collector import CollectionSpec, RawComment, RawContentItem
+from plugins.douyin_lead.adapters.fake_collector import FakeCollectorAdapter
+
+
+FIXTURE = Path(__file__).parent / "fixtures" / "mediacrawler" / "douyin-search.jsonl"
+
+
+def test_fake_collector_implements_complete_read_only_contract() -> None:
+    collector = FakeCollectorAdapter(FIXTURE)
+    spec = CollectionSpec(
+        keywords=("木门 装修",),
+        works_limit=3,
+        comments_per_work=20,
+        poc=True,
+    )
+
+    assert collector.health().ready is True
+    run = collector.start(spec)
+    status = collector.status(run.id)
+    records = list(collector.iter_records(run.id))
+    logs = collector.logs(run.id, cursor=None)
+
+    assert status.state == "completed"
+    assert [type(record) for record in records] == [RawContentItem, RawComment, RawComment]
+    assert records[0].platform_item_id == "work-100"
+    assert records[1].platform_comment_id == "comment-100"
+    assert records[1].text == "请问可以做全屋木门方案吗？"
+    assert logs.entries
+    assert logs.next_cursor == str(logs.entries[-1].id)
+
+
+def test_log_cursor_is_monotonic() -> None:
+    collector = FakeCollectorAdapter(FIXTURE)
+    run = collector.start(
+        CollectionSpec(keywords=("测试",), works_limit=1, comments_per_work=1, poc=True)
+    )
+
+    first = collector.logs(run.id, cursor=None)
+    second = collector.logs(run.id, cursor=first.next_cursor)
+
+    assert [entry.id for entry in first.entries] == sorted(entry.id for entry in first.entries)
+    assert second.entries == ()
+    assert second.next_cursor == first.next_cursor
+
+
+def test_stopped_run_cannot_emit_records() -> None:
+    collector = FakeCollectorAdapter(FIXTURE, complete_immediately=False)
+    run = collector.start(
+        CollectionSpec(keywords=("测试",), works_limit=1, comments_per_work=1, poc=True)
+    )
+
+    collector.stop(run.id)
+
+    assert collector.status(run.id).state == "stopped"
+    with pytest.raises(RuntimeError, match="stopped run"):
+        list(collector.iter_records(run.id))
+
+
+def test_unknown_run_is_rejected() -> None:
+    collector = FakeCollectorAdapter(FIXTURE)
+
+    with pytest.raises(KeyError):
+        collector.status("missing-run")
