@@ -2885,6 +2885,7 @@ class FeishuAdapter(BasePlatformAdapter):
             user_name=sender_profile["user_name"],
             thread_id=None,
             user_id_alt=sender_profile["user_id_alt"],
+            user_id_aliases=sender_profile.get("user_id_aliases", ()),
         )
         synthetic_event = MessageEvent(
             text=synthetic_text,
@@ -2948,6 +2949,7 @@ class FeishuAdapter(BasePlatformAdapter):
             user_name=sender_profile["user_name"],
             thread_id=None,
             user_id_alt=sender_profile["user_id_alt"],
+            user_id_aliases=sender_profile.get("user_id_aliases", ()),
         )
         synthetic_event = MessageEvent(
             text=synthetic_text,
@@ -3235,6 +3237,7 @@ class FeishuAdapter(BasePlatformAdapter):
             user_name=sender_profile["user_name"],
             thread_id=thread_id,
             user_id_alt=sender_profile["user_id_alt"],
+            user_id_aliases=sender_profile.get("user_id_aliases", ()),
             is_bot=is_bot,
         )
         normalized = MessageEvent(
@@ -4006,6 +4009,9 @@ class FeishuAdapter(BasePlatformAdapter):
             "user_id": primary_id,
             "user_name": display_name,
             "user_id_alt": union_id,
+            "user_id_aliases": tuple(
+                dict.fromkeys(identifier for identifier in (open_id, user_id, union_id) if identifier)
+            ),
         }
 
     def _get_cached_sender_name(self, sender_id: Optional[str]) -> Optional[str]:

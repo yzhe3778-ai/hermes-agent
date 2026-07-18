@@ -48,7 +48,9 @@ import { $filePreviewTarget, $previewTarget, closeActiveRightRailTab } from '../
 import {
   $activeGatewayProfile,
   $freshSessionRequest,
+  $newChatProfile,
   $profileScope,
+  ensureGatewayProfile,
   refreshActiveProfile
 } from '../store/profile'
 import { $startWorkSessionRequest, followActiveSessionCwd, resolveNewSessionCwd } from '../store/projects'
@@ -141,6 +143,7 @@ const ProfilesView = lazy(async () => ({ default: (await import('./profiles')).P
 const SettingsView = lazy(async () => ({ default: (await import('./settings')).SettingsView }))
 const SkillsView = lazy(async () => ({ default: (await import('./skills')).SkillsView }))
 const VideoStudioView = lazy(async () => ({ default: (await import('./video-studio')).VideoStudioView }))
+const LeadAgentView = lazy(async () => ({ default: (await import('./lead-agent')).LeadAgentView }))
 
 // Latest cron-job sessions surfaced in the collapsed "Cron jobs" section. The
 // Cron sessions are written by a background scheduler tick (the desktop
@@ -750,6 +753,29 @@ export function DesktopController() {
     updateSessionState
   })
 
+  const launchLeadAgent = useCallback(
+    async ({ cwd, profileId, prompt }: { cwd: string; profileId: string; prompt: string }) => {
+      $newChatProfile.set(profileId)
+      await ensureGatewayProfile(profileId)
+
+      // The gateway profile must be settled before we snapshot the new-chat
+      // route token. Resetting first lets a concurrent profile activation make
+      // session.create look stale and the route guard correctly closes it.
+      startFreshSessionDraft()
+
+      // `navigate('/')` and the fresh-draft refs commit on the next render.
+      // Wait for two paints, then seed the project cwd after that reset lands.
+      await new Promise<void>(resolve =>
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+      )
+      setCurrentCwd(cwd)
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()))
+
+      return Boolean(await submitText(prompt))
+    },
+    [startFreshSessionDraft, submitText]
+  )
+
   // The popped-out pet drives two actions back into the app: send a prompt, and
   // open the most recent thread. Both are registered ONCE through refs that track
   // the latest callbacks — re-registering on every `submitText`/`resumeSession`
@@ -1227,6 +1253,14 @@ export function DesktopController() {
               </Suspense>
             }
             path="video-studio"
+          />
+          <Route
+            element={
+              <Suspense fallback={null}>
+                <LeadAgentView onLaunchAgent={launchLeadAgent} setStatusbarItemGroup={setStatusbarItemGroup} />
+              </Suspense>
+            }
+            path="lead-agent"
           />
           <Route element={null} path="cron" />
           <Route element={null} path="profiles" />

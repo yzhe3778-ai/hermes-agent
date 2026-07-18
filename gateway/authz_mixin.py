@@ -551,6 +551,21 @@ class GatewayAuthorizationMixin:
         if "@" in user_id:
             check_ids.add(user_id.split("@")[0])
 
+        # Feishu event payloads can carry app-scoped open_id, tenant-scoped
+        # user_id, and developer-scoped union_id for the same verified sender.
+        # The setup flow commonly stores open_id, while the adapter prefers a
+        # tenant user_id for its primary session identity.  Honor every
+        # adapter-provided alias here so those two valid representations do not
+        # silently disagree at the second authorization gate.
+        if source.platform == Platform.FEISHU:
+            check_ids.update(
+                str(alias).strip()
+                for alias in (getattr(source, "user_id_aliases", ()) or ())
+                if str(alias).strip()
+            )
+            if source.user_id_alt:
+                check_ids.add(source.user_id_alt)
+
         # WhatsApp: resolve phone↔LID aliases from bridge session mapping files
         if source.platform == Platform.WHATSAPP:
             normalized_allowed_ids = set()

@@ -95,7 +95,15 @@ import {
   setCurrentCwd
 } from '@/store/session'
 
-import { AI_EMPLOYEES_ROUTE, type AppView, ARTIFACTS_ROUTE, MESSAGING_ROUTE, SKILLS_ROUTE, VIDEO_STUDIO_ROUTE } from '../../routes'
+import {
+  AI_EMPLOYEES_ROUTE,
+  type AppView,
+  ARTIFACTS_ROUTE,
+  LEAD_AGENT_ROUTE,
+  MESSAGING_ROUTE,
+  SKILLS_ROUTE,
+  VIDEO_STUDIO_ROUTE
+} from '../../routes'
 import type { SidebarNavItem } from '../../types'
 
 import { countLabel } from './chrome'
@@ -150,6 +158,12 @@ const SIDEBAR_NAV: SidebarNavItem[] = [
     label: 'AI 员工',
     icon: props => <Codicon name="organization" {...props} />,
     route: AI_EMPLOYEES_ROUTE
+  },
+  {
+    id: 'lead-agent',
+    label: '企业获客',
+    icon: props => <Codicon name="target" {...props} />,
+    route: LEAD_AGENT_ROUTE
   },
   {
     id: 'video-studio',
@@ -1067,6 +1081,7 @@ export function ChatSidebar({
                   (item.id === 'messaging' && currentView === 'messaging') ||
                   (item.id === 'artifacts' && currentView === 'artifacts') ||
                   (item.id === 'ai-employees' && currentView === 'ai-employees') ||
+                  (item.id === 'lead-agent' && currentView === 'lead-agent') ||
                   (item.id === 'video-studio' && currentView === 'video-studio')
 
                 const isNewSession = item.id === 'new-session'

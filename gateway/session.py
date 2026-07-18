@@ -169,6 +169,12 @@ class SessionSource:
     # forge it across the wire or have it restored from persistence.
     delivered_via_upstream_relay: bool = False
 
+    # Equivalent identifiers verified by the inbound platform event.  These
+    # are authorization aliases only; session-key selection still uses
+    # ``user_id_alt`` / ``user_id``. Kept last to preserve positional-call
+    # compatibility for existing platform adapters.
+    user_id_aliases: tuple[str, ...] = ()
+
     def __post_init__(self) -> None:
         # D-Q2.5 dual-field reconciliation: `scope_id` is canonical, `guild_id`
         # is the deprecated alias. Mirror whichever was provided onto the other

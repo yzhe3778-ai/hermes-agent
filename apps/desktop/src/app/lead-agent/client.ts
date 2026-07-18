@@ -1,0 +1,174 @@
+const LEAD_AGENT_API = 'http://127.0.0.1:17680/api'
+
+export interface LeadBrief {
+  city: string
+  company_size: string
+  export_markets: string[]
+  industry: string
+  needs_review: boolean
+  offer_name: string
+  offer_price_cny: number
+  original_prompt: string
+  target_count: number
+}
+
+export interface LeadArtifact {
+  output_path: string
+  queue_ready: number
+  rows: number
+}
+
+export interface LeadJob {
+  approved: boolean
+  approved_company_names: string[]
+  artifact: LeadArtifact | null
+  created_at: string
+  data_quality?: {
+    blocking_issues: string[]
+    duplicate_company_count: number
+    missing_source_count: number
+    passed: boolean
+    public_business_email_count: number
+    queue_ready_count: number
+    rows: number
+    target_count: number
+  }
+  dataset_path: string
+  feishu: {
+    failed: number
+    last_sync_at?: string
+    synced: number
+  }
+  id: string
+  outreach_summary?: {
+    approved_count: number
+    bounced_count: number
+    last_event_at?: string
+    opted_out_count: number
+    replied_count: number
+    sent_count: number
+  }
+  parsed: LeadBrief
+  prompt: string
+  queue_companies?: string[]
+  research?: {
+    last_event?: string
+    last_message?: string
+  }
+  reply_cron?: {
+    cron_job_id: string
+    enabled: boolean
+    name: string
+    recorded_at: string
+    schedule: string
+  }
+  status: string
+  updated_at: string
+}
+
+export interface LeadAgentConfig {
+  cron: { note: string; provider: string; ready: boolean }
+  feishu: {
+    missing: string[]
+    mode: 'hermes_lark_cli' | 'open_api' | 'unconfigured'
+    note: string
+    ready: boolean
+    target?: null | { base_title: string; required_field_count: number; table_name: string }
+  }
+  gmail: { mode: string; note: string; ready: boolean }
+  knowledge: { count: number; ready: boolean }
+  project_root: string
+  search: { api_ready?: boolean; note: string; provider: string; ready: boolean }
+  service_url: string
+}
+
+export interface KnowledgeFile {
+  absolute_path: string
+  bytes: number
+  exists: boolean
+  path: string
+}
+
+export interface LeadReviewQueueItem {
+  approved: boolean
+  body: string
+  company_name: string
+  contact_route: string
+  email: string
+  email_kind: string
+  email_warning: string
+  evidence_url: string
+  evidence_urls: string[]
+  export_evidence: string
+  mx_status: string
+  public_listing: string
+  scale_evidence: string
+  sent: boolean
+  subject: string
+}
+
+export class LeadAgentApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message)
+  }
+}
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${LEAD_AGENT_API}${path}`, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) }
+  })
+
+  const payload = (await response.json()) as T & { error?: string }
+
+  if (!response.ok) {
+    throw new LeadAgentApiError(payload.error || `Lead Agent HTTP ${response.status}`, response.status)
+  }
+
+  return payload
+}
+
+export const leadAgentClient = {
+  approveJob: (jobId: string, companyNames: string[]) =>
+    api<LeadJob>(`/jobs/${encodeURIComponent(jobId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ approved_by: '当前 Hermes 用户', company_names: companyNames, confirmed: true })
+    }),
+  attachDataset: (jobId: string, datasetPath: string) =>
+    api<LeadJob>(`/jobs/${encodeURIComponent(jobId)}/attach-dataset`, {
+      method: 'POST',
+      body: JSON.stringify({ dataset_path: datasetPath })
+    }),
+  createJob: (prompt: string) => api<LeadJob>('/jobs', { method: 'POST', body: JSON.stringify({ prompt }) }),
+  getAgentPrompt: (jobId: string) =>
+    api<{ destination_csv: string; job_id: string; prompt: string }>(`/jobs/${encodeURIComponent(jobId)}/agent-prompt`),
+  getConfig: () => api<LeadAgentConfig>('/config'),
+  getFeishuAgentPrompt: (jobId: string) =>
+    api<{ job_id: string; prompt: string }>(`/jobs/${encodeURIComponent(jobId)}/feishu-agent-prompt`),
+  getKnowledge: () => api<{ files: KnowledgeFile[] }>('/knowledge'),
+  getReviewQueue: (jobId: string) =>
+    api<{ approved_count: number; count: number; items: LeadReviewQueueItem[]; sent_count: number }>(
+      `/jobs/${encodeURIComponent(jobId)}/review-queue`
+    ),
+  listJobs: () => api<{ jobs: LeadJob[] }>('/jobs'),
+  queueResearch: (jobId: string) =>
+    api<LeadJob>(`/jobs/${encodeURIComponent(jobId)}/start-research`, { method: 'POST', body: '{}' }),
+  recordResearchEvent: (jobId: string, eventType: 'failed', detail: string) =>
+    api<LeadJob>(`/jobs/${encodeURIComponent(jobId)}/research-events`, {
+      method: 'POST',
+      body: JSON.stringify({ detail, event_type: eventType })
+    }),
+  recordReplyCron: (jobId: string, cron: { cron_job_id: string; enabled: boolean; name: string; schedule: string }) =>
+    api<LeadJob>(`/jobs/${encodeURIComponent(jobId)}/reply-cron`, {
+      method: 'POST',
+      body: JSON.stringify(cron)
+    }),
+  syncFeishu: (jobId: string) =>
+    api<{ failed: number; failures?: { company: string; error: string }[]; synced: number }>(
+      `/jobs/${encodeURIComponent(jobId)}/feishu-sync`,
+      { method: 'POST', body: '{}' }
+    )
+}

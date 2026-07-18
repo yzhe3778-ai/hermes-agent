@@ -99,6 +99,16 @@ def test_feishu_human_still_checked_against_allowlist_when_bot_policy_set(monkey
     assert runner._is_user_authorized(_make_feishu_human_source("ou_human")) is True
 
 
+def test_feishu_human_authorized_by_open_id_alias_when_primary_is_tenant_id(monkeypatch):
+    """Setup stores open_id, while runtime may prefer a tenant-scoped user_id."""
+    runner = _make_bare_runner()
+    monkeypatch.setenv("FEISHU_ALLOWED_USERS", "ou_human")
+    source = _make_feishu_human_source("u_tenant")
+    source.user_id_aliases = ("ou_human", "u_tenant", "on_human")
+
+    assert runner._is_user_authorized(source) is True
+
+
 def test_feishu_bot_bypass_does_not_leak_to_other_platforms(monkeypatch):
     """FEISHU_ALLOW_BOTS=all must not authorize Telegram/Discord bot sources."""
     runner = _make_bare_runner()
