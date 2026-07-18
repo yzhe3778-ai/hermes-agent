@@ -1,6 +1,7 @@
-import type { CollectionJob, DouyinLeadClient, DouyinLeadConfig, DouyinLeadHealth } from '@hermes/shared'
+import type { CreateCollectionJobInput, DouyinLeadClient, DouyinLeadConfig } from '@hermes/shared'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type * as React from 'react'
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -11,10 +12,16 @@ import { cn } from '@/lib/utils'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
 import { douyinLeadClient } from './client'
+import { type JobCommand, JobsTable } from './jobs-table'
+import { LeadTable } from './lead-table'
 import { DOUYIN_LEAD_PROFILE_ID, ensureDouyinLeadProfile } from './profile'
 import { ReadinessPanel } from './readiness-panel'
+import { TaskBuilder } from './task-builder'
 
-export type DouyinLeadReadClient = Pick<DouyinLeadClient, 'getConfig' | 'getHealth' | 'listJobs'>
+export type DouyinLeadWorkspaceClient = Pick<
+  DouyinLeadClient,
+  'cancelJob' | 'createJob' | 'getConfig' | 'getHealth' | 'getLead' | 'listJobs' | 'listLeads' | 'pauseJob' | 'startJob'
+>
 
 export interface LaunchDouyinLeadAgentRequest {
   cwd: string
@@ -23,24 +30,25 @@ export interface LaunchDouyinLeadAgentRequest {
 }
 
 interface DouyinLeadAgentViewProps extends React.ComponentProps<'section'> {
-  client?: DouyinLeadReadClient
+  client?: DouyinLeadWorkspaceClient
   cwd: string
   ensureProfile?: () => Promise<{ created: boolean; profileId: string }>
   onLaunchAgent: (request: LaunchDouyinLeadAgentRequest) => Promise<boolean>
   setStatusbarItemGroup?: SetStatusbarItemGroup
 }
 
+const QUERY_KEYS = {
+  config: ['douyin-lead', 'config'] as const,
+  health: ['douyin-lead', 'health'] as const,
+  jobs: ['douyin-lead', 'jobs'] as const,
+  leads: ['douyin-lead', 'leads'] as const
+}
+
 const AGENT_START_PROMPT =
   '请打开抖音获客工作台，先读取当前就绪状态和已有任务。只做分析和草稿，不发送回复、不启动采集，等待我确认下一步。'
 
-const JOB_STATUS_LABEL: Record<CollectionJob['status'], string> = {
-  cancelled: '已取消',
-  completed: '已完成',
-  draft: '草稿',
-  failed: '失败',
-  paused: '已暂停',
-  queued: '排队中',
-  running: '采集中'
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : '抖音获客服务暂时不可用。'
 }
 
 function LicenseBanner({ config, loading }: { config: DouyinLeadConfig | null; loading: boolean }) {
@@ -110,53 +118,6 @@ function EmptyPanel({
   )
 }
 
-function CollectionJobsPanel({ jobs, loading }: { jobs: CollectionJob[]; loading: boolean }) {
-  return (
-    <section className="flex min-h-52 flex-col rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-card-background) p-4 lg:col-span-7">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-sm font-semibold text-(--ui-text-primary)">
-          <Codicon className="text-(--ui-text-tertiary)" name="search-fuzzy" />
-          采集任务
-        </div>
-        <span className="text-xs text-(--ui-text-tertiary)">{jobs.length} 个</span>
-      </div>
-
-      {loading && jobs.length === 0 ? (
-        <div className="grid flex-1 content-center gap-2 py-5">
-          <Skeleton className="h-9 w-full" />
-          <Skeleton className="h-9 w-full" />
-        </div>
-      ) : jobs.length === 0 ? (
-        <div className="grid flex-1 place-items-center py-5 text-center">
-          <div>
-            <p className="text-sm text-(--ui-text-secondary)">还没有采集任务</p>
-            <p className="mt-1 text-xs leading-5 text-(--ui-text-tertiary)">
-              下一步将在这里配置关键词、排除词和样本上限。
-            </p>
-          </div>
-        </div>
-      ) : (
-        <div className="mt-3 grid gap-2">
-          {jobs.slice(0, 5).map(job => (
-            <article
-              className="grid gap-1 rounded-lg bg-(--ui-bg-quaternary) px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
-              key={job.id}
-            >
-              <div className="min-w-0">
-                <p className="truncate text-sm text-(--ui-text-primary)">{job.query.keywords.join('、')}</p>
-                <p className="mt-0.5 text-xs text-(--ui-text-tertiary)">
-                  {job.counts.commentsAccepted} 条评论，{job.counts.leadsCreated} 条线索
-                </p>
-              </div>
-              <span className="text-xs font-medium text-(--ui-text-secondary)">{JOB_STATUS_LABEL[job.status]}</span>
-            </article>
-          ))}
-        </div>
-      )}
-    </section>
-  )
-}
-
 export function DouyinLeadAgentView({
   className,
   client = douyinLeadClient,
@@ -166,41 +127,75 @@ export function DouyinLeadAgentView({
   setStatusbarItemGroup: _setStatusbarItemGroup,
   ...props
 }: DouyinLeadAgentViewProps) {
-  const [health, setHealth] = useState<DouyinLeadHealth | null>(null)
-  const [config, setConfig] = useState<DouyinLeadConfig | null>(null)
-  const [jobs, setJobs] = useState<CollectionJob[]>([])
-  const [loading, setLoading] = useState(true)
+  const queryClient = useQueryClient()
   const [launching, setLaunching] = useState(false)
-  const [serviceError, setServiceError] = useState('')
+  const [actionError, setActionError] = useState('')
 
-  const refresh = useCallback(async () => {
-    setLoading(true)
-    setServiceError('')
+  const healthQuery = useQuery({
+    queryFn: () => client.getHealth(),
+    queryKey: QUERY_KEYS.health
+  })
 
-    try {
-      const [nextHealth, nextConfig, nextJobs] = await Promise.all([
-        client.getHealth(),
-        client.getConfig(),
-        client.listJobs({ limit: 20 })
-      ])
+  const configQuery = useQuery({
+    queryFn: () => client.getConfig(),
+    queryKey: QUERY_KEYS.config
+  })
 
-      setHealth(nextHealth)
-      setConfig(nextConfig)
-      setJobs(nextJobs.items)
-    } catch (error) {
-      setServiceError(error instanceof Error ? error.message : '抖音获客服务暂时不可用。')
-    } finally {
-      setLoading(false)
+  const jobsQuery = useQuery({
+    queryFn: () => client.listJobs({ limit: 20 }),
+    queryKey: QUERY_KEYS.jobs,
+    refetchInterval: query => {
+      const jobs = query.state.data?.items ?? []
+
+      return jobs.some(job => ['queued', 'running'].includes(job.status)) ? 3_000 : false
     }
-  }, [client])
+  })
 
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
+  const leadsQuery = useQuery({
+    queryFn: async () => {
+      const page = await client.listLeads({ limit: 50 })
 
-  const openAgent = useCallback(async () => {
+      return Promise.all(page.items.map(lead => client.getLead(lead.id)))
+    },
+    queryKey: QUERY_KEYS.leads
+  })
+
+  const invalidateWorkspace = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.health }),
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.jobs }),
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.leads })
+    ])
+  }
+
+  const createJobMutation = useMutation({
+    mutationFn: (input: CreateCollectionJobInput) => client.createJob(input),
+    onError: error => setActionError(errorMessage(error)),
+    onMutate: () => setActionError(''),
+    onSuccess: invalidateWorkspace
+  })
+
+  const jobCommandMutation = useMutation({
+    mutationFn: ({ command, jobId }: { command: JobCommand; jobId: string }) => {
+      if (command === 'start') {
+        return client.startJob(jobId)
+      }
+
+      return command === 'pause' ? client.pauseJob(jobId) : client.cancelJob(jobId)
+    },
+    onError: error => setActionError(errorMessage(error)),
+    onMutate: () => setActionError(''),
+    onSuccess: invalidateWorkspace
+  })
+
+  const refresh = async () => {
+    setActionError('')
+    await Promise.all([healthQuery.refetch(), configQuery.refetch(), jobsQuery.refetch(), leadsQuery.refetch()])
+  }
+
+  const openAgent = async () => {
     setLaunching(true)
-    setServiceError('')
+    setActionError('')
 
     try {
       const { profileId } = await ensureProfile()
@@ -210,11 +205,20 @@ export function DouyinLeadAgentView({
         throw new Error('Hermes 未能打开抖音获客 Agent 会话。')
       }
     } catch (error) {
-      setServiceError(error instanceof Error ? error.message : '打开抖音获客 Agent 失败。')
+      setActionError(errorMessage(error))
     } finally {
       setLaunching(false)
     }
-  }, [cwd, ensureProfile, onLaunchAgent])
+  }
+
+  const queryError = healthQuery.error || configQuery.error || jobsQuery.error || leadsQuery.error
+  const serviceError = actionError || (queryError ? errorMessage(queryError) : '')
+  const readinessLoading = healthQuery.isPending || configQuery.isPending
+
+  const refreshing = healthQuery.isFetching || configQuery.isFetching || jobsQuery.isFetching || leadsQuery.isFetching
+
+  const jobs = jobsQuery.data?.items ?? []
+  const leads = leadsQuery.data ?? []
 
   return (
     <section
@@ -238,12 +242,12 @@ export function DouyinLeadAgentView({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               aria-label="刷新状态"
-              disabled={loading}
+              disabled={refreshing}
               onClick={() => void refresh()}
               size="sm"
               variant="secondary"
             >
-              <Codicon name="refresh" spinning={loading} />
+              <Codicon name="refresh" spinning={refreshing} />
               刷新
             </Button>
             <Button disabled={launching} onClick={() => void openAgent()} size="sm">
@@ -259,7 +263,7 @@ export function DouyinLeadAgentView({
           {serviceError && (
             <Alert variant="destructive">
               <Codicon name="error" />
-              <AlertTitle>工作台状态加载失败</AlertTitle>
+              <AlertTitle>工作台数据加载失败</AlertTitle>
               <AlertDescription>
                 <p>{serviceError}</p>
                 <Button onClick={() => void refresh()} size="inline" variant="textStrong">
@@ -269,12 +273,37 @@ export function DouyinLeadAgentView({
             </Alert>
           )}
 
-          <LicenseBanner config={config} loading={loading} />
-          <ReadinessPanel config={config} health={health} loading={loading} />
+          <LicenseBanner config={configQuery.data ?? null} loading={configQuery.isPending} />
+          <ReadinessPanel
+            config={configQuery.data ?? null}
+            health={healthQuery.data ?? null}
+            loading={readinessLoading}
+          />
+
+          {configQuery.data ? (
+            <TaskBuilder
+              config={configQuery.data}
+              onCreate={input => createJobMutation.mutateAsync(input)}
+              pending={createJobMutation.isPending}
+            />
+          ) : (
+            <Skeleton className="h-80 rounded-xl" />
+          )}
+
+          <JobsTable
+            busyJobId={jobCommandMutation.isPending ? (jobCommandMutation.variables?.jobId ?? null) : null}
+            jobs={jobs}
+            loading={jobsQuery.isPending}
+            onCommand={(job, command) => {
+              if (!jobCommandMutation.isPending) {
+                jobCommandMutation.mutate({ command, jobId: job.id })
+              }
+            }}
+          />
+
+          <LeadTable leads={leads} loading={leadsQuery.isPending} />
 
           <div className="grid gap-3 lg:grid-cols-12">
-            <CollectionJobsPanel jobs={jobs} loading={loading} />
-            <EmptyPanel className="lg:col-span-5" description="还没有候选线索" icon="filter-filled" title="需求线索" />
             <EmptyPanel className="lg:col-span-5" description="尚未附加直播间" icon="radio-tower" title="直播监听" />
             <EmptyPanel
               className="lg:col-span-7"

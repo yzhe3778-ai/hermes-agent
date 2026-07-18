@@ -1,0 +1,139 @@
+import type { CollectionJob } from '@hermes/shared'
+
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
+import { Skeleton } from '@/components/ui/skeleton'
+
+export type JobCommand = 'cancel' | 'pause' | 'start'
+
+interface JobsTableProps {
+  busyJobId: string | null
+  jobs: CollectionJob[]
+  loading: boolean
+  onCommand: (job: CollectionJob, command: JobCommand) => void
+}
+
+function jobState(job: CollectionJob): { label: string; variant: 'default' | 'destructive' | 'muted' | 'warn' } {
+  if (job.status === 'completed') {
+    return job.counts.leadsCreated > 0
+      ? { label: '线索评分已完成', variant: 'default' }
+      : { label: '采集已完成，待评分', variant: 'warn' }
+  }
+
+  const labels: Record<Exclude<CollectionJob['status'], 'completed'>, string> = {
+    cancelled: '已取消',
+    draft: '待开始',
+    failed: '采集失败',
+    paused: '已暂停',
+    queued: '排队中',
+    running: '采集中'
+  }
+
+  return {
+    label: labels[job.status],
+    variant: job.status === 'failed' ? 'destructive' : job.status === 'draft' ? 'muted' : 'warn'
+  }
+}
+
+function JobActions({
+  busy,
+  job,
+  onCommand
+}: {
+  busy: boolean
+  job: CollectionJob
+  onCommand: JobsTableProps['onCommand']
+}) {
+  const canStart = job.status === 'draft' || job.status === 'paused'
+  const canPause = job.status === 'running'
+  const canCancel = ['draft', 'queued', 'running', 'paused'].includes(job.status)
+
+  if (!canStart && !canPause && !canCancel) {
+    return null
+  }
+
+  return (
+    <div className="flex items-center justify-end gap-1">
+      {canStart && (
+        <Button disabled={busy} onClick={() => onCommand(job, 'start')} size="xs" variant="secondary">
+          <Codicon name={busy ? 'loading' : 'play'} spinning={busy} />
+          开始采集
+        </Button>
+      )}
+      {canPause && (
+        <Button disabled={busy} onClick={() => onCommand(job, 'pause')} size="xs" variant="secondary">
+          暂停
+        </Button>
+      )}
+      {canCancel && (
+        <Button disabled={busy} onClick={() => onCommand(job, 'cancel')} size="xs" variant="text">
+          取消
+        </Button>
+      )}
+    </div>
+  )
+}
+
+export function JobsTable({ busyJobId, jobs, loading, onCommand }: JobsTableProps) {
+  return (
+    <section className="overflow-hidden rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-card-background)">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-(--ui-stroke-tertiary) px-4 py-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-(--ui-text-primary)">
+            <Codicon className="text-(--ui-text-tertiary)" name="search-fuzzy" />
+            采集任务
+          </h2>
+          <p className="mt-1 text-xs text-(--ui-text-tertiary)">采集完成和线索评分完成是两个独立状态。</p>
+        </div>
+        <span className="text-xs text-(--ui-text-tertiary)">{jobs.length} 个</span>
+      </div>
+
+      {loading && jobs.length === 0 ? (
+        <div className="grid gap-2 p-4">
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-14 w-full" />
+        </div>
+      ) : jobs.length === 0 ? (
+        <div className="grid min-h-40 place-items-center px-4 py-8 text-center">
+          <div>
+            <p className="text-sm text-(--ui-text-secondary)">还没有采集任务</p>
+            <p className="mt-1 text-xs leading-5 text-(--ui-text-tertiary)">先在上方填写关键词，再由你手动开始采集。</p>
+          </div>
+        </div>
+      ) : (
+        <div className="grid gap-px bg-(--ui-stroke-tertiary)">
+          {jobs.map(job => {
+            const state = jobState(job)
+            const maximumComments = job.query.worksLimit * job.query.commentsPerWork
+
+            return (
+              <article
+                className="grid gap-3 bg-(--ui-card-background) px-4 py-3 lg:grid-cols-[minmax(0,1fr)_auto_auto] lg:items-center"
+                key={job.id}
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="truncate text-sm font-medium text-(--ui-text-primary)">
+                      {job.query.keywords.join('、')}
+                    </p>
+                    <Badge variant={state.variant}>{state.label}</Badge>
+                  </div>
+                  <p className="mt-1 text-xs text-(--ui-text-tertiary)">
+                    作品 {job.counts.worksAccepted}/{job.query.worksLimit}，评论 {job.counts.commentsAccepted}/
+                    {maximumComments}，候选线索 {job.counts.leadsCreated}
+                  </p>
+                  {job.errorMessage && <p className="mt-1 text-xs text-destructive">{job.errorMessage}</p>}
+                </div>
+                <span className="font-mono text-[0.68rem] text-(--ui-text-tertiary)">
+                  {job.updatedAt.replace('T', ' ').slice(0, 16)}
+                </span>
+                <JobActions busy={busyJobId === job.id} job={job} onCommand={onCommand} />
+              </article>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+}

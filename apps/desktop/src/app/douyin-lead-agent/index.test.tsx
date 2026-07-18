@@ -1,4 +1,5 @@
-import type { DouyinLeadConfig, DouyinLeadHealth } from '@hermes/shared'
+import type { CollectionJob, DouyinLeadConfig, DouyinLeadHealth } from '@hermes/shared'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,7 +8,12 @@ import { DouyinLeadAgentView } from './index'
 const getHealth = vi.fn()
 const getConfig = vi.fn()
 const listJobs = vi.fn()
+const listLeads = vi.fn()
+const getLead = vi.fn()
+const createJob = vi.fn()
 const startJob = vi.fn()
+const pauseJob = vi.fn()
+const cancelJob = vi.fn()
 const ensureProfile = vi.fn()
 const onLaunchAgent = vi.fn()
 
@@ -51,16 +57,63 @@ const config: DouyinLeadConfig = {
   pocLimits: { commentsPerWork: 20, works: 3 }
 }
 
+const createdJob: CollectionJob = {
+  counts: {
+    commentsAccepted: 0,
+    commentsDuplicate: 0,
+    commentsRejected: 0,
+    leadsCreated: 0,
+    recordsSeen: 0,
+    worksAccepted: 0
+  },
+  createdAt: '2026-07-18T08:00:00+08:00',
+  cursor: null,
+  errorCode: null,
+  errorMessage: null,
+  externalRunId: null,
+  id: 'job-1',
+  kind: 'keyword_search',
+  query: {
+    commentsPerWork: 20,
+    excludedKeywords: [],
+    keywords: ['木门 装修'],
+    language: 'zh-CN',
+    poc: true,
+    replyTone: 'helpful',
+    targetAudience: '',
+    worksLimit: 3
+  },
+  status: 'draft',
+  updatedAt: '2026-07-18T08:00:00+08:00',
+  workspaceId: 'local-default'
+}
+
 function renderView() {
-  const client = { getConfig, getHealth, listJobs, startJob }
+  const client = {
+    cancelJob,
+    createJob,
+    getConfig,
+    getHealth,
+    getLead,
+    listJobs,
+    listLeads,
+    pauseJob,
+    startJob
+  }
+
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } }
+  })
 
   return render(
-    <DouyinLeadAgentView
-      client={client}
-      cwd="/workspaces/hermes"
-      ensureProfile={ensureProfile}
-      onLaunchAgent={onLaunchAgent}
-    />
+    <QueryClientProvider client={queryClient}>
+      <DouyinLeadAgentView
+        client={client}
+        cwd="/workspaces/hermes"
+        ensureProfile={ensureProfile}
+        onLaunchAgent={onLaunchAgent}
+      />
+    </QueryClientProvider>
   )
 }
 
@@ -75,6 +128,11 @@ beforeEach(() => {
   getHealth.mockResolvedValue(health)
   getConfig.mockResolvedValue(config)
   listJobs.mockResolvedValue({ items: [], nextCursor: null })
+  listLeads.mockResolvedValue({ items: [], nextCursor: null })
+  createJob.mockResolvedValue(createdJob)
+  startJob.mockResolvedValue({ ...createdJob, status: 'queued' })
+  pauseJob.mockResolvedValue({ ...createdJob, status: 'paused' })
+  cancelJob.mockResolvedValue({ ...createdJob, status: 'cancelled' })
   ensureProfile.mockResolvedValue({ created: true, profileId: 'douyin-lead-agent' })
   onLaunchAgent.mockResolvedValue(true)
 })
@@ -102,6 +160,7 @@ describe('DouyinLeadAgentView', () => {
     expect(getHealth).toHaveBeenCalledTimes(1)
     expect(getConfig).toHaveBeenCalledTimes(1)
     expect(listJobs).toHaveBeenCalledWith({ limit: 20 })
+    expect(listLeads).toHaveBeenCalledWith({ limit: 50 })
     expect(startJob).not.toHaveBeenCalled()
     expect(ensureProfile).not.toHaveBeenCalled()
     expect(onLaunchAgent).not.toHaveBeenCalled()
@@ -131,6 +190,23 @@ describe('DouyinLeadAgentView', () => {
       profileId: 'douyin-lead-agent',
       prompt: expect.stringContaining('只做分析和草稿')
     })
+    expect(startJob).not.toHaveBeenCalled()
+  })
+
+  it('creates a bounded POC draft and refreshes workspace queries', async () => {
+    renderView()
+    await screen.findByText('MediaCrawler')
+
+    fireEvent.change(screen.getByLabelText('搜索关键词'), { target: { value: '木门 装修' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建采集任务' }))
+
+    await waitFor(() => expect(createJob).toHaveBeenCalledTimes(1))
+    expect(createJob).toHaveBeenCalledWith({
+      kind: 'keyword_search',
+      query: expect.objectContaining({ commentsPerWork: 20, poc: true, worksLimit: 3 })
+    })
+    await waitFor(() => expect(listJobs.mock.calls.length).toBeGreaterThan(1))
+    expect(listLeads.mock.calls.length).toBeGreaterThan(1)
     expect(startJob).not.toHaveBeenCalled()
   })
 })
