@@ -1,0 +1,161 @@
+"""Authenticated dashboard API for the Douyin lead workspace.
+
+The dashboard plugin loader mounts this router at
+``/api/plugins/douyin-lead`` behind the canonical dashboard auth middleware.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Literal
+
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from plugins.douyin_lead.domain.service import (
+    DouyinLeadService,
+    DouyinLeadServiceError,
+    collection_job_to_dict,
+)
+
+
+router = APIRouter()
+
+
+def _to_camel(value: str) -> str:
+    return re.sub(r"_([a-z])", lambda match: match.group(1).upper(), value)
+
+
+class ApiModel(BaseModel):
+    model_config = ConfigDict(alias_generator=_to_camel, populate_by_name=True, extra="forbid")
+
+
+class KeywordCollectionQuery(ApiModel):
+    keywords: list[str] = Field(min_length=1, max_length=10)
+    excluded_keywords: list[str] = Field(default_factory=list, max_length=50)
+    works_limit: int = Field(ge=1, le=100)
+    comments_per_work: int = Field(ge=1, le=1_000)
+    target_audience: str = Field(default="", max_length=500)
+    language: str = Field(default="zh-CN", min_length=2, max_length=20)
+    reply_tone: str = Field(default="helpful", min_length=1, max_length=80)
+    poc: bool = False
+
+    @field_validator("keywords", "excluded_keywords")
+    @classmethod
+    def normalize_keywords(cls, values: list[str]) -> list[str]:
+        normalized = [" ".join(value.split()) for value in values if value.strip()]
+        if not normalized and values:
+            raise ValueError("keywords must contain non-empty text")
+        folded = [value.casefold() for value in normalized]
+        if len(folded) != len(set(folded)):
+            raise ValueError("keywords must be unique after normalization")
+        return normalized
+
+
+class CreateJobRequest(ApiModel):
+    kind: Literal["keyword_search"]
+    query: KeywordCollectionQuery
+
+
+class UpdateConfigRequest(ApiModel):
+    collector_base_url: str | None = None
+    collector_checkout: str | None = None
+    collector_data_dir: str | None = None
+    commercial_use_authorized: bool | None = None
+    commercial_authorization_ref: str | None = None
+
+
+def _service() -> DouyinLeadService:
+    return DouyinLeadService()
+
+
+def _workspace_id(request: Request) -> str:
+    scoped = getattr(request.state, "workspace_id", None)
+    return scoped if isinstance(scoped, str) and scoped else "local-default"
+
+
+def _problem(error: DouyinLeadServiceError) -> JSONResponse:
+    return JSONResponse(
+        status_code=error.status,
+        content={"code": error.code, "message": str(error), "retryable": error.retryable},
+    )
+
+
+@router.get("/health")
+def get_health() -> dict[str, Any]:
+    return _service().health()
+
+
+@router.get("/config")
+def get_config() -> dict[str, Any]:
+    return _service().public_config()
+
+
+@router.put("/config", response_model=None)
+def update_config(body: UpdateConfigRequest) -> dict[str, Any] | JSONResponse:
+    updates = body.model_dump(exclude_unset=True)
+    try:
+        return _service().update_config(updates)
+    except ValueError as exc:
+        return _problem(DouyinLeadServiceError("INVALID_REQUEST", str(exc), status=422))
+
+
+@router.post("/jobs", status_code=201, response_model=None)
+def create_job(body: CreateJobRequest, request: Request) -> dict[str, Any] | JSONResponse:
+    try:
+        job = _service().create_job(
+            _workspace_id(request),
+            kind=body.kind,
+            query=body.query.model_dump(),
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return collection_job_to_dict(job)
+
+
+@router.get("/jobs")
+def list_jobs(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    cursor: str | None = Query(default=None, max_length=500),
+) -> dict[str, Any]:
+    del cursor  # Cursor pagination is introduced with the collection runner.
+    jobs = _service().list_jobs(_workspace_id(request), limit=limit)
+    return {"items": [collection_job_to_dict(job) for job in jobs], "nextCursor": None}
+
+
+@router.get("/jobs/{job_id}", response_model=None)
+def get_job(job_id: str, request: Request) -> dict[str, Any] | JSONResponse:
+    try:
+        job = _service().get_job(_workspace_id(request), job_id)
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return collection_job_to_dict(job)
+
+
+@router.post("/jobs/{job_id}/start", response_model=None)
+def start_job(job_id: str, request: Request) -> dict[str, Any] | JSONResponse:
+    try:
+        job = _service().start_job(_workspace_id(request), job_id)
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return collection_job_to_dict(job)
+
+
+@router.post("/jobs/{job_id}/pause", response_model=None)
+def pause_job(job_id: str, request: Request) -> dict[str, Any] | JSONResponse:
+    try:
+        job = _service().pause_job(_workspace_id(request), job_id)
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return collection_job_to_dict(job)
+
+
+@router.post("/jobs/{job_id}/cancel", response_model=None)
+def cancel_job(job_id: str, request: Request) -> dict[str, Any] | JSONResponse:
+    try:
+        job = _service().cancel_job(_workspace_id(request), job_id)
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return collection_job_to_dict(job)

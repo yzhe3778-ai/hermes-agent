@@ -1,0 +1,9 @@
+{
+  "name": "douyin-lead",
+  "label": "Douyin Lead API",
+  "description": "Backend API for the Hermes Desktop Douyin lead-acquisition workspace.",
+  "icon": "Target",
+  "version": "0.1.0",
+  "tab": { "hidden": true },
+  "api": "plugin_api.py"
+}

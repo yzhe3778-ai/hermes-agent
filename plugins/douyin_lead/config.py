@@ -161,6 +161,17 @@ class DouyinLeadConfig:
             "poc_limits": {"works": 3, "comments_per_work": 20},
         }
 
+    def storage_dict(self) -> dict[str, Any]:
+        return {
+            "agent_profile_id": self.agent_profile_id,
+            "collector_base_url": self.collector_base_url,
+            "collector_checkout": str(self.collector_checkout) if self.collector_checkout else None,
+            "collector_data_dir": str(self.collector_data_dir) if self.collector_data_dir else None,
+            "commercial_authorization_ref": self.commercial_authorization_ref,
+            "commercial_use_authorized": self.commercial_use_authorized,
+            "operator_profile_id": self.operator_profile_id,
+        }
+
 
 def load_douyin_lead_config() -> DouyinLeadConfig:
     """Read plugin config from Hermes' canonical config loader.
@@ -182,3 +193,23 @@ def load_douyin_lead_config() -> DouyinLeadConfig:
         entry = entries.get("douyin-lead") or entries.get("douyin_lead")
     raw = entry.get("config") if isinstance(entry, dict) else None
     return DouyinLeadConfig.from_mapping(raw if isinstance(raw, dict) else {})
+
+
+def save_douyin_lead_config(config: DouyinLeadConfig) -> None:
+    """Persist only validated non-secret fields in canonical ``config.yaml``."""
+    from hermes_cli.config import read_raw_config, save_config
+
+    root = read_raw_config() or {}
+    if not isinstance(root, dict):
+        root = {}
+    plugins = root.setdefault("plugins", {})
+    if not isinstance(plugins, dict):
+        raise ValueError("plugins config must be a mapping")
+    entries = plugins.setdefault("entries", {})
+    if not isinstance(entries, dict):
+        raise ValueError("plugins.entries config must be a mapping")
+    entry = entries.setdefault("douyin-lead", {})
+    if not isinstance(entry, dict):
+        raise ValueError("plugins.entries.douyin-lead must be a mapping")
+    entry["config"] = config.storage_dict()
+    save_config(root, strip_defaults=False)
