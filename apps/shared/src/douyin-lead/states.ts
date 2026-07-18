@@ -15,8 +15,8 @@ const REPLY_ACTION_TRANSITIONS: Readonly<Record<ReplyActionStatus, ReadonlySet<R
   dispatched: new Set(['verified', 'verification_failed', 'unknown']),
   pending_approval: new Set(['approved']),
   target_verified: new Set(['dispatched']),
-  unknown: new Set(),
-  verification_failed: new Set(),
+  unknown: new Set(['verified', 'verification_failed', 'unknown']),
+  verification_failed: new Set(['verified', 'unknown', 'verification_failed']),
   verified: new Set()
 }
 

@@ -23,6 +23,7 @@ from plugins.douyin_lead.domain.models import (
 from plugins.douyin_lead.domain.state_machine import (
     InvalidStateTransition,
     require_collection_job_transition,
+    require_reply_action_transition,
     require_reply_draft_transition,
 )
 
@@ -177,12 +178,20 @@ def _reply_action(row: sqlite3.Row) -> ReplyActionRecord:
         workspace_id=row["workspace_id"],
         draft_id=row["draft_id"],
         action_id=row["action_id"],
+        task_id=row["task_id"],
+        run_id=row["run_id"],
         approval_id=row["approval_id"],
         approval_expires_at=row["approval_expires_at"],
         idempotency_key=row["idempotency_key"],
         target_url=row["target_url"],
+        target_comment_id=row["target_comment_id"],
+        target_author_id=row["target_author_id"],
+        target_text_sha256=row["target_text_sha256"],
+        reply_sha256=row["reply_sha256"],
         target_fingerprint=row["target_fingerprint"],
         status=row["status"],
+        dispatch_owner=row["dispatch_owner"],
+        snapshot_version=row["snapshot_version"],
         verification=json.loads(row["verification_json"])
         if row["verification_json"]
         else None,
@@ -1216,6 +1225,14 @@ class DuplicateIdempotencyKey(RuntimeError):
     code = "ACTION_ALREADY_DISPATCHED"
 
 
+class DuplicateActionId(RuntimeError):
+    code = "ACTION_ALREADY_DISPATCHED"
+
+
+class DuplicateDraftAction(RuntimeError):
+    code = "INVALID_STATE_TRANSITION"
+
+
 class ReplyActionRepository:
     def __init__(self, database: DouyinLeadDatabase) -> None:
         self.database = database
@@ -1229,6 +1246,12 @@ class ReplyActionRepository:
         idempotency_key: str,
         target_url: str,
         target_fingerprint: str,
+        task_id: str = "",
+        run_id: str = "",
+        target_comment_id: str | None = None,
+        target_author_id: str | None = None,
+        target_text_sha256: str = "",
+        reply_sha256: str = "",
     ) -> ReplyActionRecord:
         record_id = _id("reply")
         now = _now()
@@ -1240,8 +1263,13 @@ class ReplyActionRepository:
                         id, workspace_id, draft_id, action_id, approval_id,
                         approval_expires_at, idempotency_key, target_url,
                         target_fingerprint, status, verification_json,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'pending_approval', NULL, ?, ?)
+                        created_at, updated_at, task_id, run_id,
+                        target_comment_id, target_author_id, target_text_sha256,
+                        reply_sha256, dispatch_owner, snapshot_version
+                    ) VALUES (
+                        ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'pending_approval', NULL, ?, ?,
+                        ?, ?, ?, ?, ?, ?, NULL, NULL
+                    )
                     """,
                     (
                         record_id,
@@ -1253,6 +1281,12 @@ class ReplyActionRepository:
                         target_fingerprint,
                         now,
                         now,
+                        task_id,
+                        run_id,
+                        target_comment_id,
+                        target_author_id,
+                        target_text_sha256,
+                        reply_sha256,
                     ),
                 )
                 row = conn.execute(
@@ -1260,6 +1294,13 @@ class ReplyActionRepository:
                 ).fetchone()
         except sqlite3.IntegrityError as exc:
             with self.database.connection() as conn:
+                duplicate_action = conn.execute(
+                    """
+                    SELECT id FROM reply_actions
+                    WHERE workspace_id = ? AND action_id = ?
+                    """,
+                    (workspace_id, action_id),
+                ).fetchone()
                 duplicate = conn.execute(
                     """
                     SELECT id FROM reply_actions
@@ -1267,9 +1308,270 @@ class ReplyActionRepository:
                     """,
                     (workspace_id, idempotency_key),
                 ).fetchone()
+                duplicate_draft = conn.execute(
+                    """
+                    SELECT id FROM reply_actions
+                    WHERE workspace_id = ? AND draft_id = ?
+                    """,
+                    (workspace_id, draft_id),
+                ).fetchone()
+            if duplicate_action is not None:
+                raise DuplicateActionId(action_id) from exc
             if duplicate is not None:
                 raise DuplicateIdempotencyKey(idempotency_key) from exc
+            if duplicate_draft is not None:
+                raise DuplicateDraftAction(draft_id) from exc
             raise
+        return _reply_action(row)
+
+    def get(self, workspace_id: str, action_id: str) -> ReplyActionRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM reply_actions
+                WHERE workspace_id = ? AND action_id = ?
+                """,
+                (workspace_id, action_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(action_id)
+        return _reply_action(row)
+
+    def get_by_draft(
+        self, workspace_id: str, draft_id: str
+    ) -> ReplyActionRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM reply_actions
+                WHERE workspace_id = ? AND draft_id = ?
+                """,
+                (workspace_id, draft_id),
+            ).fetchone()
+        return _reply_action(row) if row is not None else None
+
+    def list(
+        self,
+        workspace_id: str,
+        *,
+        cursor: str | None,
+        limit: int,
+        status: str | None = None,
+    ) -> tuple[list[ReplyActionRecord], str | None]:
+        try:
+            offset = int(cursor or "0")
+        except ValueError as exc:
+            raise ValueError("reply action cursor must be an integer") from exc
+        if offset < 0:
+            raise ValueError("reply action cursor must not be negative")
+        clauses = ["workspace_id = ?"]
+        params: list[Any] = [workspace_id]
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM reply_actions
+                WHERE {" AND ".join(clauses)}
+                ORDER BY created_at DESC, id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, limit + 1, offset],
+            ).fetchall()
+        page = rows[:limit]
+        next_cursor = str(offset + limit) if len(rows) > limit else None
+        return [_reply_action(row) for row in page], next_cursor
+
+    def approve(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        approval_id: str,
+        approval_expires_at: str,
+        idempotency_key: str,
+    ) -> ReplyActionRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            current = conn.execute(
+                """
+                SELECT * FROM reply_actions
+                WHERE workspace_id = ? AND action_id = ?
+                """,
+                (workspace_id, action_id),
+            ).fetchone()
+            if current is None:
+                raise KeyError(action_id)
+            if current["status"] == "pending_approval":
+                require_reply_action_transition("pending_approval", "approved")
+            elif current["status"] != "approved":
+                raise InvalidStateTransition(
+                    "reply action", current["status"], "approved"
+                )
+            try:
+                conn.execute(
+                    """
+                    UPDATE reply_actions
+                    SET approval_id = ?, approval_expires_at = ?,
+                        idempotency_key = ?, status = 'approved', updated_at = ?
+                    WHERE workspace_id = ? AND action_id = ?
+                    """,
+                    (
+                        approval_id,
+                        approval_expires_at,
+                        idempotency_key,
+                        now,
+                        workspace_id,
+                        action_id,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateIdempotencyKey(idempotency_key) from exc
+            row = conn.execute(
+                """
+                SELECT * FROM reply_actions
+                WHERE workspace_id = ? AND action_id = ?
+                """,
+                (workspace_id, action_id),
+            ).fetchone()
+        return _reply_action(row)
+
+    def claim_target_verified(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        approval_id: str,
+        dispatch_owner: str,
+        snapshot_version: str,
+    ) -> ReplyActionRecord:
+        require_reply_action_transition("approved", "target_verified")
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE reply_actions
+                SET status = 'target_verified', dispatch_owner = ?,
+                    snapshot_version = ?, updated_at = ?
+                WHERE workspace_id = ? AND action_id = ?
+                  AND status = 'approved' AND approval_id = ?
+                """,
+                (
+                    dispatch_owner,
+                    snapshot_version,
+                    _now(),
+                    workspace_id,
+                    action_id,
+                    approval_id,
+                ),
+            )
+            if result.rowcount != 1:
+                row = conn.execute(
+                    """
+                    SELECT status FROM reply_actions
+                    WHERE workspace_id = ? AND action_id = ?
+                    """,
+                    (workspace_id, action_id),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(action_id)
+                raise InvalidStateTransition(
+                    "reply action", row["status"], "target_verified"
+                )
+            row = conn.execute(
+                """
+                SELECT * FROM reply_actions
+                WHERE workspace_id = ? AND action_id = ?
+                """,
+                (workspace_id, action_id),
+            ).fetchone()
+        return _reply_action(row)
+
+    def mark_dispatched(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        dispatch_owner: str,
+    ) -> ReplyActionRecord:
+        require_reply_action_transition("target_verified", "dispatched")
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE reply_actions
+                SET status = 'dispatched', updated_at = ?
+                WHERE workspace_id = ? AND action_id = ?
+                  AND status = 'target_verified' AND dispatch_owner = ?
+                """,
+                (_now(), workspace_id, action_id, dispatch_owner),
+            )
+            if result.rowcount != 1:
+                row = conn.execute(
+                    """
+                    SELECT status FROM reply_actions
+                    WHERE workspace_id = ? AND action_id = ?
+                    """,
+                    (workspace_id, action_id),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(action_id)
+                raise InvalidStateTransition(
+                    "reply action", row["status"], "dispatched"
+                )
+            row = conn.execute(
+                """
+                SELECT * FROM reply_actions
+                WHERE workspace_id = ? AND action_id = ?
+                """,
+                (workspace_id, action_id),
+            ).fetchone()
+        return _reply_action(row)
+
+    def finalize(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        target: str,
+        verification: dict[str, Any],
+        allowed_from: tuple[str, ...] = ("dispatched",),
+    ) -> ReplyActionRecord:
+        with self.database.transaction() as conn:
+            current = conn.execute(
+                """
+                SELECT * FROM reply_actions
+                WHERE workspace_id = ? AND action_id = ?
+                """,
+                (workspace_id, action_id),
+            ).fetchone()
+            if current is None:
+                raise KeyError(action_id)
+            if current["status"] == target == "verified":
+                return _reply_action(current)
+            if current["status"] not in allowed_from:
+                raise InvalidStateTransition("reply action", current["status"], target)
+            require_reply_action_transition(current["status"], target)
+            conn.execute(
+                """
+                UPDATE reply_actions
+                SET status = ?, verification_json = ?, updated_at = ?
+                WHERE workspace_id = ? AND action_id = ?
+                """,
+                (
+                    target,
+                    _json(verification),
+                    _now(),
+                    workspace_id,
+                    action_id,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT * FROM reply_actions
+                WHERE workspace_id = ? AND action_id = ?
+                """,
+                (workspace_id, action_id),
+            ).fetchone()
         return _reply_action(row)
 
 

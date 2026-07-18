@@ -134,12 +134,20 @@ class ReplyActionRecord:
     workspace_id: str
     draft_id: str
     action_id: str
+    task_id: str
+    run_id: str
     approval_id: str | None
     approval_expires_at: str | None
     idempotency_key: str
     target_url: str
+    target_comment_id: str | None
+    target_author_id: str | None
+    target_text_sha256: str
+    reply_sha256: str
     target_fingerprint: str
     status: str
+    dispatch_owner: str | None
+    snapshot_version: str | None
     verification: dict[str, Any] | None
     created_at: str
     updated_at: str

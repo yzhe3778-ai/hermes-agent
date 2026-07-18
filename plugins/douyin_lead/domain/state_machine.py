@@ -20,8 +20,8 @@ REPLY_ACTION_TRANSITIONS: Mapping[str, Set[str]] = {
     "dispatched": frozenset({"verified", "verification_failed", "unknown"}),
     "pending_approval": frozenset({"approved"}),
     "target_verified": frozenset({"dispatched"}),
-    "unknown": frozenset(),
-    "verification_failed": frozenset(),
+    "unknown": frozenset({"verified", "verification_failed", "unknown"}),
+    "verification_failed": frozenset({"verified", "unknown", "verification_failed"}),
     "verified": frozenset(),
 }
 

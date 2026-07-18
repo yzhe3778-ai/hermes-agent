@@ -21,6 +21,10 @@ from plugins.douyin_lead.domain.live_monitor import (
     live_event_to_dict,
     live_session_to_dict,
 )
+from plugins.douyin_lead.domain.reply_actions import (
+    ReplyActionError,
+    ReplyActionService,
+)
 from plugins.douyin_lead.domain.service import (
     DouyinLeadService,
     DouyinLeadServiceError,
@@ -102,12 +106,32 @@ class CreateLiveSessionRequest(ApiModel):
         return normalized
 
 
+class RequestReplyApprovalRequest(ApiModel):
+    expires_in_seconds: int = Field(ge=30, le=900)
+
+
+class ReplyBrowserRequest(ApiModel):
+    operator_session_id: str = Field(min_length=1, max_length=500)
+
+
 def _service() -> DouyinLeadService:
     return DouyinLeadService()
 
 
 def _live_monitor() -> LiveMonitorService:
     return LiveMonitorService(_service().database)
+
+
+def _reply_action_service() -> ReplyActionService:
+    return ReplyActionService(_service().database)
+
+
+def _reply_browser_adapter(operator_session_id: str):
+    # Task 20 supplies the one-shot Desktop renderer adapter. Keeping this
+    # resolver explicit prevents the API from silently falling back to a
+    # headless or unrelated browser profile.
+    del operator_session_id
+    return None
 
 
 def _resolve_desktop_browser_callback(operator_session_id: str):
@@ -124,7 +148,9 @@ def _workspace_id(request: Request) -> str:
     return scoped if isinstance(scoped, str) and scoped else "local-default"
 
 
-def _problem(error: DouyinLeadServiceError | LiveMonitorError) -> JSONResponse:
+def _problem(
+    error: DouyinLeadServiceError | LiveMonitorError | ReplyActionError,
+) -> JSONResponse:
     return JSONResponse(
         status_code=error.status,
         content={
@@ -133,6 +159,48 @@ def _problem(error: DouyinLeadServiceError | LiveMonitorError) -> JSONResponse:
             "retryable": error.retryable,
         },
     )
+
+
+def _reply_action_to_dict(action) -> dict[str, Any]:
+    return {
+        "actionId": action.action_id,
+        "approvalExpiresAt": action.approval_expires_at,
+        "approvalId": action.approval_id,
+        "createdAt": action.created_at,
+        "draftId": action.draft_id,
+        "idempotencyKey": action.idempotency_key,
+        "replySha256": action.reply_sha256,
+        "runId": action.run_id,
+        "snapshotVersion": action.snapshot_version,
+        "status": action.status,
+        "targetCommentId": action.target_comment_id,
+        "targetFingerprint": action.target_fingerprint,
+        "targetUrl": action.target_url,
+        "taskId": action.task_id,
+        "updatedAt": action.updated_at,
+        "verification": action.verification,
+    }
+
+
+def _audit_event_to_dict(event) -> dict[str, Any]:
+    # Audit payloads intentionally remain server-side: they contain hashes and
+    # control metadata, never comment or reply bodies.
+    return {
+        "action": event.action,
+        "actor": event.actor,
+        "createdAt": event.created_at,
+        "id": event.id,
+        "result": event.result,
+        "target": event.target,
+    }
+
+
+def _reply_action_result(service: ReplyActionService, action) -> dict[str, Any]:
+    audits = service.audit.list_for_target(action.workspace_id, action.action_id)
+    return {
+        "action": _reply_action_to_dict(action),
+        "auditEvents": [_audit_event_to_dict(event) for event in audits],
+    }
 
 
 def _enqueue_job(job_id: str, workspace_id: str) -> None:
@@ -357,6 +425,138 @@ def revise_draft(
     except DouyinLeadServiceError as exc:
         return _problem(exc)
     return reply_draft_to_dict(draft)
+
+
+@router.post("/drafts/{draft_id}/reply-actions", status_code=201, response_model=None)
+def prepare_reply_action(
+    draft_id: str,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    workspace_id = _workspace_id(request)
+    service = _reply_action_service()
+    try:
+        draft = service.evidence.get_reply_draft(workspace_id, draft_id)
+        lead = service.evidence.get_lead(workspace_id, draft.lead_id)
+        action = service.prepare_for_draft(
+            workspace_id=workspace_id,
+            draft_id=draft_id,
+            task_id=lead.id,
+            run_id=draft.id,
+        )
+    except KeyError:
+        return _problem(ReplyActionError("NOT_FOUND", "回复草稿不存在。", status=404))
+    except ReplyActionError as exc:
+        return _problem(exc)
+    return _reply_action_to_dict(action)
+
+
+@router.get("/reply-actions", response_model=None)
+def list_reply_actions(
+    request: Request,
+    cursor: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=50, ge=1, le=200),
+    status: Literal[
+        "pending_approval",
+        "approved",
+        "target_verified",
+        "dispatched",
+        "verified",
+        "verification_failed",
+        "unknown",
+    ]
+    | None = Query(default=None),
+) -> dict[str, Any] | JSONResponse:
+    service = _reply_action_service()
+    try:
+        actions, next_cursor = service.list(
+            _workspace_id(request), cursor=cursor, limit=limit, status=status
+        )
+    except ReplyActionError as exc:
+        return _problem(exc)
+    return {
+        "items": [_reply_action_to_dict(action) for action in actions],
+        "nextCursor": next_cursor,
+    }
+
+
+@router.post("/reply-actions/{action_id}/request-approval", response_model=None)
+def request_reply_approval(
+    action_id: str,
+    body: RequestReplyApprovalRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    service = _reply_action_service()
+    try:
+        action = service.request_approval(
+            workspace_id=_workspace_id(request),
+            action_id=action_id,
+            expires_in_seconds=body.expires_in_seconds,
+            actor="current-user",
+        )
+    except ReplyActionError as exc:
+        return _problem(exc)
+    return _reply_action_to_dict(action)
+
+
+@router.post("/reply-actions/{action_id}/execute", response_model=None)
+def execute_reply_action(
+    action_id: str,
+    body: ReplyBrowserRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    workspace_id = _workspace_id(request)
+    service = _reply_action_service()
+    adapter = _reply_browser_adapter(body.operator_session_id)
+    if adapter is None:
+        return _problem(
+            ReplyActionError(
+                "OPERATOR_BROWSER_UNAVAILABLE",
+                "请先打开抖音获客 Agent，并保持该 Desktop 会话和内置浏览器处于活动状态。",
+                status=409,
+                retryable=True,
+            )
+        )
+    try:
+        current = service.get(workspace_id, action_id)
+        action = service.execute(
+            workspace_id=workspace_id,
+            action_id=action_id,
+            task_id=current.task_id,
+            run_id=current.run_id,
+            adapter=adapter,
+        )
+    except ReplyActionError as exc:
+        return _problem(exc)
+    return _reply_action_result(service, action)
+
+
+@router.post("/reply-actions/{action_id}/verify", response_model=None)
+def verify_reply_action(
+    action_id: str,
+    body: ReplyBrowserRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    workspace_id = _workspace_id(request)
+    service = _reply_action_service()
+    adapter = _reply_browser_adapter(body.operator_session_id)
+    if adapter is None:
+        return _problem(
+            ReplyActionError(
+                "OPERATOR_BROWSER_UNAVAILABLE",
+                "无法连接批准该动作的 Desktop 内置浏览器会话。",
+                status=409,
+                retryable=True,
+            )
+        )
+    try:
+        action = service.verify(
+            workspace_id=workspace_id,
+            action_id=action_id,
+            adapter=adapter,
+        )
+    except ReplyActionError as exc:
+        return _problem(exc)
+    return _reply_action_result(service, action)
 
 
 @router.post("/live-sessions", status_code=201, response_model=None)

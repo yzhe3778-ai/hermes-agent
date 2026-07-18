@@ -50,11 +50,14 @@ def test_fresh_database_enables_safety_pragmas_and_schema(tmp_path: Path) -> Non
         live_session_columns = {
             row[1] for row in conn.execute("PRAGMA table_info(live_sessions)")
         }
+        reply_action_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(reply_actions)")
+        }
 
     assert journal_mode.lower() == "wal"
     assert foreign_keys == 1
     assert tables == EXPECTED_TABLES
-    assert versions == [1, 2, 3, 4]
+    assert versions == [1, 2, 3, 4, 5]
     assert "author_label" in content_columns
     assert "author_label" in comment_columns
     assert {
@@ -65,6 +68,16 @@ def test_fresh_database_enables_safety_pragmas_and_schema(tmp_path: Path) -> Non
         "matched_keywords_json",
         "stop_reason",
     } <= live_session_columns
+    assert {
+        "dispatch_owner",
+        "reply_sha256",
+        "run_id",
+        "snapshot_version",
+        "target_author_id",
+        "target_comment_id",
+        "target_text_sha256",
+        "task_id",
+    } <= reply_action_columns
 
 
 def test_database_initialization_is_idempotent(tmp_path: Path) -> None:
@@ -78,7 +91,7 @@ def test_database_initialization_is_idempotent(tmp_path: Path) -> None:
             "SELECT COUNT(*) FROM schema_migrations"
         ).fetchone()[0]
 
-    assert migration_count == 4
+    assert migration_count == 5
 
 
 def test_existing_version_one_database_is_upgraded_without_data_loss(
@@ -124,4 +137,4 @@ def test_existing_version_one_database_is_upgraded_without_data_loss(
     assert "author_label" in content_columns
     assert "author_label" in comment_columns
     assert existing == "job_existing"
-    assert versions == [1, 2, 3, 4]
+    assert versions == [1, 2, 3, 4, 5]

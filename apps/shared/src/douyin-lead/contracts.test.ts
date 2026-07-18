@@ -24,6 +24,8 @@ describe('douyin lead state contracts', () => {
     expect(canTransitionReplyAction('dispatched', 'unknown')).toBe(true)
     expect(isTerminalReplyAction('unknown')).toBe(true)
     expect(isRetryableReplyAction('unknown')).toBe(false)
+    expect(canTransitionReplyAction('unknown', 'verified')).toBe(true)
+    expect(isRetryableReplyAction('verification_failed')).toBe(false)
     expect(isRetryableReplyAction('pending_approval')).toBe(true)
   })
 
@@ -41,6 +43,7 @@ describe('douyin lead error contracts', () => {
     expect(isDouyinLeadErrorCode('COLLECTOR_UNAVAILABLE')).toBe(true)
     expect(isDouyinLeadErrorCode('COLLECTOR_RECOVERY_REQUIRED')).toBe(true)
     expect(isDouyinLeadErrorCode('ACTION_ALREADY_DISPATCHED')).toBe(true)
+    expect(isDouyinLeadErrorCode('APPROVAL_REQUIRED')).toBe(true)
     expect(isDouyinLeadErrorCode('some upstream message')).toBe(false)
   })
 })

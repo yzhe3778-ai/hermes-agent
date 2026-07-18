@@ -224,9 +224,14 @@ export interface ReplyAction {
   createdAt: IsoDateTime
   draftId: string
   idempotencyKey: string
+  replySha256: string
+  runId: string
+  snapshotVersion: null | string
   status: ReplyActionStatus
+  targetCommentId: null | string
   targetFingerprint: string
   targetUrl: string
+  taskId: string
   updatedAt: IsoDateTime
   verification: null | Record<string, unknown>
 }

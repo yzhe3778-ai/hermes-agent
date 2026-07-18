@@ -219,11 +219,28 @@ ALTER TABLE live_sessions ADD COLUMN stop_reason TEXT;
 """
 
 
+MIGRATION_5 = """
+ALTER TABLE reply_actions ADD COLUMN task_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE reply_actions ADD COLUMN run_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE reply_actions ADD COLUMN target_comment_id TEXT;
+ALTER TABLE reply_actions ADD COLUMN target_author_id TEXT;
+ALTER TABLE reply_actions ADD COLUMN target_text_sha256 TEXT NOT NULL DEFAULT '';
+ALTER TABLE reply_actions ADD COLUMN reply_sha256 TEXT NOT NULL DEFAULT '';
+ALTER TABLE reply_actions ADD COLUMN dispatch_owner TEXT;
+ALTER TABLE reply_actions ADD COLUMN snapshot_version TEXT;
+CREATE UNIQUE INDEX reply_actions_draft_idx
+    ON reply_actions(workspace_id, draft_id);
+CREATE INDEX reply_actions_status_updated_idx
+    ON reply_actions(workspace_id, status, updated_at DESC);
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
     (3, MIGRATION_3),
     (4, MIGRATION_4),
+    (5, MIGRATION_5),
 )
 
 
