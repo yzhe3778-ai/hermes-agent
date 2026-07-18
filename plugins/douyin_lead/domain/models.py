@@ -1,0 +1,134 @@
+"""Typed records returned by Douyin lead repositories."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class CollectionJobRecord:
+    id: str
+    workspace_id: str
+    kind: str
+    query: dict[str, Any]
+    status: str
+    cursor: str | None
+    external_run_id: str | None
+    counts: dict[str, int]
+    error_code: str | None
+    error_message: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class ContentItemRecord:
+    id: str
+    workspace_id: str
+    platform: str
+    platform_item_id: str | None
+    url: str
+    author_id: str | None
+    title: str | None
+    published_at: str | None
+    raw_ref: str | None
+    created_at: str
+
+
+@dataclass(frozen=True)
+class CommentRecord:
+    id: str
+    workspace_id: str
+    content_item_id: str
+    platform: str
+    platform_comment_id: str | None
+    author_id: str | None
+    text: str
+    published_at: str | None
+    canonical_hash: str
+    raw_ref: str | None
+    created_at: str
+
+
+@dataclass(frozen=True)
+class LeadRecord:
+    id: str
+    workspace_id: str
+    source_kind: str
+    source_id: str
+    intent_score: int
+    intent_labels: list[str]
+    risk_labels: list[str]
+    status: str
+    rationale: str
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class ReplyDraftRecord:
+    id: str
+    workspace_id: str
+    lead_id: str
+    knowledge_refs: list[dict[str, Any]]
+    text: str
+    text_sha256: str
+    model_ref: str
+    status: str
+    policy_findings: list[str]
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class LiveSessionRecord:
+    id: str
+    workspace_id: str
+    room_url: str
+    browser_partition: str
+    status: str
+    started_at: str | None
+    ended_at: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class LiveEventRecord:
+    id: str
+    workspace_id: str
+    live_session_id: str
+    event_type: str
+    event_key: str
+    payload: dict[str, Any]
+    observed_at: str
+
+
+@dataclass(frozen=True)
+class ReplyActionRecord:
+    id: str
+    workspace_id: str
+    draft_id: str
+    action_id: str
+    approval_id: str | None
+    approval_expires_at: str | None
+    idempotency_key: str
+    target_url: str
+    target_fingerprint: str
+    status: str
+    verification: dict[str, Any] | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class AuditEventRecord:
+    id: str
+    workspace_id: str
+    actor: str
+    action: str
+    target: str
+    result: str
+    payload: dict[str, Any]
+    created_at: str

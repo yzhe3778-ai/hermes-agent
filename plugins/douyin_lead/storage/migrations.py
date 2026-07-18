@@ -1,0 +1,195 @@
+"""SQLite schema migrations for the isolated Douyin lead business store."""
+
+from __future__ import annotations
+
+import sqlite3
+
+
+MIGRATION_1 = """
+CREATE TABLE collection_jobs (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('keyword_search', 'live_room')),
+    query_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (
+        status IN ('draft', 'queued', 'running', 'paused', 'completed', 'failed', 'cancelled')
+    ),
+    cursor TEXT,
+    external_run_id TEXT,
+    counts_json TEXT NOT NULL,
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX collection_jobs_workspace_updated_idx
+    ON collection_jobs(workspace_id, updated_at DESC);
+
+CREATE TABLE content_items (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    platform_item_id TEXT,
+    url TEXT NOT NULL,
+    author_id TEXT,
+    title TEXT,
+    published_at TEXT,
+    raw_ref TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(workspace_id, platform, platform_item_id),
+    UNIQUE(workspace_id, url)
+);
+
+CREATE TABLE comments (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    content_item_id TEXT NOT NULL REFERENCES content_items(id) ON DELETE RESTRICT,
+    platform TEXT NOT NULL,
+    platform_comment_id TEXT,
+    author_id TEXT,
+    text TEXT NOT NULL,
+    published_at TEXT,
+    canonical_hash TEXT NOT NULL,
+    raw_ref TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(workspace_id, platform, platform_comment_id),
+    UNIQUE(workspace_id, canonical_hash)
+);
+CREATE INDEX comments_content_published_idx
+    ON comments(content_item_id, published_at DESC);
+
+CREATE TABLE live_sessions (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    room_url TEXT NOT NULL,
+    browser_partition TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('created', 'watching', 'stopped', 'failed')),
+    started_at TEXT,
+    ended_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE live_events (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    live_session_id TEXT NOT NULL REFERENCES live_sessions(id) ON DELETE RESTRICT,
+    event_type TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    UNIQUE(workspace_id, event_key)
+);
+CREATE INDEX live_events_session_observed_idx
+    ON live_events(live_session_id, observed_at);
+
+CREATE TABLE leads (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('comment', 'live_event')),
+    source_id TEXT NOT NULL,
+    intent_score INTEGER NOT NULL CHECK (intent_score BETWEEN 0 AND 100),
+    intent_labels_json TEXT NOT NULL,
+    risk_labels_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('candidate', 'qualified', 'dismissed')),
+    rationale TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, source_kind, source_id)
+);
+
+CREATE TABLE reply_drafts (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    lead_id TEXT NOT NULL REFERENCES leads(id) ON DELETE RESTRICT,
+    knowledge_refs_json TEXT NOT NULL,
+    text TEXT NOT NULL,
+    text_sha256 TEXT NOT NULL,
+    model_ref TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (
+        status IN ('generated', 'needs_review', 'approved', 'rejected', 'superseded')
+    ),
+    policy_findings_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE reply_actions (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    draft_id TEXT NOT NULL REFERENCES reply_drafts(id) ON DELETE RESTRICT,
+    action_id TEXT NOT NULL,
+    approval_id TEXT,
+    approval_expires_at TEXT,
+    idempotency_key TEXT NOT NULL,
+    target_url TEXT NOT NULL,
+    target_fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (
+        status IN (
+            'pending_approval', 'approved', 'target_verified', 'dispatched',
+            'verified', 'verification_failed', 'unknown'
+        )
+    ),
+    verification_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, action_id),
+    UNIQUE(workspace_id, idempotency_key)
+);
+
+CREATE TABLE audit_events (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    result TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX audit_events_target_created_idx
+    ON audit_events(workspace_id, target, created_at);
+
+CREATE TRIGGER audit_events_no_update
+BEFORE UPDATE ON audit_events
+BEGIN
+    SELECT RAISE(ABORT, 'audit_events are append-only');
+END;
+
+CREATE TRIGGER audit_events_no_delete
+BEFORE DELETE ON audit_events
+BEGIN
+    SELECT RAISE(ABORT, 'audit_events are append-only');
+END;
+"""
+
+
+MIGRATIONS: tuple[tuple[int, str], ...] = ((1, MIGRATION_1),)
+
+
+def apply_migrations(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
+    for version, sql in MIGRATIONS:
+        if version in applied:
+            continue
+        try:
+            conn.executescript(
+                "BEGIN IMMEDIATE;\n"
+                + sql
+                + f"\nINSERT INTO schema_migrations(version, applied_at) "
+                + f"VALUES ({version}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));\n"
+                + "COMMIT;"
+            )
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise

@@ -1,0 +1,559 @@
+"""Small repositories with explicit idempotency and compare-and-set writes."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from plugins.douyin_lead.domain.models import (
+    AuditEventRecord,
+    CollectionJobRecord,
+    CommentRecord,
+    ContentItemRecord,
+    LeadRecord,
+    LiveEventRecord,
+    LiveSessionRecord,
+    ReplyActionRecord,
+    ReplyDraftRecord,
+)
+from plugins.douyin_lead.domain.state_machine import (
+    InvalidStateTransition,
+    require_collection_job_transition,
+)
+
+from .database import DouyinLeadDatabase
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex}"
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def _collection_job(row: sqlite3.Row) -> CollectionJobRecord:
+    return CollectionJobRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        kind=row["kind"],
+        query=json.loads(row["query_json"]),
+        status=row["status"],
+        cursor=row["cursor"],
+        external_run_id=row["external_run_id"],
+        counts=json.loads(row["counts_json"]),
+        error_code=row["error_code"],
+        error_message=row["error_message"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _content_item(row: sqlite3.Row) -> ContentItemRecord:
+    return ContentItemRecord(**dict(row))
+
+
+def _comment(row: sqlite3.Row) -> CommentRecord:
+    return CommentRecord(**dict(row))
+
+
+def _lead(row: sqlite3.Row) -> LeadRecord:
+    return LeadRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        source_kind=row["source_kind"],
+        source_id=row["source_id"],
+        intent_score=row["intent_score"],
+        intent_labels=json.loads(row["intent_labels_json"]),
+        risk_labels=json.loads(row["risk_labels_json"]),
+        status=row["status"],
+        rationale=row["rationale"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _reply_draft(row: sqlite3.Row) -> ReplyDraftRecord:
+    return ReplyDraftRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        lead_id=row["lead_id"],
+        knowledge_refs=json.loads(row["knowledge_refs_json"]),
+        text=row["text"],
+        text_sha256=row["text_sha256"],
+        model_ref=row["model_ref"],
+        status=row["status"],
+        policy_findings=json.loads(row["policy_findings_json"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _live_session(row: sqlite3.Row) -> LiveSessionRecord:
+    return LiveSessionRecord(**dict(row))
+
+
+def _live_event(row: sqlite3.Row) -> LiveEventRecord:
+    return LiveEventRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        live_session_id=row["live_session_id"],
+        event_type=row["event_type"],
+        event_key=row["event_key"],
+        payload=json.loads(row["payload_json"]),
+        observed_at=row["observed_at"],
+    )
+
+
+def _reply_action(row: sqlite3.Row) -> ReplyActionRecord:
+    return ReplyActionRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        draft_id=row["draft_id"],
+        action_id=row["action_id"],
+        approval_id=row["approval_id"],
+        approval_expires_at=row["approval_expires_at"],
+        idempotency_key=row["idempotency_key"],
+        target_url=row["target_url"],
+        target_fingerprint=row["target_fingerprint"],
+        status=row["status"],
+        verification=json.loads(row["verification_json"]) if row["verification_json"] else None,
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _audit_event(row: sqlite3.Row) -> AuditEventRecord:
+    return AuditEventRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        actor=row["actor"],
+        action=row["action"],
+        target=row["target"],
+        result=row["result"],
+        payload=json.loads(row["payload_json"]),
+        created_at=row["created_at"],
+    )
+
+
+class CollectionJobRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def create(self, *, workspace_id: str, kind: str, query: dict[str, Any]) -> CollectionJobRecord:
+        job_id = _id("job")
+        now = _now()
+        counts = {
+            "comments_accepted": 0,
+            "comments_duplicate": 0,
+            "comments_rejected": 0,
+            "leads_created": 0,
+            "records_seen": 0,
+            "works_accepted": 0,
+        }
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO collection_jobs(
+                    id, workspace_id, kind, query_json, status, cursor,
+                    external_run_id, counts_json, error_code, error_message,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'draft', NULL, NULL, ?, NULL, NULL, ?, ?)
+                """,
+                (job_id, workspace_id, kind, _json(query), _json(counts), now, now),
+            )
+            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _collection_job(row)
+
+    def get(self, job_id: str) -> CollectionJobRecord:
+        with self.database.connection() as conn:
+            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            raise KeyError(job_id)
+        return _collection_job(row)
+
+    def list(self, workspace_id: str, *, limit: int = 100) -> list[CollectionJobRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM collection_jobs WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT ?",
+                (workspace_id, limit),
+            ).fetchall()
+        return [_collection_job(row) for row in rows]
+
+    def transition(self, job_id: str, *, expected: str, target: str) -> CollectionJobRecord:
+        require_collection_job_transition(expected, target)
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE collection_jobs
+                SET status = ?, updated_at = ?
+                WHERE id = ? AND status = ?
+                """,
+                (target, now, job_id, expected),
+            )
+            if result.rowcount != 1:
+                row = conn.execute("SELECT status FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+                if row is None:
+                    raise KeyError(job_id)
+                raise InvalidStateTransition("collection job", row["status"], target)
+            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _collection_job(row)
+
+
+class EvidenceRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def put_content_item(
+        self,
+        *,
+        workspace_id: str,
+        platform: str,
+        platform_item_id: str | None,
+        url: str,
+        author_id: str | None,
+        title: str | None,
+        published_at: str | None = None,
+        raw_ref: str | None = None,
+    ) -> tuple[ContentItemRecord, bool]:
+        record_id = _id("content")
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                INSERT OR IGNORE INTO content_items(
+                    id, workspace_id, platform, platform_item_id, url, author_id,
+                    title, published_at, raw_ref, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    platform,
+                    platform_item_id,
+                    url,
+                    author_id,
+                    title,
+                    published_at,
+                    raw_ref,
+                    _now(),
+                ),
+            )
+            if platform_item_id:
+                row = conn.execute(
+                    """
+                    SELECT * FROM content_items
+                    WHERE workspace_id = ? AND platform = ? AND platform_item_id = ?
+                    """,
+                    (workspace_id, platform, platform_item_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM content_items WHERE workspace_id = ? AND url = ?",
+                    (workspace_id, url),
+                ).fetchone()
+        return _content_item(row), result.rowcount == 1
+
+    def put_comment(
+        self,
+        *,
+        workspace_id: str,
+        content_item_id: str,
+        platform: str,
+        platform_comment_id: str | None,
+        author_id: str | None,
+        text: str,
+        canonical_hash: str,
+        published_at: str | None = None,
+        raw_ref: str | None = None,
+    ) -> tuple[CommentRecord, bool]:
+        record_id = _id("comment")
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                INSERT OR IGNORE INTO comments(
+                    id, workspace_id, content_item_id, platform,
+                    platform_comment_id, author_id, text, published_at,
+                    canonical_hash, raw_ref, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    content_item_id,
+                    platform,
+                    platform_comment_id,
+                    author_id,
+                    text,
+                    published_at,
+                    canonical_hash,
+                    raw_ref,
+                    _now(),
+                ),
+            )
+            if platform_comment_id:
+                row = conn.execute(
+                    """
+                    SELECT * FROM comments
+                    WHERE workspace_id = ? AND platform = ? AND platform_comment_id = ?
+                    """,
+                    (workspace_id, platform, platform_comment_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM comments WHERE workspace_id = ? AND canonical_hash = ?",
+                    (workspace_id, canonical_hash),
+                ).fetchone()
+        return _comment(row), result.rowcount == 1
+
+    def comment_count(self, workspace_id: str) -> int:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS count FROM comments WHERE workspace_id = ?", (workspace_id,)
+            ).fetchone()
+        return int(row["count"])
+
+    def create_lead(
+        self,
+        *,
+        workspace_id: str,
+        source_kind: str,
+        source_id: str,
+        intent_score: int,
+        intent_labels: list[str],
+        risk_labels: list[str],
+        rationale: str,
+        status: str = "candidate",
+    ) -> LeadRecord:
+        record_id = _id("lead")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO leads(
+                    id, workspace_id, source_kind, source_id, intent_score,
+                    intent_labels_json, risk_labels_json, status, rationale,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    source_kind,
+                    source_id,
+                    intent_score,
+                    _json(intent_labels),
+                    _json(risk_labels),
+                    status,
+                    rationale,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM leads WHERE id = ?", (record_id,)).fetchone()
+        return _lead(row)
+
+    def create_reply_draft(
+        self,
+        *,
+        workspace_id: str,
+        lead_id: str,
+        knowledge_refs: list[dict[str, Any]],
+        text: str,
+        text_sha256: str,
+        model_ref: str,
+        status: str = "needs_review",
+        policy_findings: list[str] | None = None,
+    ) -> ReplyDraftRecord:
+        record_id = _id("draft")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO reply_drafts(
+                    id, workspace_id, lead_id, knowledge_refs_json, text,
+                    text_sha256, model_ref, status, policy_findings_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    lead_id,
+                    _json(knowledge_refs),
+                    text,
+                    text_sha256,
+                    model_ref,
+                    status,
+                    _json(policy_findings or []),
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM reply_drafts WHERE id = ?", (record_id,)).fetchone()
+        return _reply_draft(row)
+
+
+class LiveEventRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def create_session(
+        self, *, workspace_id: str, room_url: str, browser_partition: str
+    ) -> LiveSessionRecord:
+        record_id = _id("live")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO live_sessions(
+                    id, workspace_id, room_url, browser_partition, status,
+                    started_at, ended_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'created', NULL, NULL, ?, ?)
+                """,
+                (record_id, workspace_id, room_url, browser_partition, now, now),
+            )
+            row = conn.execute("SELECT * FROM live_sessions WHERE id = ?", (record_id,)).fetchone()
+        return _live_session(row)
+
+    def append(
+        self,
+        *,
+        workspace_id: str,
+        live_session_id: str,
+        event_type: str,
+        event_key: str,
+        payload: dict[str, Any],
+        observed_at: str | None = None,
+    ) -> tuple[LiveEventRecord, bool]:
+        record_id = _id("event")
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                INSERT OR IGNORE INTO live_events(
+                    id, workspace_id, live_session_id, event_type,
+                    event_key, payload_json, observed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    live_session_id,
+                    event_type,
+                    event_key,
+                    _json(payload),
+                    observed_at or _now(),
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM live_events WHERE workspace_id = ? AND event_key = ?",
+                (workspace_id, event_key),
+            ).fetchone()
+        return _live_event(row), result.rowcount == 1
+
+
+class DuplicateIdempotencyKey(RuntimeError):
+    code = "ACTION_ALREADY_DISPATCHED"
+
+
+class ReplyActionRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def create(
+        self,
+        *,
+        workspace_id: str,
+        draft_id: str,
+        action_id: str,
+        idempotency_key: str,
+        target_url: str,
+        target_fingerprint: str,
+    ) -> ReplyActionRecord:
+        record_id = _id("reply")
+        now = _now()
+        try:
+            with self.database.transaction() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO reply_actions(
+                        id, workspace_id, draft_id, action_id, approval_id,
+                        approval_expires_at, idempotency_key, target_url,
+                        target_fingerprint, status, verification_json,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'pending_approval', NULL, ?, ?)
+                    """,
+                    (
+                        record_id,
+                        workspace_id,
+                        draft_id,
+                        action_id,
+                        idempotency_key,
+                        target_url,
+                        target_fingerprint,
+                        now,
+                        now,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM reply_actions WHERE id = ?", (record_id,)).fetchone()
+        except sqlite3.IntegrityError as exc:
+            with self.database.connection() as conn:
+                duplicate = conn.execute(
+                    """
+                    SELECT id FROM reply_actions
+                    WHERE workspace_id = ? AND idempotency_key = ?
+                    """,
+                    (workspace_id, idempotency_key),
+                ).fetchone()
+            if duplicate is not None:
+                raise DuplicateIdempotencyKey(idempotency_key) from exc
+            raise
+        return _reply_action(row)
+
+
+class AuditEventRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def append(
+        self,
+        *,
+        workspace_id: str,
+        actor: str,
+        action: str,
+        target: str,
+        result: str,
+        payload: dict[str, Any],
+    ) -> AuditEventRecord:
+        record_id = _id("audit")
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, actor, action, target, result,
+                    payload_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (record_id, workspace_id, actor, action, target, result, _json(payload), _now()),
+            )
+            row = conn.execute("SELECT * FROM audit_events WHERE id = ?", (record_id,)).fetchone()
+        return _audit_event(row)
+
+    def list_for_target(self, workspace_id: str, target: str) -> list[AuditEventRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM audit_events
+                WHERE workspace_id = ? AND target = ?
+                ORDER BY created_at, id
+                """,
+                (workspace_id, target),
+            ).fetchall()
+        return [_audit_event(row) for row in rows]

@@ -1,0 +1,46 @@
+"""Authoritative backend state transitions for Douyin lead workflows."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Set
+
+
+COLLECTION_JOB_TRANSITIONS: Mapping[str, Set[str]] = {
+    "cancelled": frozenset(),
+    "completed": frozenset(),
+    "draft": frozenset({"queued", "cancelled"}),
+    "failed": frozenset(),
+    "paused": frozenset({"queued", "cancelled"}),
+    "queued": frozenset({"running", "cancelled"}),
+    "running": frozenset({"paused", "completed", "failed", "cancelled"}),
+}
+
+REPLY_ACTION_TRANSITIONS: Mapping[str, Set[str]] = {
+    "approved": frozenset({"target_verified"}),
+    "dispatched": frozenset({"verified", "verification_failed", "unknown"}),
+    "pending_approval": frozenset({"approved"}),
+    "target_verified": frozenset({"dispatched"}),
+    "unknown": frozenset(),
+    "verification_failed": frozenset(),
+    "verified": frozenset(),
+}
+
+
+class InvalidStateTransition(RuntimeError):
+    code = "INVALID_STATE_TRANSITION"
+
+    def __init__(self, entity: str, current: str, target: str) -> None:
+        super().__init__(f"Cannot transition {entity} from {current!r} to {target!r}")
+        self.entity = entity
+        self.current = current
+        self.target = target
+
+
+def require_collection_job_transition(current: str, target: str) -> None:
+    if target not in COLLECTION_JOB_TRANSITIONS.get(current, frozenset()):
+        raise InvalidStateTransition("collection job", current, target)
+
+
+def require_reply_action_transition(current: str, target: str) -> None:
+    if target not in REPLY_ACTION_TRANSITIONS.get(current, frozenset()):
+        raise InvalidStateTransition("reply action", current, target)
