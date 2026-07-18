@@ -8,6 +8,7 @@ export const ARTIFACTS_ROUTE = '/artifacts'
 export const AI_EMPLOYEES_ROUTE = '/ai-employees'
 export const VIDEO_STUDIO_ROUTE = '/video-studio'
 export const LEAD_AGENT_ROUTE = '/lead-agent'
+export const DOUYIN_LEAD_AGENT_ROUTE = '/douyin-lead-agent'
 export const CRON_ROUTE = '/cron'
 export const PROFILES_ROUTE = '/profiles'
 export const AGENTS_ROUTE = '/agents'
@@ -20,6 +21,7 @@ export type AppView =
   | 'chat'
   | 'command-center'
   | 'cron'
+  | 'douyin-lead-agent'
   | 'messaging'
   | 'lead-agent'
   | 'profiles'
@@ -34,6 +36,7 @@ export type AppRouteId =
   | 'artifacts'
   | 'command-center'
   | 'cron'
+  | 'douyin-lead-agent'
   | 'messaging'
   | 'lead-agent'
   | 'new'
@@ -59,6 +62,7 @@ export const APP_ROUTES = [
   { id: 'ai-employees', path: AI_EMPLOYEES_ROUTE, view: 'ai-employees' },
   { id: 'video-studio', path: VIDEO_STUDIO_ROUTE, view: 'video-studio' },
   { id: 'lead-agent', path: LEAD_AGENT_ROUTE, view: 'lead-agent' },
+  { id: 'douyin-lead-agent', path: DOUYIN_LEAD_AGENT_ROUTE, view: 'douyin-lead-agent' },
   { id: 'cron', path: CRON_ROUTE, view: 'cron' },
   { id: 'profiles', path: PROFILES_ROUTE, view: 'profiles' },
   { id: 'agents', path: AGENTS_ROUTE, view: 'agents' },

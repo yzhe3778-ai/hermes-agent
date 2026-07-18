@@ -125,6 +125,7 @@ export type CommandDispatchResponse =
 export type SidebarNavId =
   | 'ai-employees'
   | 'artifacts'
+  | 'douyin-lead-agent'
   | 'lead-agent'
   | 'command-center'
   | 'messaging'

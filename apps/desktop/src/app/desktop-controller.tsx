@@ -145,6 +145,10 @@ const SkillsView = lazy(async () => ({ default: (await import('./skills')).Skill
 const VideoStudioView = lazy(async () => ({ default: (await import('./video-studio')).VideoStudioView }))
 const LeadAgentView = lazy(async () => ({ default: (await import('./lead-agent')).LeadAgentView }))
 
+const DouyinLeadAgentView = lazy(async () => ({
+  default: (await import('./douyin-lead-agent')).DouyinLeadAgentView
+}))
+
 // Latest cron-job sessions surfaced in the collapsed "Cron jobs" section. The
 // Cron sessions are written by a background scheduler tick (the desktop
 // backend), so no user action signals the UI. Poll the bounded cron list on
@@ -1261,6 +1265,18 @@ export function DesktopController() {
               </Suspense>
             }
             path="lead-agent"
+          />
+          <Route
+            element={
+              <Suspense fallback={null}>
+                <DouyinLeadAgentView
+                  cwd={currentCwd}
+                  onLaunchAgent={launchLeadAgent}
+                  setStatusbarItemGroup={setStatusbarItemGroup}
+                />
+              </Suspense>
+            }
+            path="douyin-lead-agent"
           />
           <Route element={null} path="cron" />
           <Route element={null} path="profiles" />
