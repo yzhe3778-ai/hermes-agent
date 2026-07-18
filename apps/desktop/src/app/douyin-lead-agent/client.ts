@@ -1,0 +1,249 @@
+import {
+  type CollectionJob,
+  type CollectionJobEvent,
+  type CreateCollectionJobInput,
+  type CreateLiveSessionInput,
+  type CursorPage,
+  type CursorPagination,
+  DouyinLeadApiError,
+  type DouyinLeadClient,
+  type DouyinLeadConfig,
+  type DouyinLeadErrorPayload,
+  type DouyinLeadHealth,
+  type GenerateDraftInput,
+  isDouyinLeadErrorCode,
+  type Lead,
+  type LeadDetail,
+  type ListJobsInput,
+  type ListLeadsInput,
+  type ListLiveEventsInput,
+  type ListReplyActionsInput,
+  type LiveEvent,
+  type LiveSession,
+  type ReplyAction,
+  type ReplyActionResult,
+  type ReplyDraft,
+  type RequestReplyApprovalInput,
+  type UpdateDouyinLeadConfigInput
+} from '@hermes/shared'
+
+const API_PREFIX = '/api/plugins/douyin-lead'
+
+type QueryValue = boolean | number | string | null | undefined
+
+function resourceId(value: string): string {
+  return encodeURIComponent(value)
+}
+
+function withQuery(path: string, values: Record<string, QueryValue>): string {
+  const query = new URLSearchParams()
+
+  for (const [key, value] of Object.entries(values)) {
+    if (value !== undefined && value !== null && value !== '') {
+      query.set(key, String(value))
+    }
+  }
+
+  const suffix = query.toString()
+
+  return `${path}${suffix ? `?${suffix}` : ''}`
+}
+
+function structuredError(value: unknown): { payload: DouyinLeadErrorPayload; status: number } | null {
+  if (!value || typeof value !== 'object') {
+    return null
+  }
+
+  const candidate = value as Record<string, unknown>
+
+  if (!isDouyinLeadErrorCode(candidate.code)) {
+    return null
+  }
+
+  const status = typeof candidate.status === 'number' ? candidate.status : 0
+
+  const message =
+    typeof candidate.message === 'string' && candidate.message.length <= 2_000
+      ? candidate.message
+      : '抖音获客请求失败。'
+
+  return {
+    payload: {
+      code: candidate.code,
+      message,
+      retryable: candidate.retryable === true
+    },
+    status
+  }
+}
+
+function normalizeApiError(error: unknown): DouyinLeadApiError {
+  if (error instanceof DouyinLeadApiError) {
+    return error
+  }
+
+  const direct = structuredError(error)
+
+  if (direct) {
+    return new DouyinLeadApiError(direct.payload, direct.status)
+  }
+
+  const rawMessage = error instanceof Error ? error.message : ''
+  const match = rawMessage.match(/^(\d{3}):\s*([\s\S]*)$/)
+  const status = match ? Number(match[1]) : 0
+
+  if (match) {
+    try {
+      const parsed = structuredError(JSON.parse(match[2]))
+
+      if (parsed) {
+        return new DouyinLeadApiError(parsed.payload, status || parsed.status)
+      }
+    } catch {
+      // Never echo an unstructured backend body; it may contain credentials or
+      // a raw upstream response.
+    }
+  }
+
+  return new DouyinLeadApiError(
+    {
+      code: 'COLLECTOR_UNAVAILABLE',
+      message: status ? `抖音获客服务请求失败（HTTP ${status}）。` : 'Hermes Desktop 无法连接抖音获客服务。',
+      retryable: status === 0 || status >= 500
+    },
+    status
+  )
+}
+
+export class DesktopDouyinLeadClient implements DouyinLeadClient {
+  private async request<T>(path: string, method?: string, body?: unknown): Promise<T> {
+    const bridge = window.hermesDesktop
+
+    if (!bridge?.api) {
+      throw normalizeApiError(new Error('Hermes Desktop bridge unavailable'))
+    }
+
+    try {
+      return await bridge.api<T>({
+        ...(body === undefined ? {} : { body }),
+        ...(method ? { method } : {}),
+        path: `${API_PREFIX}${path}`
+      })
+    } catch (error) {
+      throw normalizeApiError(error)
+    }
+  }
+
+  getHealth(): Promise<DouyinLeadHealth> {
+    return this.request('/health')
+  }
+
+  getConfig(): Promise<DouyinLeadConfig> {
+    return this.request('/config')
+  }
+
+  updateConfig(input: UpdateDouyinLeadConfigInput): Promise<DouyinLeadConfig> {
+    return this.request('/config', 'PUT', input)
+  }
+
+  createJob(input: CreateCollectionJobInput): Promise<CollectionJob> {
+    return this.request('/jobs', 'POST', input)
+  }
+
+  listJobs(input: ListJobsInput): Promise<CursorPage<CollectionJob>> {
+    return this.request(
+      withQuery('/jobs', {
+        cursor: input.cursor,
+        limit: input.limit,
+        status: input.status
+      })
+    )
+  }
+
+  getJob(jobId: string): Promise<CollectionJob> {
+    return this.request(`/jobs/${resourceId(jobId)}`)
+  }
+
+  listJobEvents(jobId: string, input: CursorPagination): Promise<CursorPage<CollectionJobEvent>> {
+    return this.request(
+      withQuery(`/jobs/${resourceId(jobId)}/events`, {
+        cursor: input.cursor,
+        limit: input.limit
+      })
+    )
+  }
+
+  startJob(jobId: string): Promise<CollectionJob> {
+    return this.request(`/jobs/${resourceId(jobId)}/start`, 'POST')
+  }
+
+  pauseJob(jobId: string): Promise<CollectionJob> {
+    return this.request(`/jobs/${resourceId(jobId)}/pause`, 'POST')
+  }
+
+  cancelJob(jobId: string): Promise<CollectionJob> {
+    return this.request(`/jobs/${resourceId(jobId)}/cancel`, 'POST')
+  }
+
+  listLeads(input: ListLeadsInput): Promise<CursorPage<Lead>> {
+    return this.request(
+      withQuery('/leads', {
+        cursor: input.cursor,
+        limit: input.limit,
+        minIntentScore: input.minIntentScore,
+        riskLabel: input.riskLabel,
+        status: input.status
+      })
+    )
+  }
+
+  getLead(leadId: string): Promise<LeadDetail> {
+    return this.request(`/leads/${resourceId(leadId)}`)
+  }
+
+  generateDrafts(leadId: string, input: GenerateDraftInput): Promise<ReplyDraft[]> {
+    return this.request(`/leads/${resourceId(leadId)}/drafts`, 'POST', input)
+  }
+
+  createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession> {
+    return this.request('/live-sessions', 'POST', input)
+  }
+
+  stopLiveSession(liveSessionId: string): Promise<LiveSession> {
+    return this.request(`/live-sessions/${resourceId(liveSessionId)}/stop`, 'POST')
+  }
+
+  listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<CursorPage<LiveEvent>> {
+    return this.request(
+      withQuery(`/live-sessions/${resourceId(liveSessionId)}/events`, {
+        cursor: input.cursor,
+        eventType: input.eventType,
+        limit: input.limit
+      })
+    )
+  }
+
+  listReplyActions(input: ListReplyActionsInput): Promise<CursorPage<ReplyAction>> {
+    return this.request(
+      withQuery('/reply-actions', {
+        cursor: input.cursor,
+        limit: input.limit,
+        status: input.status
+      })
+    )
+  }
+
+  requestReplyApproval(actionId: string, input: RequestReplyApprovalInput): Promise<ReplyAction> {
+    return this.request(`/reply-actions/${resourceId(actionId)}/request-approval`, 'POST', input)
+  }
+
+  executeReplyAction(actionId: string): Promise<ReplyActionResult> {
+    return this.request(`/reply-actions/${resourceId(actionId)}/execute`, 'POST')
+  }
+
+  verifyReplyAction(actionId: string): Promise<ReplyActionResult> {
+    return this.request(`/reply-actions/${resourceId(actionId)}/verify`, 'POST')
+  }
+}
+
+export const douyinLeadClient = new DesktopDouyinLeadClient()

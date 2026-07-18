@@ -1,0 +1,108 @@
+import { DouyinLeadApiError } from '@hermes/shared'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { HermesApiRequest } from '@/global'
+
+import { DesktopDouyinLeadClient } from './client'
+
+describe('DesktopDouyinLeadClient', () => {
+  const api = vi.fn<(request: HermesApiRequest) => Promise<unknown>>(async () => ({}))
+
+  beforeEach(() => {
+    api.mockClear()
+    vi.stubGlobal('window', { hermesDesktop: { api } })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('routes every operation through the authenticated Hermes plugin API', async () => {
+    const client = new DesktopDouyinLeadClient()
+
+    await client.getHealth()
+    await client.getConfig()
+    await client.updateConfig({ collectorBaseUrl: 'https://collector.example.com' })
+    await client.createJob({
+      kind: 'keyword_search',
+      query: {
+        commentsPerWork: 20,
+        excludedKeywords: [],
+        keywords: ['木门 装修'],
+        language: 'zh-CN',
+        poc: true,
+        replyTone: '专业、克制',
+        targetAudience: '公开评论中的装修需求用户',
+        worksLimit: 3
+      }
+    })
+    await client.listJobs({ cursor: 'job cursor', limit: 20, status: 'running' })
+    await client.getJob('job/a?')
+    await client.listJobEvents('job/a?', { cursor: '2', limit: 100 })
+    await client.startJob('job/a?')
+    await client.pauseJob('job/a?')
+    await client.cancelJob('job/a?')
+    await client.listLeads({ cursor: 'lead cursor', limit: 25, minIntentScore: 70, status: 'qualified' })
+    await client.getLead('lead/a?')
+    await client.generateDrafts('lead/a?', {
+      knowledgeBaseIds: ['kb-1'],
+      language: 'zh-CN',
+      tone: '专业、克制'
+    })
+    await client.createLiveSession({ roomUrl: 'https://live.douyin.com/123' })
+    await client.stopLiveSession('live/a?')
+    await client.listLiveEvents('live/a?', { cursor: 'event cursor', eventType: 'comment', limit: 50 })
+    await client.listReplyActions({ cursor: 'reply cursor', limit: 30, status: 'pending_approval' })
+    await client.requestReplyApproval('action/a?', { expiresInSeconds: 300 })
+    await client.executeReplyAction('action/a?')
+    await client.verifyReplyAction('action/a?')
+
+    expect(api).toHaveBeenCalledTimes(20)
+    const requests = api.mock.calls.map(([request]) => request)
+
+    for (const request of requests) {
+      expect(request.path.startsWith('/api/plugins/douyin-lead/')).toBe(true)
+      expect(JSON.stringify(request)).not.toContain('127.0.0.1')
+      expect(request.path).not.toContain('collector.example.com')
+    }
+
+    expect(requests).toContainEqual({ path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F' })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/reply-actions/action%2Fa%3F/request-approval',
+      body: { expiresInSeconds: 300 }
+    })
+    expect(requests.find(request => request.path.includes('/jobs?'))?.path).toBe(
+      '/api/plugins/douyin-lead/jobs?cursor=job+cursor&limit=20&status=running'
+    )
+  })
+
+  it('normalizes structured backend failures into stable domain errors', async () => {
+    api.mockRejectedValueOnce(
+      new Error('409: {"code":"INVALID_STATE_TRANSITION","message":"任务状态不允许该操作","retryable":false}')
+    )
+    const client = new DesktopDouyinLeadClient()
+
+    const error = await client.startJob('job-1').catch(value => value)
+
+    expect(error).toBeInstanceOf(DouyinLeadApiError)
+    expect(error).toMatchObject({
+      code: 'INVALID_STATE_TRANSITION',
+      message: '任务状态不允许该操作',
+      retryable: false,
+      status: 409
+    })
+  })
+
+  it('does not surface malformed transport bodies or embedded secrets', async () => {
+    api.mockRejectedValueOnce(new Error('500: Bearer super-secret upstream response'))
+    const client = new DesktopDouyinLeadClient()
+
+    const error = await client.getHealth().catch(value => value)
+
+    expect(error).toBeInstanceOf(DouyinLeadApiError)
+    expect(error).toMatchObject({ code: 'COLLECTOR_UNAVAILABLE', retryable: true, status: 500 })
+    expect(error.message).not.toContain('super-secret')
+    expect(error.message).not.toContain('Bearer')
+  })
+})
