@@ -63,6 +63,8 @@ def _collector_base_url(value: Any) -> str | None:
         raise ValueError("collector_base_url must not contain credentials")
     if parsed.query or parsed.fragment:
         raise ValueError("collector_base_url must not contain a query or fragment")
+    if parsed.path not in {"", "/"}:
+        raise ValueError("collector_base_url must be an origin without a path")
     if parsed.scheme == "http" and not _is_loopback_hostname(parsed.hostname):
         raise ValueError("plain HTTP collector URLs are allowed only on loopback")
     if any(part == ".." for part in parsed.path.split("/")):

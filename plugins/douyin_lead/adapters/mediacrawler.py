@@ -1,0 +1,538 @@
+"""Fail-closed adapter for MediaCrawler's singleton WebUI API.
+
+The upstream API controls one global crawler process and does not return a run
+identifier. This adapter synthesizes a local run ID, snapshots JSON file counts
+before start, and exposes only records appended by that run.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+import subprocess
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Iterable, Literal, Mapping, cast
+from urllib.parse import quote, urlsplit, urlunsplit
+
+import httpx
+
+from .collector import (
+    CollectionSpec,
+    CollectorHealth,
+    CollectorLogEntry,
+    CollectorRunState,
+    ExternalRun,
+    ExternalRunStatus,
+    LogPage,
+    RawRecord,
+    raw_record_from_mapping,
+)
+
+
+TESTED_MEDIACRAWLER_COMMIT = "0625e01a6bc717a3fc9c96d3dac7fb8957043838"
+MAX_UPSTREAM_RECORDS = 10_000
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class CheckoutVerification:
+    ready: bool
+    commit: str | None
+    message: str
+    profile_dir: str | None
+    error_code: str | None = None
+
+
+def _git_head(checkout: Path) -> str | None:
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = completed.stdout.strip().lower()
+    return value if re.fullmatch(r"[0-9a-f]{40}", value) else None
+
+
+def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification:
+    if checkout is None:
+        return CheckoutVerification(
+            False,
+            None,
+            "MediaCrawler checkout is not configured",
+            None,
+            "COLLECTOR_PROFILE_NOT_ISOLATED",
+        )
+    root = Path(checkout).expanduser().resolve(strict=False)
+    if not root.is_dir():
+        return CheckoutVerification(
+            False,
+            None,
+            "MediaCrawler checkout does not exist",
+            None,
+            "COLLECTOR_PROFILE_NOT_ISOLATED",
+        )
+
+    commit = _git_head(root)
+    if commit != TESTED_MEDIACRAWLER_COMMIT:
+        return CheckoutVerification(
+            False,
+            commit,
+            "MediaCrawler checkout does not match the reviewed commit",
+            None,
+            "COLLECTOR_VERSION_MISMATCH",
+        )
+
+    config_path = root / "config" / "base_config.py"
+    try:
+        resolved_config = config_path.resolve(strict=True)
+        resolved_config.relative_to(root)
+        if resolved_config.stat().st_size > 512_000:
+            raise ValueError("configuration file is unexpectedly large")
+        source = resolved_config.read_text(encoding="utf-8")
+    except (OSError, UnicodeError, ValueError):
+        return CheckoutVerification(
+            False,
+            commit,
+            "MediaCrawler base_config.py cannot be verified",
+            None,
+            "COLLECTOR_PROFILE_NOT_ISOLATED",
+        )
+
+    isolated = re.search(
+        r"^\s*CDP_CONNECT_EXISTING\s*=\s*False\s*(?:#.*)?$",
+        source,
+        flags=re.MULTILINE,
+    )
+    if not isolated:
+        return CheckoutVerification(
+            False,
+            commit,
+            "MediaCrawler is configured to connect to an existing Chrome; set CDP_CONNECT_EXISTING = False",
+            None,
+            "COLLECTOR_PROFILE_NOT_ISOLATED",
+        )
+
+    user_data_match = re.search(
+        r"^\s*USER_DATA_DIR\s*=\s*[\"']([^\"']+)[\"']",
+        source,
+        flags=re.MULTILINE,
+    )
+    pattern = user_data_match.group(1) if user_data_match else ""
+    if "%s" not in pattern or any(marker in pattern for marker in ("/", "\\", "..")):
+        return CheckoutVerification(
+            False,
+            commit,
+            "MediaCrawler USER_DATA_DIR is not an isolated platform profile",
+            None,
+            "COLLECTOR_PROFILE_NOT_ISOLATED",
+        )
+    try:
+        profile_name = pattern % "dy"
+    except (TypeError, ValueError):
+        return CheckoutVerification(
+            False,
+            commit,
+            "MediaCrawler USER_DATA_DIR format is invalid",
+            None,
+            "COLLECTOR_PROFILE_NOT_ISOLATED",
+        )
+    return CheckoutVerification(
+        True,
+        commit,
+        "Reviewed commit and dedicated crawler profile are configured",
+        f"browser_data/cdp_{profile_name}",
+    )
+
+
+class MediaCrawlerAdapterError(RuntimeError):
+    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+
+
+def _normalize_collector_origin(value: str) -> str:
+    """Accept local HTTP or a credential-free configured HTTPS origin."""
+    try:
+        parsed = urlsplit(value.strip())
+        port = parsed.port
+    except (AttributeError, ValueError) as exc:
+        raise MediaCrawlerAdapterError("INVALID_REQUEST", "MediaCrawler origin is invalid") from exc
+
+    hostname = parsed.hostname
+    if parsed.scheme not in {"http", "https"} or not hostname:
+        raise MediaCrawlerAdapterError(
+            "INVALID_REQUEST", "MediaCrawler origin must use HTTP or HTTPS"
+        )
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise MediaCrawlerAdapterError(
+            "INVALID_REQUEST", "MediaCrawler origin must not contain credentials or query data"
+        )
+    if parsed.path not in {"", "/"}:
+        raise MediaCrawlerAdapterError(
+            "INVALID_REQUEST", "MediaCrawler base URL must be an origin without a path"
+        )
+    if parsed.scheme == "http":
+        normalized_host = hostname.rstrip(".").lower()
+        try:
+            is_loopback = ipaddress.ip_address(normalized_host).is_loopback
+        except ValueError:
+            is_loopback = normalized_host == "localhost"
+        if not is_loopback:
+            raise MediaCrawlerAdapterError(
+                "INVALID_REQUEST", "Plain HTTP MediaCrawler origins must be loopback"
+            )
+
+    host = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = f"{host}:{port}" if port is not None else host
+    return urlunsplit((parsed.scheme.lower(), netloc, "", "", ""))
+
+
+@dataclass(frozen=True)
+class _DataFile:
+    name: str
+    path: str
+    record_count: int
+
+
+@dataclass
+class _MediaCrawlerRun:
+    id: str
+    spec: CollectionSpec
+    started_at: str
+    state: CollectorRunState
+    baseline_counts: dict[str, int]
+    ended_at: str | None = None
+    error_message: str | None = None
+    cached_logs: dict[int, CollectorLogEntry] = field(default_factory=dict)
+
+
+class MediaCrawlerAdapter:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        checkout: Path | None = None,
+        commercial_use_authorized: bool = False,
+        client: httpx.Client | None = None,
+        checkout_verifier: Callable[[], CheckoutVerification] | None = None,
+    ) -> None:
+        self.base_url = _normalize_collector_origin(base_url)
+        self.commercial_use_authorized = commercial_use_authorized
+        self._checkout_verifier = checkout_verifier or (lambda: inspect_mediacrawler_checkout(checkout))
+        self._client = client or httpx.Client(
+            base_url=self.base_url,
+            timeout=httpx.Timeout(connect=3.0, read=15.0, write=10.0, pool=3.0),
+            follow_redirects=False,
+        )
+        self._runs: dict[str, _MediaCrawlerRun] = {}
+        self._active_run_id: str | None = None
+
+    def health(self, *, raise_on_error: bool = False) -> CollectorHealth:
+        verification = self._checkout_verifier()
+        if not verification.ready:
+            error = MediaCrawlerAdapterError(
+                verification.error_code or "COLLECTOR_PROFILE_NOT_ISOLATED",
+                verification.message,
+            )
+            if raise_on_error:
+                raise error
+            return CollectorHealth(False, str(error), verification.commit)
+        try:
+            payload = self._request_json("GET", "/api/health")
+            if payload.get("status") != "ok":
+                raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler health check was not ok")
+        except MediaCrawlerAdapterError as exc:
+            if raise_on_error:
+                raise
+            return CollectorHealth(False, str(exc), verification.commit)
+        return CollectorHealth(True, verification.message, verification.commit)
+
+    def start(self, spec: CollectionSpec) -> ExternalRun:
+        self._require_license(spec)
+        verification = self._checkout_verifier()
+        if not verification.ready:
+            raise MediaCrawlerAdapterError(
+                verification.error_code or "COLLECTOR_PROFILE_NOT_ISOLATED",
+                verification.message,
+            )
+        if self._active_run_id:
+            active = self._runs[self._active_run_id]
+            if active.state == "running":
+                raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler is already running")
+
+        upstream_status = self._request_json("GET", "/api/crawler/status")
+        if upstream_status.get("status") != "idle":
+            raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler singleton is not idle")
+
+        baseline = {item.path: item.record_count for item in self._list_data_files()}
+        payload = {
+            "platform": "dy",
+            "login_type": "qrcode",
+            "crawler_type": "search",
+            "keywords": ",".join(spec.keywords),
+            "start_page": 1,
+            "enable_comments": True,
+            "enable_sub_comments": False,
+            "save_option": "json",
+            "headless": False,
+            "max_notes_count": spec.works_limit,
+            "max_comments_count": spec.comments_per_work,
+        }
+        started = self._request_json("POST", "/api/crawler/start", json=payload)
+        if started.get("status") != "ok":
+            raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler did not accept the run")
+
+        run_id = f"mc_{uuid.uuid4().hex}"
+        started_at = _now()
+        self._runs[run_id] = _MediaCrawlerRun(
+            id=run_id,
+            spec=spec,
+            started_at=started_at,
+            state="running",
+            baseline_counts=baseline,
+        )
+        self._active_run_id = run_id
+        return ExternalRun(id=run_id, state="running", started_at=started_at)
+
+    def status(self, external_run_id: str) -> ExternalRunStatus:
+        run = self._run(external_run_id)
+        if run.state in {"completed", "failed", "stopped"}:
+            return self._status_record(run)
+        payload = self._request_json("GET", "/api/crawler/status")
+        upstream_state = payload.get("status")
+        if upstream_state == "error":
+            run.state = "failed"
+            run.error_message = "MediaCrawler reported an error"
+            run.ended_at = _now()
+            self._active_run_id = None
+        elif upstream_state == "idle":
+            run.state = "completed"
+            run.ended_at = _now()
+            self._active_run_id = None
+        elif upstream_state in {"running", "stopping"}:
+            run.state = "running"
+        else:
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_MALFORMED_RESPONSE",
+                "MediaCrawler returned an unknown status",
+            )
+        return self._status_record(run)
+
+    def logs(self, external_run_id: str, cursor: str | None) -> LogPage:
+        run = self._run(external_run_id)
+        if self._active_run_id == run.id or not run.cached_logs:
+            payload = self._request_json("GET", "/api/crawler/logs", params={"limit": 500})
+            raw_logs = payload.get("logs")
+            if not isinstance(raw_logs, list):
+                raise MediaCrawlerAdapterError(
+                    "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler logs response is malformed"
+                )
+            for item in raw_logs:
+                if not isinstance(item, Mapping):
+                    continue
+                try:
+                    entry = CollectorLogEntry(
+                        id=int(item["id"]),
+                        timestamp=str(item.get("timestamp") or ""),
+                        level=self._log_level(item.get("level")),
+                        message=self._redact_log(str(item.get("message") or ""))[:4_000],
+                    )
+                except (KeyError, TypeError, ValueError):
+                    continue
+                run.cached_logs[entry.id] = entry
+        try:
+            after = int(cursor) if cursor else 0
+        except (TypeError, ValueError) as exc:
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler log cursor is invalid"
+            ) from exc
+        if after < 0:
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler log cursor is invalid"
+            )
+        entries = tuple(run.cached_logs[key] for key in sorted(run.cached_logs) if key > after)
+        next_cursor = str(entries[-1].id) if entries else cursor
+        return LogPage(entries=entries, next_cursor=next_cursor)
+
+    def stop(self, external_run_id: str) -> None:
+        run = self._run(external_run_id)
+        if run.state != "running" or self._active_run_id != run.id:
+            raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler run is not active")
+        payload = self._request_json("POST", "/api/crawler/stop")
+        if payload.get("status") != "ok":
+            raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler did not stop")
+        run.state = "stopped"
+        run.ended_at = _now()
+        self._active_run_id = None
+
+    def iter_records(self, external_run_id: str) -> Iterable[RawRecord]:
+        run = self._run(external_run_id)
+        if self.status(run.id).state != "completed":
+            raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler run is not complete")
+        current_files = self._list_data_files()
+        ordered = sorted(
+            current_files,
+            key=lambda item: (0 if "_contents_" in item.name else 1, item.path),
+        )
+        for data_file in ordered:
+            baseline = run.baseline_counts.get(data_file.path, 0)
+            if data_file.record_count <= baseline:
+                continue
+            path = self._safe_data_path(data_file.path)
+            if data_file.record_count > MAX_UPSTREAM_RECORDS:
+                raise MediaCrawlerAdapterError(
+                    "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler data file exceeds the adapter limit"
+                )
+            payload = self._request_json(
+                "GET",
+                f"/api/data/files/{quote(path, safe='/')}",
+                params={"preview": "true", "limit": data_file.record_count},
+            )
+            records = payload.get("data")
+            if not isinstance(records, list) or len(records) < data_file.record_count:
+                raise MediaCrawlerAdapterError(
+                    "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler data preview is incomplete"
+                )
+            record_type = "content" if "_contents_" in data_file.name else "comment"
+            for raw in records[baseline : data_file.record_count]:
+                if not isinstance(raw, Mapping):
+                    raise MediaCrawlerAdapterError(
+                        "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler emitted a non-object record"
+                    )
+                candidate = dict(raw)
+                candidate["record_type"] = record_type
+                try:
+                    yield raw_record_from_mapping(candidate)
+                except ValueError as exc:
+                    raise MediaCrawlerAdapterError(
+                        "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler emitted an invalid Douyin record"
+                    ) from exc
+
+    def _list_data_files(self) -> list[_DataFile]:
+        payload = self._request_json(
+            "GET",
+            "/api/data/files",
+            params={"platform": "douyin", "file_type": "json"},
+        )
+        files = payload.get("files")
+        if not isinstance(files, list):
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler data file response is malformed"
+            )
+        result: list[_DataFile] = []
+        for raw in files:
+            if not isinstance(raw, Mapping):
+                continue
+            name = str(raw.get("name") or "")
+            path = str(raw.get("path") or "")
+            if not name.startswith("search_") or not name.endswith(".json"):
+                continue
+            if "_contents_" not in name and "_comments_" not in name:
+                continue
+            try:
+                count = int(raw.get("record_count") or 0)
+                self._safe_data_path(path)
+            except (TypeError, ValueError, MediaCrawlerAdapterError):
+                continue
+            result.append(_DataFile(name=name, path=path, record_count=max(0, count)))
+        return result
+
+    @staticmethod
+    def _safe_data_path(value: str) -> str:
+        path = PurePosixPath(value)
+        if path.is_absolute() or ".." in path.parts or path.suffix.lower() != ".json":
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler returned an unsafe data path"
+            )
+        if len(path.parts) < 3 or path.parts[0] != "douyin" or path.parts[1] != "json":
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler returned an unexpected data path"
+            )
+        return str(path)
+
+    def _request_json(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        try:
+            response = self._client.request(method, path, **kwargs)
+        except httpx.TimeoutException as exc:
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_TIMEOUT", "MediaCrawler request timed out", retryable=True
+            ) from exc
+        except httpx.RequestError as exc:
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_UNAVAILABLE", "MediaCrawler could not be reached", retryable=True
+            ) from exc
+        if not 200 <= response.status_code < 300:
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_UNAVAILABLE",
+                f"MediaCrawler returned HTTP {response.status_code}",
+                retryable=response.status_code >= 500,
+            )
+        try:
+            payload = response.json()
+        except (ValueError, UnicodeError) as exc:
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler returned invalid JSON"
+            ) from exc
+        if not isinstance(payload, dict):
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler returned a non-object response"
+            )
+        return payload
+
+    def _require_license(self, spec: CollectionSpec) -> None:
+        if self.commercial_use_authorized:
+            return
+        if not spec.poc or spec.works_limit > 3 or spec.comments_per_work > 20:
+            raise MediaCrawlerAdapterError(
+                "LICENSE_NOT_AUTHORIZED",
+                "MediaCrawler is limited to an internal 3 x 20 POC until commercial authorization is recorded",
+            )
+
+    def _run(self, external_run_id: str) -> _MediaCrawlerRun:
+        try:
+            return self._runs[external_run_id]
+        except KeyError as exc:
+            raise KeyError(external_run_id) from exc
+
+    @staticmethod
+    def _status_record(run: _MediaCrawlerRun) -> ExternalRunStatus:
+        return ExternalRunStatus(
+            id=run.id,
+            state=run.state,
+            started_at=run.started_at,
+            ended_at=run.ended_at,
+            error_message=run.error_message,
+        )
+
+    @staticmethod
+    def _log_level(
+        value: Any,
+    ) -> Literal["info", "warning", "error", "success", "debug"]:
+        level = str(value or "info").lower()
+        if level not in {"info", "warning", "error", "success", "debug"}:
+            return "info"
+        return cast(Literal["info", "warning", "error", "success", "debug"], level)
+
+    @staticmethod
+    def _redact_log(message: str) -> str:
+        redacted = re.sub(r"(?i)(--cookies?\s+)(\S+)", r"\1[REDACTED]", message)
+        redacted = re.sub(r"(?i)(authorization\s*[:=]\s*)(\S+)", r"\1[REDACTED]", redacted)
+        redacted = re.sub(r"(?i)(bearer\s+)(\S+)", r"\1[REDACTED]", redacted)
+        redacted = re.sub(
+            r"(?i)([?&](?:token|key|signature|credential)=)[^&\s]+",
+            r"\1[REDACTED]",
+            redacted,
+        )
+        return redacted

@@ -35,6 +35,7 @@ def test_config_defaults_to_non_commercial_separate_profiles() -> None:
         "ftp://127.0.0.1:8080",
         "https://user:password@example.com",
         "https://example.com?token=secret",
+        "https://example.com/collector",
     ],
 )
 def test_config_rejects_unsafe_collector_urls(url: str) -> None:

@@ -1,0 +1,349 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from plugins.douyin_lead.adapters.collector import CollectionSpec, RawComment, RawContentItem
+from plugins.douyin_lead.adapters.mediacrawler import (
+    CheckoutVerification,
+    MediaCrawlerAdapter,
+    MediaCrawlerAdapterError,
+    inspect_mediacrawler_checkout,
+)
+
+
+TESTED_COMMIT = "0625e01a6bc717a3fc9c96d3dac7fb8957043838"
+
+
+def _verified_checkout() -> CheckoutVerification:
+    return CheckoutVerification(
+        ready=True,
+        commit=TESTED_COMMIT,
+        message="isolated profile verified",
+        profile_dir="browser_data/cdp_dy_user_data_dir",
+    )
+
+
+class FakeMediaCrawlerServer:
+    def __init__(self) -> None:
+        self.status = "idle"
+        self.start_payload: dict[str, Any] | None = None
+        self.stop_calls = 0
+        self.data_list_calls = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if path == "/api/crawler/status":
+            return httpx.Response(
+                200,
+                json={
+                    "status": self.status,
+                    "platform": "dy" if self.status != "idle" else None,
+                    "crawler_type": "search" if self.status != "idle" else None,
+                    "started_at": "2026-07-18T10:00:00",
+                    "error_message": None,
+                },
+            )
+        if path == "/api/crawler/start":
+            self.start_payload = json.loads(request.content)
+            self.status = "running"
+            return httpx.Response(200, json={"status": "ok", "message": "Crawler started successfully"})
+        if path == "/api/crawler/stop":
+            self.stop_calls += 1
+            self.status = "idle"
+            return httpx.Response(200, json={"status": "ok", "message": "Crawler stopped successfully"})
+        if path == "/api/crawler/logs":
+            return httpx.Response(
+                200,
+                json={
+                    "logs": [
+                        {"id": 1, "timestamp": "10:00:00", "level": "info", "message": "started"},
+                        {"id": 2, "timestamp": "10:01:00", "level": "success", "message": "completed"},
+                    ]
+                },
+            )
+        if path == "/api/data/files":
+            self.data_list_calls += 1
+            after_run = self.data_list_calls > 1
+            return httpx.Response(
+                200,
+                json={
+                    "files": [
+                        {
+                            "name": "search_contents_2026-07-18.json",
+                            "path": "douyin/json/search_contents_2026-07-18.json",
+                            "size": 100,
+                            "modified_at": 1,
+                            "record_count": 2 if after_run else 1,
+                        },
+                        {
+                            "name": "search_comments_2026-07-18.json",
+                            "path": "douyin/json/search_comments_2026-07-18.json",
+                            "size": 200,
+                            "modified_at": 1,
+                            "record_count": 3 if after_run else 1,
+                        },
+                    ]
+                },
+            )
+        if path.endswith("search_contents_2026-07-18.json"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"aweme_id": "old-work", "aweme_url": "https://www.douyin.com/video/old-work"},
+                        {
+                            "aweme_id": "work-1",
+                            "aweme_url": "https://www.douyin.com/video/work-1",
+                            "title": "木门怎么选",
+                            "creator_hash": "creator-hash",
+                            "nickname": "创***者",
+                            "create_time": 1752796800,
+                        },
+                    ],
+                    "total": 2,
+                },
+            )
+        if path.endswith("search_comments_2026-07-18.json"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"comment_id": "old-comment", "aweme_id": "old-work", "content": "old"},
+                        {
+                            "comment_id": "comment-1",
+                            "aweme_id": "work-1",
+                            "content": "想了解环保等级",
+                            "creator_hash": "viewer-hash-1",
+                            "nickname": "用***户",
+                            "create_time": 1752796810,
+                        },
+                        {
+                            "comment_id": "comment-2",
+                            "aweme_id": "work-1",
+                            "content": "可以做全屋方案吗",
+                            "creator_hash": "viewer-hash-2",
+                            "nickname": "另***人",
+                            "create_time": 1752796820,
+                        },
+                    ],
+                    "total": 3,
+                },
+            )
+        return httpx.Response(404, json={"detail": "missing"})
+
+
+@pytest.fixture
+def fake_server() -> FakeMediaCrawlerServer:
+    return FakeMediaCrawlerServer()
+
+
+@pytest.fixture
+def adapter(fake_server: FakeMediaCrawlerServer) -> MediaCrawlerAdapter:
+    client = httpx.Client(
+        base_url="http://127.0.0.1:8080",
+        transport=httpx.MockTransport(fake_server),
+    )
+    return MediaCrawlerAdapter(
+        "http://127.0.0.1:8080",
+        client=client,
+        checkout_verifier=_verified_checkout,
+    )
+
+
+def _spec() -> CollectionSpec:
+    return CollectionSpec(keywords=("木门 装修",), works_limit=3, comments_per_work=20, poc=True)
+
+
+def test_health_requires_http_and_isolated_checkout(adapter: MediaCrawlerAdapter) -> None:
+    health = adapter.health()
+
+    assert health.ready is True
+    assert health.version == TESTED_COMMIT
+
+
+def test_start_status_logs_and_new_record_slice(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    run = adapter.start(_spec())
+
+    assert run.state == "running"
+    assert fake_server.start_payload is not None
+    assert fake_server.start_payload == {
+        "platform": "dy",
+        "login_type": "qrcode",
+        "crawler_type": "search",
+        "keywords": "木门 装修",
+        "start_page": 1,
+        "enable_comments": True,
+        "enable_sub_comments": False,
+        "save_option": "json",
+        "headless": False,
+        "max_notes_count": 3,
+        "max_comments_count": 20,
+    }
+    assert "cookies" not in fake_server.start_payload
+    assert adapter.status(run.id).state == "running"
+
+    first_logs = adapter.logs(run.id, cursor=None)
+    next_logs = adapter.logs(run.id, cursor=first_logs.next_cursor)
+    assert [entry.id for entry in first_logs.entries] == [1, 2]
+    assert next_logs.entries == ()
+
+    fake_server.status = "idle"
+    assert adapter.status(run.id).state == "completed"
+    records = list(adapter.iter_records(run.id))
+
+    assert [type(record) for record in records] == [RawContentItem, RawComment, RawComment]
+    assert [record.platform_item_id for record in records] == ["work-1", "work-1", "work-1"]
+    assert isinstance(records[1], RawComment)
+    assert records[1].platform_comment_id == "comment-1"
+
+
+def test_stop_is_bound_to_known_active_run(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    run = adapter.start(_spec())
+
+    adapter.stop(run.id)
+
+    assert fake_server.stop_calls == 1
+    assert adapter.status(run.id).state == "stopped"
+    with pytest.raises(KeyError):
+        adapter.stop("missing-run")
+
+
+def test_unlicensed_adapter_enforces_poc_cap(adapter: MediaCrawlerAdapter) -> None:
+    with pytest.raises(MediaCrawlerAdapterError) as non_poc:
+        adapter.start(CollectionSpec(keywords=("测试",), works_limit=1, comments_per_work=1, poc=False))
+    assert non_poc.value.code == "LICENSE_NOT_AUTHORIZED"
+
+    with pytest.raises(MediaCrawlerAdapterError) as too_large:
+        adapter.start(CollectionSpec(keywords=("测试",), works_limit=4, comments_per_work=20, poc=True))
+    assert too_large.value.code == "LICENSE_NOT_AUTHORIZED"
+
+
+def test_unverified_checkout_blocks_start(fake_server: FakeMediaCrawlerServer) -> None:
+    client = httpx.Client(base_url="http://127.0.0.1:8080", transport=httpx.MockTransport(fake_server))
+    adapter = MediaCrawlerAdapter(
+        "http://127.0.0.1:8080",
+        client=client,
+        checkout_verifier=lambda: CheckoutVerification(False, None, "not isolated", None),
+    )
+
+    with pytest.raises(MediaCrawlerAdapterError) as error:
+        adapter.start(_spec())
+
+    assert error.value.code == "COLLECTOR_PROFILE_NOT_ISOLATED"
+    assert fake_server.start_payload is None
+
+
+@pytest.mark.parametrize(
+    "failure", ["timeout", "connection_refused", "malformed", "server_error", "redirect"]
+)
+def test_http_failures_are_stable_and_redacted(failure: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if failure == "timeout":
+            raise httpx.ReadTimeout("request timed out with token=super-secret", request=request)
+        if failure == "connection_refused":
+            raise httpx.ConnectError("connection refused with token=super-secret", request=request)
+        if failure == "malformed":
+            return httpx.Response(200, text="not-json token=super-secret")
+        if failure == "redirect":
+            return httpx.Response(302, headers={"location": "http://evil.example/?token=super-secret"})
+        return httpx.Response(500, text='{"detail":"Bearer super-secret"}')
+
+    client = httpx.Client(base_url="http://127.0.0.1:8080", transport=httpx.MockTransport(handler))
+    adapter = MediaCrawlerAdapter(
+        "http://127.0.0.1:8080",
+        client=client,
+        checkout_verifier=_verified_checkout,
+    )
+
+    with pytest.raises(MediaCrawlerAdapterError) as error:
+        adapter.health(raise_on_error=True)
+
+    assert error.value.code in {
+        "COLLECTOR_TIMEOUT",
+        "COLLECTOR_MALFORMED_RESPONSE",
+        "COLLECTOR_UNAVAILABLE",
+    }
+    assert "super-secret" not in str(error.value)
+    assert "Bearer" not in str(error.value)
+
+
+def test_unknown_run_is_rejected(adapter: MediaCrawlerAdapter) -> None:
+    with pytest.raises(KeyError):
+        adapter.status("missing-run")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://collector.example.com:8080",
+        "http://10.0.0.8:8080",
+        "ftp://127.0.0.1:8080",
+        "https://user:secret@collector.example.com",
+        "https://collector.example.com/api?token=secret",
+    ],
+)
+def test_adapter_rejects_origins_outside_the_allow_list(url: str) -> None:
+    with pytest.raises(MediaCrawlerAdapterError) as error:
+        MediaCrawlerAdapter(url, checkout_verifier=_verified_checkout)
+
+    assert error.value.code == "INVALID_REQUEST"
+    assert "secret" not in str(error.value)
+
+
+def test_checkout_version_mismatch_has_stable_error_code(
+    fake_server: FakeMediaCrawlerServer,
+) -> None:
+    client = httpx.Client(base_url="http://127.0.0.1:8080", transport=httpx.MockTransport(fake_server))
+    adapter = MediaCrawlerAdapter(
+        "http://127.0.0.1:8080",
+        client=client,
+        checkout_verifier=lambda: CheckoutVerification(
+            False,
+            "0" * 40,
+            "MediaCrawler checkout does not match the reviewed commit",
+            None,
+            "COLLECTOR_VERSION_MISMATCH",
+        ),
+    )
+
+    with pytest.raises(MediaCrawlerAdapterError) as error:
+        adapter.start(_spec())
+
+    assert error.value.code == "COLLECTOR_VERSION_MISMATCH"
+
+
+def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    checkout = tmp_path / "MediaCrawler"
+    config_dir = checkout / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "base_config.py").write_text(
+        'CDP_CONNECT_EXISTING = False\nUSER_DATA_DIR = "%s_user_data_dir"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "plugins.douyin_lead.adapters.mediacrawler._git_head",
+        lambda _checkout: TESTED_COMMIT,
+    )
+
+    verified = inspect_mediacrawler_checkout(checkout)
+    assert verified.ready is True
+    assert verified.profile_dir == "browser_data/cdp_dy_user_data_dir"
+
+    (config_dir / "base_config.py").write_text(
+        'CDP_CONNECT_EXISTING = True\nUSER_DATA_DIR = "%s_user_data_dir"\n',
+        encoding="utf-8",
+    )
+    unsafe = inspect_mediacrawler_checkout(checkout)
+    assert unsafe.ready is False
+    assert "existing Chrome" in unsafe.message

@@ -1,0 +1,59 @@
+# Third-party integration record
+
+## MediaCrawler
+
+- Official repository: <https://github.com/NanmiCoder/MediaCrawler>
+- Reviewed commit: `0625e01a6bc717a3fc9c96d3dac7fb8957043838`
+- Commit date: 2026-07-16
+- Contract review date: 2026-07-18
+- License: [NON-COMMERCIAL LEARNING LICENSE 1.1](https://github.com/NanmiCoder/MediaCrawler/blob/0625e01a6bc717a3fc9c96d3dac7fb8957043838/LICENSE)
+
+Hermes does not vendor, modify, link, or redistribute MediaCrawler source. The
+`mediacrawler.py` adapter sends bounded requests to a separately installed
+sidecar and converts its public output into Hermes-owned domain records.
+
+### Reviewed WebUI API contract
+
+The following upstream files define the contract:
+
+- [`api/main.py`](https://github.com/NanmiCoder/MediaCrawler/blob/0625e01a6bc717a3fc9c96d3dac7fb8957043838/api/main.py)
+- [`api/schemas/crawler.py`](https://github.com/NanmiCoder/MediaCrawler/blob/0625e01a6bc717a3fc9c96d3dac7fb8957043838/api/schemas/crawler.py)
+- [`api/routers/crawler.py`](https://github.com/NanmiCoder/MediaCrawler/blob/0625e01a6bc717a3fc9c96d3dac7fb8957043838/api/routers/crawler.py)
+- [`api/routers/data.py`](https://github.com/NanmiCoder/MediaCrawler/blob/0625e01a6bc717a3fc9c96d3dac7fb8957043838/api/routers/data.py)
+- [`api/services/crawler_manager.py`](https://github.com/NanmiCoder/MediaCrawler/blob/0625e01a6bc717a3fc9c96d3dac7fb8957043838/api/services/crawler_manager.py)
+- [`store/douyin/__init__.py`](https://github.com/NanmiCoder/MediaCrawler/blob/0625e01a6bc717a3fc9c96d3dac7fb8957043838/store/douyin/__init__.py)
+
+Used endpoints:
+
+| Method | Path | Adapter use |
+| --- | --- | --- |
+| `GET` | `/api/health` | Sidecar reachability |
+| `POST` | `/api/crawler/start` | One bounded Douyin search run |
+| `GET` | `/api/crawler/status` | Global process state |
+| `GET` | `/api/crawler/logs?limit=500` | Redacted incremental logs |
+| `POST` | `/api/crawler/stop` | Stop the active singleton process |
+| `GET` | `/api/data/files` | Snapshot JSON record counts |
+| `GET` | `/api/data/files/{path}` | Read only records appended after the snapshot |
+
+### Upstream limitations handled by the adapter
+
+1. The API controls one global process and returns no external run ID. Hermes
+   synthesizes one local ID and permits only one active run per sidecar.
+2. JSON output is appended to daily files. Hermes snapshots record counts before
+   start and imports only the appended slice.
+3. `/api/data/files` does not list JSONL files, so the adapter explicitly requests
+   `save_option=json` for the small POC.
+4. The start request accepts a `cookies` field. Hermes never sends it; login state
+   remains inside MediaCrawler's dedicated browser profile.
+5. The reviewed upstream default is `CDP_CONNECT_EXISTING = True`, which could
+   attach to a user's daily Chrome. Hermes refuses to start unless the reviewed
+   checkout sets it to `False` and retains a platform-specific `USER_DATA_DIR`.
+6. The Douyin store emits anonymized creator hashes and masked nicknames. Hermes
+   preserves those privacy properties and does not attempt to recover raw IDs.
+
+### Commercial gate
+
+The reviewed license permits non-commercial learning and research, prohibits
+large-scale crawling, and requires written consent for commercial use. Until a
+separate written authorization is recorded, the adapter accepts only explicit
+POC jobs capped at 3 works and 20 first-level comments per work.
