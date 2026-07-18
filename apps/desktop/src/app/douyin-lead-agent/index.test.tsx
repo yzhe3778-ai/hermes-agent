@@ -17,6 +17,9 @@ const cancelJob = vi.fn()
 const approveDraft = vi.fn()
 const rejectDraft = vi.fn()
 const reviseDraft = vi.fn()
+const createLiveSession = vi.fn()
+const listLiveEvents = vi.fn()
+const stopLiveSession = vi.fn()
 const ensureProfile = vi.fn()
 const onLaunchAgent = vi.fn()
 
@@ -143,15 +146,18 @@ function renderView() {
     approveDraft,
     cancelJob,
     createJob,
+    createLiveSession,
     getConfig,
     getHealth,
     getLead,
     listJobs,
     listLeads,
+    listLiveEvents,
     pauseJob,
     rejectDraft,
     reviseDraft,
-    startJob
+    startJob,
+    stopLiveSession
   }
 
   const queryClient = new QueryClient({
@@ -189,6 +195,9 @@ beforeEach(() => {
   approveDraft.mockResolvedValue({ ...leadDetail.drafts[0], status: 'approved' })
   rejectDraft.mockResolvedValue({ ...leadDetail.drafts[0], status: 'rejected' })
   reviseDraft.mockResolvedValue({ ...leadDetail.drafts[0], id: 'draft-2' })
+  createLiveSession.mockRejectedValue(new Error('not configured in workspace test'))
+  listLiveEvents.mockRejectedValue(new Error('not configured in workspace test'))
+  stopLiveSession.mockRejectedValue(new Error('not configured in workspace test'))
   ensureProfile.mockResolvedValue({ created: true, profileId: 'douyin-lead-agent' })
   onLaunchAgent.mockResolvedValue(true)
 })
@@ -210,7 +219,8 @@ describe('DouyinLeadAgentView', () => {
     expect(screen.getByText(/最多 3 个作品，每个作品 20 条评论/)).toBeTruthy()
     expect(screen.getByText('还没有采集任务')).toBeTruthy()
     expect(screen.getByText('还没有候选线索')).toBeTruthy()
-    expect(screen.getByText('尚未附加直播间')).toBeTruthy()
+    expect(screen.getAllByText('未连接').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByRole('button', { name: '开始只读监听' })).toBeTruthy()
     expect(screen.getByText('没有待审核回复')).toBeTruthy()
 
     expect(getHealth).toHaveBeenCalledTimes(1)

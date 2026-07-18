@@ -14,7 +14,7 @@ import type {
   ListLeadsInput,
   ListLiveEventsInput,
   ListReplyActionsInput,
-  LiveEvent,
+  LiveEventPage,
   LiveSession,
   ReplyAction,
   ReplyActionResult,
@@ -38,7 +38,7 @@ export interface DouyinLeadClient {
   listJobs(input: ListJobsInput): Promise<CursorPage<CollectionJob>>
   listJobEvents(jobId: string, input: CursorPagination): Promise<CursorPage<CollectionJobEvent>>
   listLeads(input: ListLeadsInput): Promise<CursorPage<Lead>>
-  listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<CursorPage<LiveEvent>>
+  listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<LiveEventPage>
   listReplyActions(input: ListReplyActionsInput): Promise<CursorPage<ReplyAction>>
   pauseJob(jobId: string): Promise<CollectionJob>
   requestReplyApproval(actionId: string, input: RequestReplyApprovalInput): Promise<ReplyAction>

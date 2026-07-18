@@ -13,6 +13,14 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from plugins.douyin_lead.adapters.desktop_browser import DesktopBrowserLiveAdapter
+from plugins.douyin_lead.domain.live_monitor import (
+    LiveMonitorError,
+    LiveMonitorService,
+    canonical_live_room_url,
+    live_event_to_dict,
+    live_session_to_dict,
+)
 from plugins.douyin_lead.domain.service import (
     DouyinLeadService,
     DouyinLeadServiceError,
@@ -80,8 +88,35 @@ class ReviseDraftRequest(ApiModel):
     text: str = Field(min_length=1, max_length=500)
 
 
+class CreateLiveSessionRequest(ApiModel):
+    room_url: str = Field(min_length=1, max_length=2_000)
+    keywords: list[str] = Field(default_factory=list, max_length=20)
+    operator_session_id: str = Field(min_length=1, max_length=500)
+
+    @field_validator("keywords")
+    @classmethod
+    def normalize_live_keywords(cls, values: list[str]) -> list[str]:
+        normalized = [" ".join(value.split()) for value in values if value.strip()]
+        if len({value.casefold() for value in normalized}) != len(normalized):
+            raise ValueError("live keywords must be unique after normalization")
+        return normalized
+
+
 def _service() -> DouyinLeadService:
     return DouyinLeadService()
+
+
+def _live_monitor() -> LiveMonitorService:
+    return LiveMonitorService(_service().database)
+
+
+def _resolve_desktop_browser_callback(operator_session_id: str):
+    try:
+        from tui_gateway.server import desktop_browser_callback_for_session
+
+        return desktop_browser_callback_for_session(operator_session_id)
+    except Exception:
+        return None
 
 
 def _workspace_id(request: Request) -> str:
@@ -89,7 +124,7 @@ def _workspace_id(request: Request) -> str:
     return scoped if isinstance(scoped, str) and scoped else "local-default"
 
 
-def _problem(error: DouyinLeadServiceError) -> JSONResponse:
+def _problem(error: DouyinLeadServiceError | LiveMonitorError) -> JSONResponse:
     return JSONResponse(
         status_code=error.status,
         content={
@@ -322,3 +357,118 @@ def revise_draft(
     except DouyinLeadServiceError as exc:
         return _problem(exc)
     return reply_draft_to_dict(draft)
+
+
+@router.post("/live-sessions", status_code=201, response_model=None)
+def create_live_session(
+    body: CreateLiveSessionRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    try:
+        # Validate before resolving a renderer callback so malformed URLs never
+        # cause browser activity or hide behind a connection error.
+        room_url = canonical_live_room_url(body.room_url)
+        callback = _resolve_desktop_browser_callback(body.operator_session_id)
+        if callback is None:
+            raise LiveMonitorError(
+                "OPERATOR_BROWSER_UNAVAILABLE",
+                "请先打开抖音获客 Agent，并保持该 Desktop 会话和内置浏览器处于活动状态。",
+                status=409,
+                retryable=True,
+            )
+        session = _live_monitor().start(
+            workspace_id=_workspace_id(request),
+            room_url=room_url,
+            keywords=tuple(body.keywords),
+            browser_partition="douyin-operator",
+            adapter=DesktopBrowserLiveAdapter(callback),
+        )
+    except LiveMonitorError as exc:
+        return _problem(exc)
+    return live_session_to_dict(session)
+
+
+@router.get("/live-sessions/{live_session_id}", response_model=None)
+def get_live_session(
+    live_session_id: str, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        session = _live_monitor().get_session(
+            workspace_id=_workspace_id(request),
+            live_session_id=live_session_id,
+        )
+    except LiveMonitorError as exc:
+        return _problem(exc)
+    return live_session_to_dict(session)
+
+
+@router.get("/live-sessions/{live_session_id}/events", response_model=None)
+def list_live_events(
+    live_session_id: str,
+    request: Request,
+    cursor: str | None = Query(default=None, max_length=100),
+    event_type: Literal["comment", "enter", "follow", "gift", "system", "unknown"]
+    | None = Query(default=None, alias="eventType"),
+    limit: int = Query(default=100, ge=1, le=500),
+    operator_session_id: str | None = Query(
+        default=None, alias="operatorSessionId", max_length=500
+    ),
+) -> dict[str, Any] | JSONResponse:
+    workspace_id = _workspace_id(request)
+    monitor = _live_monitor()
+    try:
+        session = monitor.get_session(
+            workspace_id=workspace_id,
+            live_session_id=live_session_id,
+        )
+        if session.status == "watching":
+            callback = _resolve_desktop_browser_callback(operator_session_id or "")
+            if callback is None:
+                raise LiveMonitorError(
+                    "OPERATOR_BROWSER_UNAVAILABLE",
+                    "直播监听仍在等待原 Desktop 会话重新附加。",
+                    status=409,
+                    retryable=True,
+                )
+            polled = monitor.poll(
+                workspace_id=workspace_id,
+                live_session_id=live_session_id,
+                adapter=DesktopBrowserLiveAdapter(callback),
+                max_events=min(limit, 100),
+            )
+            session = polled.session
+        items, next_cursor = monitor.list_events(
+            workspace_id=workspace_id,
+            live_session_id=live_session_id,
+            cursor=cursor,
+            limit=limit,
+            event_type=event_type,
+        )
+    except LiveMonitorError as exc:
+        return _problem(exc)
+    return {
+        "items": [live_event_to_dict(event) for event in items],
+        "nextCursor": next_cursor,
+        "session": live_session_to_dict(session),
+    }
+
+
+@router.post("/live-sessions/{live_session_id}/stop", response_model=None)
+def stop_live_session(
+    live_session_id: str,
+    request: Request,
+    operator_session_id: str | None = Query(
+        default=None, alias="operatorSessionId", max_length=500
+    ),
+) -> dict[str, Any] | JSONResponse:
+    callback = _resolve_desktop_browser_callback(operator_session_id or "")
+    adapter = DesktopBrowserLiveAdapter(callback) if callback is not None else None
+    try:
+        session = _live_monitor().stop(
+            workspace_id=_workspace_id(request),
+            live_session_id=live_session_id,
+            adapter=adapter,
+        )
+    except LiveMonitorError as exc:
+        return _problem(exc)
+    return live_session_to_dict(session)

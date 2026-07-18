@@ -209,10 +209,21 @@ ALTER TABLE comments ADD COLUMN author_label TEXT;
 """
 
 
+MIGRATION_4 = """
+ALTER TABLE live_sessions ADD COLUMN keywords_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE live_sessions ADD COLUMN matched_keywords_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE live_sessions ADD COLUMN duplicate_events_dropped INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE live_sessions ADD COLUMN events_accepted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE live_sessions ADD COLUMN last_event_at TEXT;
+ALTER TABLE live_sessions ADD COLUMN stop_reason TEXT;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
     (3, MIGRATION_3),
+    (4, MIGRATION_4),
 )
 
 

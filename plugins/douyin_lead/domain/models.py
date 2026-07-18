@@ -105,6 +105,12 @@ class LiveSessionRecord:
     room_url: str
     browser_partition: str
     status: str
+    keywords: list[str]
+    matched_keywords: list[str]
+    duplicate_events_dropped: int
+    events_accepted: int
+    last_event_at: str | None
+    stop_reason: str | None
     started_at: str | None
     ended_at: str | None
     created_at: str

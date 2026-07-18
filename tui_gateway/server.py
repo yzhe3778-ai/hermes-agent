@@ -4009,6 +4009,35 @@ def _desktop_browser_agent_callback(
         return {"success": False, "error": str(exc), "desktop_browser": True}
 
 
+def desktop_browser_callback_for_session(session_id: str):
+    """Return a read/write browser callback only for a live Desktop session.
+
+    Plugins that need the operator's authenticated embedded browser can use
+    this generic bridge instead of inventing a headless fallback.  Callers are
+    still responsible for wrapping it in a capability-specific adapter; the
+    Douyin live monitor, for example, exposes only navigate/snapshot/watch.
+
+    ``session_id`` may be either the gateway's short live id or the durable
+    session key exposed to the Desktop renderer.
+    """
+    requested = str(session_id or "").strip()
+    if not requested:
+        return None
+    sid = ""
+    session = None
+    with _sessions_lock:
+        direct = _sessions.get(requested)
+        if direct is not None:
+            sid, session = requested, direct
+        else:
+            found = _find_live_session_by_key(requested)
+            if found is not None:
+                sid, session = found
+        if session is None or _session_source(session) != "desktop":
+            return None
+    return lambda name, args: _desktop_browser_agent_callback(sid, name, args)
+
+
 def _agent_cbs(sid: str) -> dict:
     callbacks = {
         "tool_start_callback": lambda tc_id, name, args: _on_tool_start(

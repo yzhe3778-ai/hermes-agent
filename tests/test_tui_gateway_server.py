@@ -863,6 +863,37 @@ def test_non_desktop_tui_callbacks_do_not_hijack_browser_tools(monkeypatch):
     assert "desktop_browser_callback" not in server._agent_cbs(sid)
 
 
+def test_plugin_browser_callback_resolves_only_live_desktop_sessions(monkeypatch):
+    desktop_sid = "plugin-desktop-browser-test"
+    tui_sid = "plugin-tui-browser-test"
+    monkeypatch.setitem(
+        server._sessions,
+        desktop_sid,
+        {"session_key": "durable-desktop-key", "source": "desktop"},
+    )
+    monkeypatch.setitem(
+        server._sessions,
+        tui_sid,
+        {"session_key": "durable-tui-key", "source": "tui"},
+    )
+    calls = []
+    monkeypatch.setattr(
+        server,
+        "_desktop_browser_agent_callback",
+        lambda sid, name, args: calls.append((sid, name, args)) or {"success": True},
+    )
+
+    callback = server.desktop_browser_callback_for_session("durable-desktop-key")
+
+    assert callback is not None
+    assert callback("browser_snapshot", {"live": "poll"}) == {"success": True}
+    assert calls == [
+        (desktop_sid, "browser_snapshot", {"live": "poll"})
+    ]
+    assert server.desktop_browser_callback_for_session("durable-tui-key") is None
+    assert server.desktop_browser_callback_for_session("missing") is None
+
+
 def test_dispatch_rejects_non_object_request():
     resp = server.dispatch([])
 

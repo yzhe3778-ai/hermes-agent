@@ -191,6 +191,7 @@ export interface LiveEvent {
   eventType: 'comment' | 'enter' | 'follow' | 'gift' | 'system' | 'unknown'
   id: string
   liveSessionId: string
+  matchedKeywords: string[]
   observedAt: IsoDateTime
   replyable: boolean
   text: null | string
@@ -198,13 +199,22 @@ export interface LiveEvent {
 
 export interface LiveSession {
   createdAt: IsoDateTime
+  duplicateEventsDropped: number
   endedAt: null | IsoDateTime
+  eventsAccepted: number
   id: string
+  keywords: string[]
   lastEventAt: null | IsoDateTime
+  matchedKeywords: string[]
   roomUrl: string
   startedAt: null | IsoDateTime
   status: LiveSessionStatus
+  stopReason: null | 'browser_unavailable' | 'operator_stop' | 'page_changed' | string
   workspaceId: string
+}
+
+export interface LiveEventPage extends CursorPage<LiveEvent> {
+  session: LiveSession
 }
 
 export interface ReplyAction {
@@ -259,6 +269,7 @@ export interface ReviseDraftInput {
 }
 
 export interface CreateLiveSessionInput {
+  keywords?: string[]
   roomUrl: string
 }
 

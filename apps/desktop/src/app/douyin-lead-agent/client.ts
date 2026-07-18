@@ -18,7 +18,7 @@ import {
   type ListLeadsInput,
   type ListLiveEventsInput,
   type ListReplyActionsInput,
-  type LiveEvent,
+  type LiveEventPage,
   type LiveSession,
   type ReplyAction,
   type ReplyActionResult,
@@ -27,6 +27,8 @@ import {
   type ReviseDraftInput,
   type UpdateDouyinLeadConfigInput
 } from '@hermes/shared'
+
+import { $activeSessionId } from '@/store/session'
 
 import { DOUYIN_LEAD_PROFILE_ID } from './profile'
 
@@ -119,6 +121,25 @@ function normalizeApiError(error: unknown): DouyinLeadApiError {
 }
 
 export class DesktopDouyinLeadClient implements DouyinLeadClient {
+  constructor(private readonly getOperatorSessionId: () => null | string = () => $activeSessionId.get()) {}
+
+  private operatorSessionId(): string {
+    const sessionId = this.getOperatorSessionId()?.trim()
+
+    if (!sessionId) {
+      throw new DouyinLeadApiError(
+        {
+          code: 'OPERATOR_BROWSER_UNAVAILABLE',
+          message: '请先打开抖音获客 Agent，并保持该 Desktop 会话处于活动状态。',
+          retryable: true
+        },
+        409
+      )
+    }
+
+    return sessionId
+  }
+
   private async request<T>(path: string, method?: string, body?: unknown): Promise<T> {
     const bridge = window.hermesDesktop
 
@@ -221,20 +242,29 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
     return this.request(`/drafts/${resourceId(draftId)}/revisions`, 'POST', input)
   }
 
-  createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession> {
-    return this.request('/live-sessions', 'POST', input)
+  async createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession> {
+    return this.request('/live-sessions', 'POST', {
+      ...input,
+      operatorSessionId: this.operatorSessionId()
+    })
   }
 
-  stopLiveSession(liveSessionId: string): Promise<LiveSession> {
-    return this.request(`/live-sessions/${resourceId(liveSessionId)}/stop`, 'POST')
+  async stopLiveSession(liveSessionId: string): Promise<LiveSession> {
+    return this.request(
+      withQuery(`/live-sessions/${resourceId(liveSessionId)}/stop`, {
+        operatorSessionId: this.operatorSessionId()
+      }),
+      'POST'
+    )
   }
 
-  listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<CursorPage<LiveEvent>> {
+  async listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<LiveEventPage> {
     return this.request(
       withQuery(`/live-sessions/${resourceId(liveSessionId)}/events`, {
         cursor: input.cursor,
         eventType: input.eventType,
-        limit: input.limit
+        limit: input.limit,
+        operatorSessionId: this.operatorSessionId()
       })
     )
   }

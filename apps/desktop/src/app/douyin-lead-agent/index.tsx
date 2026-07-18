@@ -14,6 +14,7 @@ import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 import { douyinLeadClient } from './client'
 import { type JobCommand, JobsTable } from './jobs-table'
 import { LeadTable } from './lead-table'
+import { LiveMonitor } from './live-monitor'
 import { DOUYIN_LEAD_PROFILE_ID, ensureDouyinLeadProfile } from './profile'
 import { ReadinessPanel } from './readiness-panel'
 import { ReplyReview } from './reply-review'
@@ -24,15 +25,18 @@ export type DouyinLeadWorkspaceClient = Pick<
   | 'approveDraft'
   | 'cancelJob'
   | 'createJob'
+  | 'createLiveSession'
   | 'getConfig'
   | 'getHealth'
   | 'getLead'
   | 'listJobs'
   | 'listLeads'
+  | 'listLiveEvents'
   | 'pauseJob'
   | 'rejectDraft'
   | 'reviseDraft'
   | 'startJob'
+  | 'stopLiveSession'
 >
 
 type DraftReviewCommand =
@@ -98,40 +102,6 @@ function LicenseBanner({ config, loading }: { config: DouyinLeadConfig | null; l
         </p>
       </AlertDescription>
     </Alert>
-  )
-}
-
-function EmptyPanel({
-  className,
-  description,
-  icon,
-  title
-}: {
-  className?: string
-  description: string
-  icon: string
-  title: string
-}) {
-  return (
-    <section
-      className={cn(
-        'flex min-h-44 flex-col rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-card-background) p-4',
-        className
-      )}
-    >
-      <div className="flex items-center gap-2 text-sm font-semibold text-(--ui-text-primary)">
-        <Codicon className="text-(--ui-text-tertiary)" name={icon} />
-        {title}
-      </div>
-      <div className="grid flex-1 place-items-center py-5 text-center">
-        <div>
-          <p className="text-sm text-(--ui-text-secondary)">{description}</p>
-          <p className="mt-1 text-xs leading-5 text-(--ui-text-tertiary)">
-            完成前置配置后，数据会在这里按审核状态出现。
-          </p>
-        </div>
-      </div>
-    </section>
   )
 }
 
@@ -274,6 +244,7 @@ export function DouyinLeadAgentView({
 
   const queryError = profileQuery.error || healthQuery.error || configQuery.error || jobsQuery.error || leadsQuery.error
   const serviceError = actionError || (queryError ? errorMessage(queryError) : '')
+
   const readinessLoading =
     profileQuery.isPending || (workspaceReady && (healthQuery.isPending || configQuery.isPending))
 
@@ -371,7 +342,7 @@ export function DouyinLeadAgentView({
           <LeadTable leads={leads} loading={leadsQuery.isPending} />
 
           <div className="grid gap-3 lg:grid-cols-12">
-            <EmptyPanel className="lg:col-span-5" description="尚未附加直播间" icon="radio-tower" title="直播监听" />
+            <LiveMonitor className="lg:col-span-5" client={client} />
             <ReplyReview
               busyDraftId={draftReviewMutation.isPending ? (draftReviewMutation.variables?.draftId ?? null) : null}
               className="lg:col-span-7"

@@ -146,6 +146,12 @@ def _live_session(row: sqlite3.Row) -> LiveSessionRecord:
         room_url=row["room_url"],
         browser_partition=row["browser_partition"],
         status=row["status"],
+        keywords=json.loads(row["keywords_json"]),
+        matched_keywords=json.loads(row["matched_keywords_json"]),
+        duplicate_events_dropped=row["duplicate_events_dropped"],
+        events_accepted=row["events_accepted"],
+        last_event_at=row["last_event_at"],
+        stop_reason=row["stop_reason"],
         started_at=row["started_at"],
         ended_at=row["ended_at"],
         created_at=row["created_at"],
@@ -1001,7 +1007,12 @@ class LiveEventRepository:
         self.database = database
 
     def create_session(
-        self, *, workspace_id: str, room_url: str, browser_partition: str
+        self,
+        *,
+        workspace_id: str,
+        room_url: str,
+        browser_partition: str,
+        keywords: tuple[str, ...] = (),
     ) -> LiveSessionRecord:
         record_id = _id("live")
         now = _now()
@@ -1010,15 +1021,122 @@ class LiveEventRepository:
                 """
                 INSERT INTO live_sessions(
                     id, workspace_id, room_url, browser_partition, status,
-                    started_at, ended_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'created', NULL, NULL, ?, ?)
+                    started_at, ended_at, created_at, updated_at, keywords_json,
+                    matched_keywords_json, duplicate_events_dropped,
+                    events_accepted, last_event_at, stop_reason
+                ) VALUES (?, ?, ?, ?, 'created', NULL, NULL, ?, ?, ?, '[]', 0, 0, NULL, NULL)
                 """,
-                (record_id, workspace_id, room_url, browser_partition, now, now),
+                (
+                    record_id,
+                    workspace_id,
+                    room_url,
+                    browser_partition,
+                    now,
+                    now,
+                    _json(list(keywords)),
+                ),
             )
             row = conn.execute(
                 "SELECT * FROM live_sessions WHERE id = ?", (record_id,)
             ).fetchone()
         return _live_session(row)
+
+    def get_session(self, workspace_id: str, live_session_id: str) -> LiveSessionRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM live_sessions WHERE workspace_id = ? AND id = ?",
+                (workspace_id, live_session_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(live_session_id)
+        return _live_session(row)
+
+    def set_status(
+        self,
+        *,
+        workspace_id: str,
+        live_session_id: str,
+        status: str,
+        stop_reason: str | None = None,
+    ) -> LiveSessionRecord:
+        if status not in {"created", "watching", "stopped", "failed"}:
+            raise ValueError("invalid live session status")
+        now = _now()
+        with self.database.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM live_sessions WHERE workspace_id = ? AND id = ?",
+                (workspace_id, live_session_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError(live_session_id)
+            started_at = row["started_at"] or (now if status == "watching" else None)
+            ended_at = now if status in {"stopped", "failed"} else None
+            conn.execute(
+                """
+                UPDATE live_sessions
+                SET status = ?, started_at = ?, ended_at = ?, stop_reason = ?, updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    status,
+                    started_at,
+                    ended_at,
+                    stop_reason,
+                    now,
+                    workspace_id,
+                    live_session_id,
+                ),
+            )
+            updated = conn.execute(
+                "SELECT * FROM live_sessions WHERE workspace_id = ? AND id = ?",
+                (workspace_id, live_session_id),
+            ).fetchone()
+        return _live_session(updated)
+
+    def record_batch(
+        self,
+        *,
+        workspace_id: str,
+        live_session_id: str,
+        accepted: int,
+        duplicates: int,
+        last_event_at: str | None,
+        matched_keywords: tuple[str, ...],
+    ) -> LiveSessionRecord:
+        with self.database.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM live_sessions WHERE workspace_id = ? AND id = ?",
+                (workspace_id, live_session_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError(live_session_id)
+            existing_matches = json.loads(row["matched_keywords_json"])
+            merged_matches = list(dict.fromkeys([*existing_matches, *matched_keywords]))
+            conn.execute(
+                """
+                UPDATE live_sessions
+                SET events_accepted = events_accepted + ?,
+                    duplicate_events_dropped = duplicate_events_dropped + ?,
+                    last_event_at = COALESCE(?, last_event_at),
+                    matched_keywords_json = ?,
+                    updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    max(0, accepted),
+                    max(0, duplicates),
+                    last_event_at,
+                    _json(merged_matches),
+                    _now(),
+                    workspace_id,
+                    live_session_id,
+                ),
+            )
+            updated = conn.execute(
+                "SELECT * FROM live_sessions WHERE workspace_id = ? AND id = ?",
+                (workspace_id, live_session_id),
+            ).fetchone()
+        return _live_session(updated)
 
     def append(
         self,
@@ -1054,6 +1172,44 @@ class LiveEventRepository:
                 (workspace_id, event_key),
             ).fetchone()
         return _live_event(row), result.rowcount == 1
+
+    def list_events(
+        self,
+        *,
+        workspace_id: str,
+        live_session_id: str,
+        cursor: str | None,
+        limit: int,
+        event_type: str | None = None,
+    ) -> tuple[list[LiveEventRecord], str | None]:
+        try:
+            cursor_value = int(cursor or "0")
+        except ValueError as exc:
+            raise ValueError("live event cursor must be an integer") from exc
+        if cursor_value < 0:
+            raise ValueError("live event cursor must not be negative")
+        where = [
+            "workspace_id = ?",
+            "live_session_id = ?",
+            "rowid > ?",
+        ]
+        params: list[Any] = [workspace_id, live_session_id, cursor_value]
+        if event_type:
+            where.append("event_type = ?")
+            params.append(event_type)
+        params.append(limit)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT rowid AS event_cursor, * FROM live_events
+                WHERE {" AND ".join(where)}
+                ORDER BY rowid ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        next_cursor = str(rows[-1]["event_cursor"]) if rows else cursor
+        return [_live_event(row) for row in rows], next_cursor
 
 
 class DuplicateIdempotencyKey(RuntimeError):

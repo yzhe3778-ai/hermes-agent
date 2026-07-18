@@ -18,7 +18,7 @@ describe('DesktopDouyinLeadClient', () => {
   })
 
   it('routes every operation through the authenticated Hermes plugin API', async () => {
-    const client = new DesktopDouyinLeadClient()
+    const client = new DesktopDouyinLeadClient(() => 'desktop-session-1')
 
     await client.getHealth()
     await client.getConfig()
@@ -52,7 +52,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.approveDraft('draft/a?')
     await client.rejectDraft('draft/a?')
     await client.reviseDraft('draft/a?', { text: '新的待审核版本' })
-    await client.createLiveSession({ roomUrl: 'https://live.douyin.com/123' })
+    await client.createLiveSession({ keywords: ['报价'], roomUrl: 'https://live.douyin.com/123' })
     await client.stopLiveSession('live/a?')
     await client.listLiveEvents('live/a?', { cursor: 'event cursor', eventType: 'comment', limit: 50 })
     await client.listReplyActions({ cursor: 'reply cursor', limit: 30, status: 'pending_approval' })
@@ -75,6 +75,19 @@ describe('DesktopDouyinLeadClient', () => {
       profile: 'douyin-lead-agent'
     })
     expect(requests).toContainEqual({
+      body: {
+        keywords: ['报价'],
+        operatorSessionId: 'desktop-session-1',
+        roomUrl: 'https://live.douyin.com/123'
+      },
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/live-sessions',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests.find(request => request.path.includes('/live-sessions/live%2Fa%3F/events'))?.path).toBe(
+      '/api/plugins/douyin-lead/live-sessions/live%2Fa%3F/events?cursor=event+cursor&eventType=comment&limit=50&operatorSessionId=desktop-session-1'
+    )
+    expect(requests).toContainEqual({
       body: { text: '新的待审核版本' },
       method: 'POST',
       path: '/api/plugins/douyin-lead/drafts/draft%2Fa%3F/revisions',
@@ -89,6 +102,15 @@ describe('DesktopDouyinLeadClient', () => {
     expect(requests.find(request => request.path.includes('/jobs?'))?.path).toBe(
       '/api/plugins/douyin-lead/jobs?cursor=job+cursor&limit=20&status=running'
     )
+  })
+
+  it('does not start live monitoring without an active Desktop session', async () => {
+    const client = new DesktopDouyinLeadClient(() => null)
+
+    const error = await client.createLiveSession({ roomUrl: 'https://live.douyin.com/123' }).catch(value => value)
+
+    expect(error).toMatchObject({ code: 'OPERATOR_BROWSER_UNAVAILABLE', status: 409 })
+    expect(api).not.toHaveBeenCalled()
   })
 
   it('normalizes structured backend failures into stable domain errors', async () => {
