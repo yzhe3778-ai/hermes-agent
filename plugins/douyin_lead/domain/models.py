@@ -45,6 +45,7 @@ class ContentItemRecord:
     platform_item_id: str | None
     url: str
     author_id: str | None
+    author_label: str | None
     title: str | None
     published_at: str | None
     raw_ref: str | None
@@ -59,6 +60,7 @@ class CommentRecord:
     platform: str
     platform_comment_id: str | None
     author_id: str | None
+    author_label: str | None
     text: str
     published_at: str | None
     canonical_hash: str

@@ -27,6 +27,8 @@ import {
   type UpdateDouyinLeadConfigInput
 } from '@hermes/shared'
 
+import { DOUYIN_LEAD_PROFILE_ID } from './profile'
+
 const API_PREFIX = '/api/plugins/douyin-lead'
 
 type QueryValue = boolean | number | string | null | undefined
@@ -127,7 +129,8 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
       return await bridge.api<T>({
         ...(body === undefined ? {} : { body }),
         ...(method ? { method } : {}),
-        path: `${API_PREFIX}${path}`
+        path: `${API_PREFIX}${path}`,
+        profile: DOUYIN_LEAD_PROFILE_ID
       })
     } catch (error) {
       throw normalizeApiError(error)

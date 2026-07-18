@@ -1,6 +1,7 @@
-import { createProfile, getProfiles, updateAiEmployeeMetadata, updateProfileSoul } from '@/hermes'
+import { createProfile, enableAgentPlugin, getProfiles, updateAiEmployeeMetadata, updateProfileSoul } from '@/hermes'
 
 export const DOUYIN_LEAD_PROFILE_ID = 'douyin-lead-agent'
+export const DOUYIN_LEAD_PLUGIN_ID = 'douyin-lead'
 
 export const DOUYIN_LEAD_PROFILE_SOUL = `# 抖音获客分析 Agent
 
@@ -33,6 +34,7 @@ export const DOUYIN_LEAD_PROFILE_SOUL = `# 抖音获客分析 Agent
 
 interface ProfileDependencies {
   createProfile: typeof createProfile
+  enableAgentPlugin: typeof enableAgentPlugin
   getProfiles: typeof getProfiles
   updateAiEmployeeMetadata: typeof updateAiEmployeeMetadata
   updateProfileSoul: typeof updateProfileSoul
@@ -40,6 +42,7 @@ interface ProfileDependencies {
 
 const defaultDependencies: ProfileDependencies = {
   createProfile,
+  enableAgentPlugin,
   getProfiles,
   updateAiEmployeeMetadata,
   updateProfileSoul
@@ -61,6 +64,7 @@ export async function ensureDouyinLeadProfile(dependencies: ProfileDependencies 
     role_zh: '抖音公开需求分析员'
   })
   await dependencies.updateProfileSoul(DOUYIN_LEAD_PROFILE_ID, DOUYIN_LEAD_PROFILE_SOUL)
+  await dependencies.enableAgentPlugin(DOUYIN_LEAD_PLUGIN_ID, DOUYIN_LEAD_PROFILE_ID)
 
   return { created, profileId: DOUYIN_LEAD_PROFILE_ID }
 }

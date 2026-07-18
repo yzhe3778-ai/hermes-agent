@@ -786,6 +786,17 @@ export function updateProfileSoul(name: string, content: string): Promise<{ ok: 
   })
 }
 
+export function enableAgentPlugin(
+  name: string,
+  profile: string
+): Promise<{ name: string; ok: boolean; unchanged?: boolean }> {
+  return window.hermesDesktop.api<{ name: string; ok: boolean; unchanged?: boolean }>({
+    path: `/api/dashboard/agent-plugins/${encodeURIComponent(name)}/enable`,
+    method: 'POST',
+    profile
+  })
+}
+
 export function getProfileSetupCommand(name: string): Promise<ProfileSetupCommand> {
   return window.hermesDesktop.api<ProfileSetupCommand>({
     path: `/api/profiles/${encodeURIComponent(name)}/setup-command`

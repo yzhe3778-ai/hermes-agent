@@ -62,15 +62,20 @@ describe('DesktopDouyinLeadClient', () => {
 
     for (const request of requests) {
       expect(request.path.startsWith('/api/plugins/douyin-lead/')).toBe(true)
+      expect(request.profile).toBe('douyin-lead-agent')
       expect(JSON.stringify(request)).not.toContain('127.0.0.1')
       expect(request.path).not.toContain('collector.example.com')
     }
 
-    expect(requests).toContainEqual({ path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F' })
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F',
+      profile: 'douyin-lead-agent'
+    })
     expect(requests).toContainEqual({
       method: 'POST',
       path: '/api/plugins/douyin-lead/reply-actions/action%2Fa%3F/request-approval',
-      body: { expiresInSeconds: 300 }
+      body: { expiresInSeconds: 300 },
+      profile: 'douyin-lead-agent'
     })
     expect(requests.find(request => request.path.includes('/jobs?'))?.path).toBe(
       '/api/plugins/douyin-lead/jobs?cursor=job+cursor&limit=20&status=running'

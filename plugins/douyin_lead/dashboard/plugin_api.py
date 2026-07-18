@@ -17,6 +17,8 @@ from plugins.douyin_lead.domain.service import (
     DouyinLeadService,
     DouyinLeadServiceError,
     collection_job_to_dict,
+    lead_to_dict,
+    reply_draft_to_dict,
 )
 
 
@@ -28,7 +30,9 @@ def _to_camel(value: str) -> str:
 
 
 class ApiModel(BaseModel):
-    model_config = ConfigDict(alias_generator=_to_camel, populate_by_name=True, extra="forbid")
+    model_config = ConfigDict(
+        alias_generator=_to_camel, populate_by_name=True, extra="forbid"
+    )
 
 
 class KeywordCollectionQuery(ApiModel):
@@ -66,6 +70,12 @@ class UpdateConfigRequest(ApiModel):
     commercial_authorization_ref: str | None = None
 
 
+class GenerateDraftRequest(ApiModel):
+    knowledge_base_ids: list[str] = Field(min_length=1, max_length=8)
+    language: str = Field(default="zh-CN", min_length=2, max_length=20)
+    tone: str = Field(default="helpful", min_length=1, max_length=80)
+
+
 def _service() -> DouyinLeadService:
     return DouyinLeadService()
 
@@ -78,13 +88,19 @@ def _workspace_id(request: Request) -> str:
 def _problem(error: DouyinLeadServiceError) -> JSONResponse:
     return JSONResponse(
         status_code=error.status,
-        content={"code": error.code, "message": str(error), "retryable": error.retryable},
+        content={
+            "code": error.code,
+            "message": str(error),
+            "retryable": error.retryable,
+        },
     )
 
 
 def _enqueue_job(job_id: str, workspace_id: str) -> None:
     try:
-        from plugins.douyin_lead.domain.runner_runtime import get_collection_runner_coordinator
+        from plugins.douyin_lead.domain.runner_runtime import (
+            get_collection_runner_coordinator,
+        )
 
         coordinator = get_collection_runner_coordinator()
         if coordinator is not None:
@@ -97,7 +113,9 @@ def _enqueue_job(job_id: str, workspace_id: str) -> None:
 
 def _stop_external(job_id: str, workspace_id: str) -> None:
     try:
-        from plugins.douyin_lead.domain.runner_runtime import get_collection_runner_coordinator
+        from plugins.douyin_lead.domain.runner_runtime import (
+            get_collection_runner_coordinator,
+        )
 
         coordinator = get_collection_runner_coordinator()
         if coordinator is not None:
@@ -126,7 +144,9 @@ def update_config(body: UpdateConfigRequest) -> dict[str, Any] | JSONResponse:
 
 
 @router.post("/jobs", status_code=201, response_model=None)
-def create_job(body: CreateJobRequest, request: Request) -> dict[str, Any] | JSONResponse:
+def create_job(
+    body: CreateJobRequest, request: Request
+) -> dict[str, Any] | JSONResponse:
     try:
         job = _service().create_job(
             _workspace_id(request),
@@ -209,3 +229,55 @@ def cancel_job(job_id: str, request: Request) -> dict[str, Any] | JSONResponse:
         return _problem(exc)
     _stop_external(job.id, workspace_id)
     return collection_job_to_dict(job)
+
+
+@router.get("/leads", response_model=None)
+def list_leads(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    cursor: str | None = Query(default=None, max_length=100),
+    min_intent_score: int | None = Query(
+        default=None, alias="minIntentScore", ge=0, le=100
+    ),
+    risk_label: str | None = Query(default=None, alias="riskLabel", max_length=80),
+    status: Literal["candidate", "qualified", "dismissed"] | None = Query(default=None),
+) -> dict[str, Any] | JSONResponse:
+    try:
+        leads, next_cursor = _service().list_leads(
+            _workspace_id(request),
+            cursor=cursor,
+            limit=limit,
+            min_intent_score=min_intent_score,
+            risk_label=risk_label,
+            status=status,
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return {"items": [lead_to_dict(lead) for lead in leads], "nextCursor": next_cursor}
+
+
+@router.get("/leads/{lead_id}", response_model=None)
+def get_lead(lead_id: str, request: Request) -> dict[str, Any] | JSONResponse:
+    try:
+        return _service().get_lead_detail(_workspace_id(request), lead_id)
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+
+
+@router.post("/leads/{lead_id}/drafts", status_code=201, response_model=None)
+def generate_drafts(
+    lead_id: str,
+    body: GenerateDraftRequest,
+    request: Request,
+) -> list[dict[str, Any]] | JSONResponse:
+    try:
+        draft = _service().generate_draft(
+            _workspace_id(request),
+            lead_id,
+            knowledge_ids=tuple(body.knowledge_base_ids),
+            language=body.language,
+            tone=body.tone,
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return [reply_draft_to_dict(draft)]

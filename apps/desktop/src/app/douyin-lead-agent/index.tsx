@@ -41,11 +41,12 @@ const QUERY_KEYS = {
   config: ['douyin-lead', 'config'] as const,
   health: ['douyin-lead', 'health'] as const,
   jobs: ['douyin-lead', 'jobs'] as const,
-  leads: ['douyin-lead', 'leads'] as const
+  leads: ['douyin-lead', 'leads'] as const,
+  profile: ['douyin-lead', 'profile'] as const
 }
 
 const AGENT_START_PROMPT =
-  '请打开抖音获客工作台，先读取当前就绪状态和已有任务。只做分析和草稿，不发送回复、不启动采集，等待我确认下一步。'
+  '请先调用 skill_view 加载 douyin-lead:douyin-lead-analysis，再读取抖音获客工作台当前就绪状态和已有任务。只做分析和草稿，不发送回复、不启动采集，等待我确认下一步。'
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : '抖音获客服务暂时不可用。'
@@ -131,17 +132,28 @@ export function DouyinLeadAgentView({
   const [launching, setLaunching] = useState(false)
   const [actionError, setActionError] = useState('')
 
+  const profileQuery = useQuery({
+    queryFn: ensureProfile,
+    queryKey: QUERY_KEYS.profile,
+    staleTime: Number.POSITIVE_INFINITY
+  })
+
+  const workspaceReady = profileQuery.isSuccess
+
   const healthQuery = useQuery({
+    enabled: workspaceReady,
     queryFn: () => client.getHealth(),
     queryKey: QUERY_KEYS.health
   })
 
   const configQuery = useQuery({
+    enabled: workspaceReady,
     queryFn: () => client.getConfig(),
     queryKey: QUERY_KEYS.config
   })
 
   const jobsQuery = useQuery({
+    enabled: workspaceReady,
     queryFn: () => client.listJobs({ limit: 20 }),
     queryKey: QUERY_KEYS.jobs,
     refetchInterval: query => {
@@ -152,6 +164,7 @@ export function DouyinLeadAgentView({
   })
 
   const leadsQuery = useQuery({
+    enabled: workspaceReady,
     queryFn: async () => {
       const page = await client.listLeads({ limit: 50 })
 
@@ -190,6 +203,15 @@ export function DouyinLeadAgentView({
 
   const refresh = async () => {
     setActionError('')
+
+    if (!profileQuery.data) {
+      const profile = await profileQuery.refetch()
+
+      if (!profile.data) {
+        return
+      }
+    }
+
     await Promise.all([healthQuery.refetch(), configQuery.refetch(), jobsQuery.refetch(), leadsQuery.refetch()])
   }
 
@@ -198,7 +220,13 @@ export function DouyinLeadAgentView({
     setActionError('')
 
     try {
-      const { profileId } = await ensureProfile()
+      const profile = profileQuery.data ?? (await profileQuery.refetch()).data
+
+      if (!profile) {
+        throw new Error('Hermes 未能初始化抖音获客 Agent profile。')
+      }
+
+      const { profileId } = profile
       const launched = await onLaunchAgent({ cwd, profileId, prompt: AGENT_START_PROMPT })
 
       if (!launched) {
@@ -211,11 +239,17 @@ export function DouyinLeadAgentView({
     }
   }
 
-  const queryError = healthQuery.error || configQuery.error || jobsQuery.error || leadsQuery.error
+  const queryError = profileQuery.error || healthQuery.error || configQuery.error || jobsQuery.error || leadsQuery.error
   const serviceError = actionError || (queryError ? errorMessage(queryError) : '')
-  const readinessLoading = healthQuery.isPending || configQuery.isPending
+  const readinessLoading =
+    profileQuery.isPending || (workspaceReady && (healthQuery.isPending || configQuery.isPending))
 
-  const refreshing = healthQuery.isFetching || configQuery.isFetching || jobsQuery.isFetching || leadsQuery.isFetching
+  const refreshing =
+    profileQuery.isFetching ||
+    healthQuery.isFetching ||
+    configQuery.isFetching ||
+    jobsQuery.isFetching ||
+    leadsQuery.isFetching
 
   const jobs = jobsQuery.data?.items ?? []
   const leads = leadsQuery.data ?? []

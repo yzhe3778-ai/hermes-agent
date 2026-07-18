@@ -61,7 +61,9 @@ class IngestionError(RuntimeError):
 
 
 class IngestionService:
-    def __init__(self, database: DouyinLeadDatabase, evidence: RawEvidenceStore) -> None:
+    def __init__(
+        self, database: DouyinLeadDatabase, evidence: RawEvidenceStore
+    ) -> None:
         self.database = database
         self.evidence = evidence
 
@@ -85,7 +87,9 @@ class IngestionService:
             raw_ref = self.evidence.append(job_id, raw)
             try:
                 if isinstance(raw, RawContentItem):
-                    contents.append(_PreparedContent(normalize_content_item(raw), raw_ref))
+                    contents.append(
+                        _PreparedContent(normalize_content_item(raw), raw_ref)
+                    )
                 elif isinstance(raw, RawComment):
                     comments.append(_PreparedComment(normalize_comment(raw), raw_ref))
                 else:
@@ -105,7 +109,8 @@ class IngestionService:
                 raise IngestionError("NOT_FOUND", "collection job does not exist")
             if job_row["status"] != "running":
                 raise IngestionError(
-                    "INVALID_STATE_TRANSITION", "collection job must be running during ingestion"
+                    "INVALID_STATE_TRANSITION",
+                    "collection job must be running during ingestion",
                 )
 
             content_ids: dict[str, str] = {}
@@ -161,7 +166,12 @@ class IngestionService:
                 WHERE id = ? AND workspace_id = ? AND status = 'running'
                 """,
                 (
-                    json.dumps(counts, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
+                    json.dumps(
+                        counts,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    ),
                     next_cursor,
                     _now(),
                     job_id,
@@ -170,7 +180,8 @@ class IngestionService:
             )
             if result.rowcount != 1:
                 raise IngestionError(
-                    "INVALID_STATE_TRANSITION", "collection job changed during ingestion"
+                    "INVALID_STATE_TRANSITION",
+                    "collection job changed during ingestion",
                 )
 
         return IngestionResult(
@@ -194,7 +205,8 @@ class IngestionService:
             raise IngestionError("NOT_FOUND", "collection job does not exist")
         if row["status"] != "running":
             raise IngestionError(
-                "INVALID_STATE_TRANSITION", "collection job must be running during ingestion"
+                "INVALID_STATE_TRANSITION",
+                "collection job must be running during ingestion",
             )
 
     @staticmethod
@@ -210,8 +222,8 @@ class IngestionService:
             """
             INSERT OR IGNORE INTO content_items(
                 id, workspace_id, platform, platform_item_id, url, author_id,
-                title, published_at, raw_ref, created_at
-            ) VALUES (?, ?, 'douyin', ?, ?, ?, ?, ?, ?, ?)
+                author_label, title, published_at, raw_ref, created_at
+            ) VALUES (?, ?, 'douyin', ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record_id,
@@ -219,6 +231,7 @@ class IngestionService:
                 value.platform_item_id,
                 value.url,
                 value.author_id,
+                value.author_label,
                 value.title,
                 value.published_at,
                 prepared.raw_ref,
@@ -238,7 +251,9 @@ class IngestionService:
                 (workspace_id, value.url),
             ).fetchone()
         if row is None:
-            raise IngestionError("DATABASE_UNAVAILABLE", "content item could not be resolved")
+            raise IngestionError(
+                "DATABASE_UNAVAILABLE", "content item could not be resolved"
+            )
         return str(row["id"]), result.rowcount == 1
 
     @staticmethod
@@ -267,9 +282,9 @@ class IngestionService:
             """
             INSERT OR IGNORE INTO comments(
                 id, workspace_id, content_item_id, platform,
-                platform_comment_id, author_id, text, published_at,
+                platform_comment_id, author_id, author_label, text, published_at,
                 canonical_hash, raw_ref, created_at
-            ) VALUES (?, ?, ?, 'douyin', ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, 'douyin', ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 _id("comment"),
@@ -277,6 +292,7 @@ class IngestionService:
                 content_item_id,
                 value.platform_comment_id,
                 value.author_id,
+                value.author_label,
                 value.text,
                 value.published_at,
                 value.canonical_hash,
@@ -299,9 +315,13 @@ class IngestionService:
         try:
             decoded = json.loads(raw_counts)
         except (TypeError, ValueError) as exc:
-            raise IngestionError("DATABASE_UNAVAILABLE", "collection counters are invalid") from exc
+            raise IngestionError(
+                "DATABASE_UNAVAILABLE", "collection counters are invalid"
+            ) from exc
         if not isinstance(decoded, dict):
-            raise IngestionError("DATABASE_UNAVAILABLE", "collection counters are invalid")
+            raise IngestionError(
+                "DATABASE_UNAVAILABLE", "collection counters are invalid"
+            )
         counts = {
             "comments_accepted": int(decoded.get("comments_accepted", 0)),
             "comments_duplicate": int(decoded.get("comments_duplicate", 0)),

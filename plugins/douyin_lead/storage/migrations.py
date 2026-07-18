@@ -203,7 +203,17 @@ END;
 """
 
 
-MIGRATIONS: tuple[tuple[int, str], ...] = ((1, MIGRATION_1), (2, MIGRATION_2))
+MIGRATION_3 = """
+ALTER TABLE content_items ADD COLUMN author_label TEXT;
+ALTER TABLE comments ADD COLUMN author_label TEXT;
+"""
+
+
+MIGRATIONS: tuple[tuple[int, str], ...] = (
+    (1, MIGRATION_1),
+    (2, MIGRATION_2),
+    (3, MIGRATION_3),
+)
 
 
 def apply_migrations(conn: sqlite3.Connection) -> None:

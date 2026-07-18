@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { DOUYIN_LEAD_PROFILE_ID, DOUYIN_LEAD_PROFILE_SOUL, ensureDouyinLeadProfile } from './profile'
+import {
+  DOUYIN_LEAD_PLUGIN_ID,
+  DOUYIN_LEAD_PROFILE_ID,
+  DOUYIN_LEAD_PROFILE_SOUL,
+  ensureDouyinLeadProfile
+} from './profile'
 
 function dependencies(profileNames: string[]) {
   return {
     createProfile: vi.fn(async () => ({ name: DOUYIN_LEAD_PROFILE_ID, ok: true, path: '/tmp/isolated' })),
+    enableAgentPlugin: vi.fn(async () => ({ name: DOUYIN_LEAD_PLUGIN_ID, ok: true })),
     getProfiles: vi.fn(async () => ({
       profiles: profileNames.map(name => ({
         has_env: false,
@@ -53,6 +59,7 @@ describe('ensureDouyinLeadProfile', () => {
       })
     )
     expect(deps.updateProfileSoul).toHaveBeenCalledWith('douyin-lead-agent', DOUYIN_LEAD_PROFILE_SOUL)
+    expect(deps.enableAgentPlugin).toHaveBeenCalledWith('douyin-lead', 'douyin-lead-agent')
   })
 
   it('reuses an existing profile without cloning it again', async () => {
@@ -63,6 +70,7 @@ describe('ensureDouyinLeadProfile', () => {
     expect(result.created).toBe(false)
     expect(deps.createProfile).not.toHaveBeenCalled()
     expect(deps.updateProfileSoul).toHaveBeenCalledOnce()
+    expect(deps.enableAgentPlugin).toHaveBeenCalledOnce()
   })
 
   it('hard-codes analysis-only and grounded-reply boundaries in the SOUL', () => {

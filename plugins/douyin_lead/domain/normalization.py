@@ -27,6 +27,7 @@ class NormalizedContentItem:
     platform_item_id: str
     url: str
     author_id: str | None
+    author_label: str | None
     title: str | None
     published_at: str | None
 
@@ -36,6 +37,7 @@ class NormalizedComment:
     platform_comment_id: str | None
     platform_item_id: str
     author_id: str | None
+    author_label: str | None
     text: str
     published_at: str | None
     canonical_hash: str
@@ -44,7 +46,9 @@ class NormalizedComment:
 def normalize_text(value: str, *, max_length: int = 4_000) -> str:
     if not isinstance(value, str):
         raise NormalizationError("text must be a string")
-    normalized = unicodedata.normalize("NFC", value).replace("\r\n", "\n").replace("\r", "\n")
+    normalized = (
+        unicodedata.normalize("NFC", value).replace("\r\n", "\n").replace("\r", "\n")
+    )
     normalized = _CONTROL_CHARACTER.sub("", normalized)
     normalized = _HORIZONTAL_SPACE.sub(" ", normalized)
     normalized = "\n".join(line.strip() for line in normalized.split("\n"))
@@ -56,7 +60,9 @@ def normalize_text(value: str, *, max_length: int = 4_000) -> str:
     return normalized
 
 
-def _identifier(value: Any, *, field: str, required: bool, max_length: int = 256) -> str | None:
+def _identifier(
+    value: Any, *, field: str, required: bool, max_length: int = 256
+) -> str | None:
     if value is None:
         if required:
             raise NormalizationError(f"{field} is required")
@@ -75,7 +81,9 @@ def _timestamp(value: Any) -> str | None:
     if value is None or value == "":
         return None
     try:
-        if isinstance(value, (int, float)) or (isinstance(value, str) and value.strip().isdigit()):
+        if isinstance(value, (int, float)) or (
+            isinstance(value, str) and value.strip().isdigit()
+        ):
             timestamp = float(value)
             parsed = datetime.fromtimestamp(timestamp, tz=timezone.utc)
         elif isinstance(value, str):
@@ -127,6 +135,9 @@ def normalize_content_item(record: RawContentItem) -> NormalizedContentItem:
         platform_item_id=platform_item_id,
         url=_douyin_video_url(record.url, platform_item_id),
         author_id=_identifier(record.author_id, field="author_id", required=False),
+        author_label=_identifier(
+            record.author_label, field="author_label", required=False, max_length=240
+        ),
         title=title,
         published_at=_timestamp(record.published_at),
     )
@@ -143,7 +154,9 @@ def _comment_hash_parts(record: RawComment) -> tuple[str, ...]:
     platform_item_id = _identifier(
         record.platform_item_id, field="platform_item_id", required=True
     )
-    author_id = _identifier(record.author_id, field="author_id", required=False) or "anonymous"
+    author_id = (
+        _identifier(record.author_id, field="author_id", required=False) or "anonymous"
+    )
     text = normalize_text(record.text)
     published_at = _timestamp(record.published_at) or "unknown-time"
     assert platform_item_id is not None
@@ -175,6 +188,9 @@ def normalize_comment(record: RawComment) -> NormalizedComment:
         ),
         platform_item_id=platform_item_id,
         author_id=_identifier(record.author_id, field="author_id", required=False),
+        author_label=_identifier(
+            record.author_label, field="author_label", required=False, max_length=240
+        ),
         text=normalize_text(record.text),
         published_at=_timestamp(record.published_at),
         canonical_hash=canonical_comment_hash(record),

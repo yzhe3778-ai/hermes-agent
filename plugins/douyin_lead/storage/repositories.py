@@ -68,6 +68,7 @@ def _content_item(row: sqlite3.Row) -> ContentItemRecord:
         platform_item_id=row["platform_item_id"],
         url=row["url"],
         author_id=row["author_id"],
+        author_label=row["author_label"],
         title=row["title"],
         published_at=row["published_at"],
         raw_ref=row["raw_ref"],
@@ -96,6 +97,7 @@ def _comment(row: sqlite3.Row) -> CommentRecord:
         platform=row["platform"],
         platform_comment_id=row["platform_comment_id"],
         author_id=row["author_id"],
+        author_label=row["author_label"],
         text=row["text"],
         published_at=row["published_at"],
         canonical_hash=row["canonical_hash"],
@@ -174,7 +176,9 @@ def _reply_action(row: sqlite3.Row) -> ReplyActionRecord:
         target_url=row["target_url"],
         target_fingerprint=row["target_fingerprint"],
         status=row["status"],
-        verification=json.loads(row["verification_json"]) if row["verification_json"] else None,
+        verification=json.loads(row["verification_json"])
+        if row["verification_json"]
+        else None,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -197,7 +201,9 @@ class CollectionJobRepository:
     def __init__(self, database: DouyinLeadDatabase) -> None:
         self.database = database
 
-    def create(self, *, workspace_id: str, kind: str, query: dict[str, Any]) -> CollectionJobRecord:
+    def create(
+        self, *, workspace_id: str, kind: str, query: dict[str, Any]
+    ) -> CollectionJobRecord:
         job_id = _id("job")
         now = _now()
         counts = {
@@ -219,12 +225,16 @@ class CollectionJobRepository:
                 """,
                 (job_id, workspace_id, kind, _json(query), _json(counts), now, now),
             )
-            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM collection_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
         return _collection_job(row)
 
     def get(self, job_id: str) -> CollectionJobRecord:
         with self.database.connection() as conn:
-            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM collection_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
         if row is None:
             raise KeyError(job_id)
         return _collection_job(row)
@@ -237,7 +247,9 @@ class CollectionJobRepository:
             ).fetchall()
         return [_collection_job(row) for row in rows]
 
-    def list_by_status(self, status: str, *, limit: int = 100) -> List[CollectionJobRecord]:
+    def list_by_status(
+        self, status: str, *, limit: int = 100
+    ) -> List[CollectionJobRecord]:
         with self.database.connection() as conn:
             rows = conn.execute(
                 "SELECT * FROM collection_jobs WHERE status = ? ORDER BY updated_at LIMIT ?",
@@ -245,7 +257,9 @@ class CollectionJobRepository:
             ).fetchall()
         return [_collection_job(row) for row in rows]
 
-    def transition(self, job_id: str, *, expected: str, target: str) -> CollectionJobRecord:
+    def transition(
+        self, job_id: str, *, expected: str, target: str
+    ) -> CollectionJobRecord:
         require_collection_job_transition(expected, target)
         now = _now()
         with self.database.transaction() as conn:
@@ -261,11 +275,15 @@ class CollectionJobRepository:
                 (target, target, target, now, job_id, expected),
             )
             if result.rowcount != 1:
-                row = conn.execute("SELECT status FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT status FROM collection_jobs WHERE id = ?", (job_id,)
+                ).fetchone()
                 if row is None:
                     raise KeyError(job_id)
                 raise InvalidStateTransition("collection job", row["status"], target)
-            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM collection_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
         return _collection_job(row)
 
     def claim_queued(
@@ -298,7 +316,9 @@ class CollectionJobRepository:
                 if row is None:
                     raise KeyError(job_id)
                 raise InvalidStateTransition("collection job", row["status"], "running")
-            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM collection_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
         return _collection_job(row)
 
     def acquire_expired_lease(
@@ -336,7 +356,9 @@ class CollectionJobRepository:
             )
             if result.rowcount != 1:
                 return None
-            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM collection_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
         return _collection_job(row)
 
     def attach_external_run(
@@ -358,8 +380,12 @@ class CollectionJobRepository:
                 (external_run_id, now, job_id, lease_owner, external_run_id),
             )
             if result.rowcount != 1:
-                raise InvalidStateTransition("collection job", "running", "attach_external_run")
-            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+                raise InvalidStateTransition(
+                    "collection job", "running", "attach_external_run"
+                )
+            row = conn.execute(
+                "SELECT * FROM collection_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
         return _collection_job(row)
 
     def heartbeat(
@@ -385,7 +411,9 @@ class CollectionJobRepository:
             )
             if result.rowcount != 1:
                 raise InvalidStateTransition("collection job", "unknown", "heartbeat")
-            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM collection_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
         return _collection_job(row)
 
     def finish(
@@ -412,11 +440,15 @@ class CollectionJobRepository:
                 (status, error_code, error_message, now, now, job_id, lease_owner),
             )
             if result.rowcount != 1:
-                row = conn.execute("SELECT status FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT status FROM collection_jobs WHERE id = ?", (job_id,)
+                ).fetchone()
                 if row is None:
                     raise KeyError(job_id)
                 raise InvalidStateTransition("collection job", row["status"], status)
-            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM collection_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
         return _collection_job(row)
 
 
@@ -466,7 +498,9 @@ class CollectionEventRepository:
                     _now(),
                 ),
             )
-            row = conn.execute("SELECT * FROM collection_events WHERE id = ?", (record_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM collection_events WHERE id = ?", (record_id,)
+            ).fetchone()
         return _collection_event(row), True
 
     def list_after(
@@ -507,6 +541,7 @@ class EvidenceRepository:
         platform_item_id: str | None,
         url: str,
         author_id: str | None,
+        author_label: str | None = None,
         title: str | None,
         published_at: str | None = None,
         raw_ref: str | None = None,
@@ -517,8 +552,8 @@ class EvidenceRepository:
                 """
                 INSERT OR IGNORE INTO content_items(
                     id, workspace_id, platform, platform_item_id, url, author_id,
-                    title, published_at, raw_ref, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    author_label, title, published_at, raw_ref, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record_id,
@@ -527,6 +562,7 @@ class EvidenceRepository:
                     platform_item_id,
                     url,
                     author_id,
+                    author_label,
                     title,
                     published_at,
                     raw_ref,
@@ -556,6 +592,7 @@ class EvidenceRepository:
         platform: str,
         platform_comment_id: str | None,
         author_id: str | None,
+        author_label: str | None = None,
         text: str,
         canonical_hash: str,
         published_at: str | None = None,
@@ -567,9 +604,9 @@ class EvidenceRepository:
                 """
                 INSERT OR IGNORE INTO comments(
                     id, workspace_id, content_item_id, platform,
-                    platform_comment_id, author_id, text, published_at,
+                    platform_comment_id, author_id, author_label, text, published_at,
                     canonical_hash, raw_ref, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record_id,
@@ -578,6 +615,7 @@ class EvidenceRepository:
                     platform,
                     platform_comment_id,
                     author_id,
+                    author_label,
                     text,
                     published_at,
                     canonical_hash,
@@ -603,9 +641,148 @@ class EvidenceRepository:
     def comment_count(self, workspace_id: str) -> int:
         with self.database.connection() as conn:
             row = conn.execute(
-                "SELECT COUNT(*) AS count FROM comments WHERE workspace_id = ?", (workspace_id,)
+                "SELECT COUNT(*) AS count FROM comments WHERE workspace_id = ?",
+                (workspace_id,),
             ).fetchone()
         return int(row["count"])
+
+    def get_content_item(
+        self, workspace_id: str, content_item_id: str
+    ) -> ContentItemRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM content_items WHERE workspace_id = ? AND id = ?",
+                (workspace_id, content_item_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(content_item_id)
+        return _content_item(row)
+
+    def get_comment(self, workspace_id: str, comment_id: str) -> CommentRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM comments WHERE workspace_id = ? AND id = ?",
+                (workspace_id, comment_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(comment_id)
+        return _comment(row)
+
+    def list_unscored_comments(
+        self, workspace_id: str, *, limit: int
+    ) -> list[CommentRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT comments.* FROM comments
+                LEFT JOIN leads
+                  ON leads.workspace_id = comments.workspace_id
+                 AND leads.source_kind = 'comment'
+                 AND leads.source_id = comments.id
+                WHERE comments.workspace_id = ? AND leads.id IS NULL
+                ORDER BY comments.created_at, comments.id
+                LIMIT ?
+                """,
+                (workspace_id, limit),
+            ).fetchall()
+        return [_comment(row) for row in rows]
+
+    def get_lead(self, workspace_id: str, lead_id: str) -> LeadRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM leads WHERE workspace_id = ? AND id = ?",
+                (workspace_id, lead_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(lead_id)
+        return _lead(row)
+
+    def list_leads(
+        self,
+        workspace_id: str,
+        *,
+        limit: int,
+        offset: int = 0,
+        min_intent_score: int | None = None,
+        risk_label: str | None = None,
+        status: str | None = None,
+    ) -> tuple[list[LeadRecord], int | None]:
+        clauses = ["workspace_id = ?"]
+        params: list[Any] = [workspace_id]
+        if min_intent_score is not None:
+            clauses.append("intent_score >= ?")
+            params.append(min_intent_score)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM leads
+                WHERE {" AND ".join(clauses)}
+                ORDER BY intent_score DESC, created_at DESC, id
+                """,
+                params,
+            ).fetchall()
+        records = [_lead(row) for row in rows]
+        if risk_label is not None:
+            records = [record for record in records if risk_label in record.risk_labels]
+        page = records[offset : offset + limit]
+        next_offset = offset + limit if offset + limit < len(records) else None
+        return page, next_offset
+
+    def upsert_lead(
+        self,
+        *,
+        workspace_id: str,
+        source_kind: str,
+        source_id: str,
+        intent_score: int,
+        intent_labels: list[str],
+        risk_labels: list[str],
+        rationale: str,
+        status: str = "candidate",
+    ) -> LeadRecord:
+        record_id = _id("lead")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO leads(
+                    id, workspace_id, source_kind, source_id, intent_score,
+                    intent_labels_json, risk_labels_json, status, rationale,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(workspace_id, source_kind, source_id) DO UPDATE SET
+                    intent_score = excluded.intent_score,
+                    intent_labels_json = excluded.intent_labels_json,
+                    risk_labels_json = excluded.risk_labels_json,
+                    status = excluded.status,
+                    rationale = excluded.rationale,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    source_kind,
+                    source_id,
+                    intent_score,
+                    _json(intent_labels),
+                    _json(risk_labels),
+                    status,
+                    rationale,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT * FROM leads
+                WHERE workspace_id = ? AND source_kind = ? AND source_id = ?
+                """,
+                (workspace_id, source_kind, source_id),
+            ).fetchone()
+        return _lead(row)
 
     def create_lead(
         self,
@@ -644,7 +821,9 @@ class EvidenceRepository:
                     now,
                 ),
             )
-            row = conn.execute("SELECT * FROM leads WHERE id = ?", (record_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM leads WHERE id = ?", (record_id,)
+            ).fetchone()
         return _lead(row)
 
     def create_reply_draft(
@@ -684,8 +863,24 @@ class EvidenceRepository:
                     now,
                 ),
             )
-            row = conn.execute("SELECT * FROM reply_drafts WHERE id = ?", (record_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM reply_drafts WHERE id = ?", (record_id,)
+            ).fetchone()
         return _reply_draft(row)
+
+    def list_reply_drafts(
+        self, workspace_id: str, lead_id: str
+    ) -> list[ReplyDraftRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM reply_drafts
+                WHERE workspace_id = ? AND lead_id = ?
+                ORDER BY created_at DESC, id DESC
+                """,
+                (workspace_id, lead_id),
+            ).fetchall()
+        return [_reply_draft(row) for row in rows]
 
 
 class LiveEventRepository:
@@ -707,7 +902,9 @@ class LiveEventRepository:
                 """,
                 (record_id, workspace_id, room_url, browser_partition, now, now),
             )
-            row = conn.execute("SELECT * FROM live_sessions WHERE id = ?", (record_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM live_sessions WHERE id = ?", (record_id,)
+            ).fetchone()
         return _live_session(row)
 
     def append(
@@ -789,7 +986,9 @@ class ReplyActionRepository:
                         now,
                     ),
                 )
-                row = conn.execute("SELECT * FROM reply_actions WHERE id = ?", (record_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT * FROM reply_actions WHERE id = ?", (record_id,)
+                ).fetchone()
         except sqlite3.IntegrityError as exc:
             with self.database.connection() as conn:
                 duplicate = conn.execute(
@@ -828,9 +1027,20 @@ class AuditEventRepository:
                     payload_json, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (record_id, workspace_id, actor, action, target, result, _json(payload), _now()),
+                (
+                    record_id,
+                    workspace_id,
+                    actor,
+                    action,
+                    target,
+                    result,
+                    _json(payload),
+                    _now(),
+                ),
             )
-            row = conn.execute("SELECT * FROM audit_events WHERE id = ?", (record_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM audit_events WHERE id = ?", (record_id,)
+            ).fetchone()
         return _audit_event(row)
 
     def list_for_target(self, workspace_id: str, target: str) -> list[AuditEventRecord]:

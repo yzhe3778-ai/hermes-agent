@@ -7,8 +7,14 @@ from fastapi.testclient import TestClient
 
 from plugins.douyin_lead.dashboard import plugin_api
 from plugins.douyin_lead.dashboard.plugin_api import router
+from plugins.douyin_lead.domain.drafts import DraftCandidate, DraftGenerationResult
+from plugins.douyin_lead.domain.knowledge import KnowledgeStore
+from plugins.douyin_lead.domain.service import DouyinLeadService
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
-from plugins.douyin_lead.storage.repositories import CollectionEventRepository
+from plugins.douyin_lead.storage.repositories import (
+    CollectionEventRepository,
+    EvidenceRepository,
+)
 
 
 @pytest.fixture
@@ -109,7 +115,9 @@ def test_unknown_job_returns_stable_not_found(client: TestClient) -> None:
     assert response.json()["code"] == "NOT_FOUND"
 
 
-def test_config_update_persists_only_validated_non_secret_fields(client: TestClient) -> None:
+def test_config_update_persists_only_validated_non_secret_fields(
+    client: TestClient,
+) -> None:
     updated = client.put(
         "/api/plugins/douyin-lead/config",
         json={"collectorBaseUrl": "http://127.0.0.1:9090/"},
@@ -125,7 +133,10 @@ def test_config_update_persists_only_validated_non_secret_fields(client: TestCli
         json={"cookie": "must-not-store"},
     )
     assert secret.status_code == 422
-    assert "must-not-store" not in (Path(os.environ["HERMES_HOME"]) / "config.yaml").read_text()
+    assert (
+        "must-not-store"
+        not in (Path(os.environ["HERMES_HOME"]) / "config.yaml").read_text()
+    )
 
     missing_authorization_ref = client.put(
         "/api/plugins/douyin-lead/config",
@@ -193,3 +204,118 @@ def test_job_events_are_append_only_and_cursor_paginated(client: TestClient) -> 
     )
     assert invalid.status_code == 422
     assert invalid.json()["code"] == "INVALID_REQUEST"
+
+
+def _seed_lead() -> tuple[DouyinLeadService, str]:
+    service = DouyinLeadService()
+    service.initialize()
+    evidence = EvidenceRepository(service.database)
+    content, _ = evidence.put_content_item(
+        workspace_id="local-default",
+        platform="douyin",
+        platform_item_id="7420001",
+        url="https://www.douyin.com/video/7420001",
+        author_id="creator-hash",
+        author_label="木门工厂老周",
+        title="全屋木门怎么选",
+        raw_ref="raw/job-1/1",
+    )
+    comment, _ = evidence.put_comment(
+        workspace_id="local-default",
+        content_item_id=content.id,
+        platform="douyin",
+        platform_comment_id="comment-1",
+        author_id="viewer-hash",
+        author_label="准备装修的小林",
+        text="最近在装修，想了解木门怎么选。",
+        canonical_hash="comment-hash-1",
+        raw_ref="raw/job-1/2",
+    )
+    lead = evidence.create_lead(
+        workspace_id="local-default",
+        source_kind="comment",
+        source_id=comment.id,
+        intent_score=82,
+        intent_labels=["explicit_need"],
+        risk_labels=[],
+        rationale="用户明确表达装修和选型需求。",
+    )
+    return service, lead.id
+
+
+def test_lead_list_and_detail_include_public_evidence_without_raw_paths(
+    client: TestClient,
+) -> None:
+    _, lead_id = _seed_lead()
+
+    listed = client.get(
+        "/api/plugins/douyin-lead/leads",
+        params={"minIntentScore": 80, "status": "candidate"},
+    )
+    detail = client.get(f"/api/plugins/douyin-lead/leads/{lead_id}")
+
+    assert listed.status_code == 200
+    assert [item["id"] for item in listed.json()["items"]] == [lead_id]
+    assert detail.status_code == 200
+    payload = detail.json()
+    assert payload["evidence"]["text"] == "最近在装修，想了解木门怎么选。"
+    assert payload["evidence"]["authorLabel"] == "准备装修的小林"
+    assert payload["evidence"]["contentItem"]["authorLabel"] == "木门工厂老周"
+    assert (
+        payload["evidence"]["contentItem"]["url"]
+        == "https://www.douyin.com/video/7420001"
+    )
+    serialized = detail.text.lower()
+    assert "raw_ref" not in serialized
+    assert "raw/job-1" not in serialized
+
+
+class FakeDraftAdapter:
+    def generate(self, request):
+        return DraftGenerationResult(
+            candidate=DraftCandidate(
+                text="可以先说说你更关注隔音、材质还是预算，我可以按需求整理选型建议。",
+                knowledge_ref_ids=(request.knowledge_snippets[0].id,),
+                factual_claims=("可以按需求整理选型建议。",),
+                policy_findings=(),
+            ),
+            model_ref="fake-provider/fake-model",
+        )
+
+
+def test_generate_draft_is_grounded_and_stops_at_needs_review(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, lead_id = _seed_lead()
+    knowledge_root = Path(os.environ["HERMES_HOME"]) / "douyin-lead" / "knowledge"
+    knowledge_root.mkdir(parents=True)
+    (knowledge_root / "product.md").write_text(
+        "可根据用户的空间需求提供木门选型建议。",
+        encoding="utf-8",
+    )
+    knowledge = KnowledgeStore.default()
+    item = knowledge.list_items()[0]
+    service = DouyinLeadService(
+        draft_adapter=FakeDraftAdapter(),
+        knowledge_store=knowledge,
+    )
+    monkeypatch.setattr(plugin_api, "_service", lambda: service)
+
+    response = client.post(
+        f"/api/plugins/douyin-lead/leads/{lead_id}/drafts",
+        json={
+            "knowledgeBaseIds": [item.id],
+            "language": "zh-CN",
+            "tone": "helpful",
+        },
+    )
+
+    assert response.status_code == 201
+    drafts = response.json()
+    assert len(drafts) == 1
+    assert drafts[0]["status"] == "needs_review"
+    assert drafts[0]["knowledgeRefs"] == [
+        {"id": item.id, "label": "product.md", "version": item.version}
+    ]
+    assert "send" not in response.text.lower()

@@ -143,7 +143,7 @@ afterEach(() => {
 })
 
 describe('DouyinLeadAgentView', () => {
-  it('shows critical readiness and remains read-only when the page opens', async () => {
+  it('provisions the isolated local profile and remains externally read-only when the page opens', async () => {
     renderView()
 
     expect(await screen.findByText('MediaCrawler')).toBeTruthy()
@@ -162,7 +162,7 @@ describe('DouyinLeadAgentView', () => {
     expect(listJobs).toHaveBeenCalledWith({ limit: 20 })
     expect(listLeads).toHaveBeenCalledWith({ limit: 50 })
     expect(startJob).not.toHaveBeenCalled()
-    expect(ensureProfile).not.toHaveBeenCalled()
+    expect(ensureProfile).toHaveBeenCalledOnce()
     expect(onLaunchAgent).not.toHaveBeenCalled()
   })
 
@@ -178,6 +178,19 @@ describe('DouyinLeadAgentView', () => {
     expect(startJob).not.toHaveBeenCalled()
   })
 
+  it('stops before workspace reads when isolated profile provisioning fails', async () => {
+    ensureProfile.mockRejectedValueOnce(new Error('专用 profile 初始化失败'))
+
+    renderView()
+
+    expect(await screen.findByText('专用 profile 初始化失败')).toBeTruthy()
+    expect(getHealth).not.toHaveBeenCalled()
+    expect(getConfig).not.toHaveBeenCalled()
+    expect(listJobs).not.toHaveBeenCalled()
+    expect(listLeads).not.toHaveBeenCalled()
+    expect(onLaunchAgent).not.toHaveBeenCalled()
+  })
+
   it('creates the dedicated profile and opens Agent only after an explicit click', async () => {
     renderView()
     await screen.findByText('MediaCrawler')
@@ -188,7 +201,7 @@ describe('DouyinLeadAgentView', () => {
     expect(onLaunchAgent).toHaveBeenCalledWith({
       cwd: '/workspaces/hermes',
       profileId: 'douyin-lead-agent',
-      prompt: expect.stringContaining('只做分析和草稿')
+      prompt: expect.stringMatching(/douyin-lead:douyin-lead-analysis.*只做分析和草稿/)
     })
     expect(startJob).not.toHaveBeenCalled()
   })

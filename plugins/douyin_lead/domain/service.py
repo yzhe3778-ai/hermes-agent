@@ -1,9 +1,8 @@
-"""Application service used by dashboard API and read-only plugin tools."""
+"""Application service used by the dashboard API and bounded local plugin tools."""
 
 from __future__ import annotations
 
 import re
-from pathlib import Path
 from typing import Any
 
 from hermes_constants import get_hermes_home
@@ -14,17 +13,39 @@ from plugins.douyin_lead.config import (
     resolve_douyin_lead_paths,
     save_douyin_lead_config,
 )
-from plugins.douyin_lead.domain.models import CollectionJobRecord
+from plugins.douyin_lead.domain.drafts import (
+    DraftCandidate,
+    DraftGenerationAdapter,
+    DraftValidationError,
+    GroundedDraftService,
+    runtime_draft_adapter,
+)
+from plugins.douyin_lead.domain.knowledge import KnowledgeError, KnowledgeStore
+from plugins.douyin_lead.domain.models import (
+    CollectionJobRecord,
+    CommentRecord,
+    ContentItemRecord,
+    LeadRecord,
+    ReplyDraftRecord,
+)
+from plugins.douyin_lead.domain.scoring import LeadAnalysis
 from plugins.douyin_lead.domain.state_machine import InvalidStateTransition
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
     AuditEventRepository,
     CollectionEventRepository,
     CollectionJobRepository,
+    EvidenceRepository,
 )
 
 
 _CAMEL_BOUNDARY = re.compile(r"_([a-z])")
+_DEFAULT_PROHIBITED_PHRASES = (
+    "加微信",
+    "百分百",
+    "保证有效",
+    "绝对治愈",
+)
 
 
 def _camel(key: str) -> str:
@@ -40,7 +61,9 @@ def _camelize(value: Any) -> Any:
 
 
 class DouyinLeadServiceError(RuntimeError):
-    def __init__(self, code: str, message: str, *, status: int, retryable: bool = False) -> None:
+    def __init__(
+        self, code: str, message: str, *, status: int, retryable: bool = False
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.status = status
@@ -53,13 +76,18 @@ class DouyinLeadService:
         *,
         database: DouyinLeadDatabase | None = None,
         config: DouyinLeadConfig | None = None,
+        draft_adapter: DraftGenerationAdapter | None = None,
+        knowledge_store: KnowledgeStore | None = None,
     ) -> None:
         paths = resolve_douyin_lead_paths()
         self.database = database or DouyinLeadDatabase(paths.database)
         self.config = config or load_douyin_lead_config()
         self.jobs = CollectionJobRepository(self.database)
         self.collection_events = CollectionEventRepository(self.database)
+        self.evidence = EvidenceRepository(self.database)
         self.audit = AuditEventRepository(self.database)
+        self.draft_adapter = draft_adapter
+        self.knowledge = knowledge_store or KnowledgeStore.default()
 
     def initialize(self) -> None:
         self.database.initialize()
@@ -67,29 +95,46 @@ class DouyinLeadService:
     def health(self) -> dict[str, Any]:
         try:
             self.initialize()
-            database_check = self._check("DATABASE_READY", "业务数据库可读写。", "ready")
+            database_check = self._check(
+                "DATABASE_READY", "业务数据库可读写。", "ready"
+            )
         except Exception:
-            database_check = self._check("DATABASE_UNAVAILABLE", "业务数据库初始化失败。", "blocked")
+            database_check = self._check(
+                "DATABASE_UNAVAILABLE", "业务数据库初始化失败。", "blocked"
+            )
 
         collector_check = (
-            self._check("COLLECTOR_CONFIGURED", "MediaCrawler sidecar 已配置。", "ready")
+            self._check(
+                "COLLECTOR_CONFIGURED", "MediaCrawler sidecar 已配置。", "ready"
+            )
             if self.config.collector_base_url
-            else self._check("COLLECTOR_UNAVAILABLE", "尚未配置 MediaCrawler sidecar。", "degraded")
+            else self._check(
+                "COLLECTOR_UNAVAILABLE", "尚未配置 MediaCrawler sidecar。", "degraded"
+            )
         )
         agent_ready = self._profile_exists(self.config.agent_profile_id)
         agent_check = self._check(
             "AGENT_PROFILE_READY" if agent_ready else "AGENT_PROFILE_MISSING",
-            "抖音获客 Agent profile 已就绪。" if agent_ready else "抖音获客 Agent profile 将在桌面端首次启动时创建。",
+            "抖音获客 Agent profile 已就绪。"
+            if agent_ready
+            else "抖音获客 Agent profile 将在桌面端首次启动时创建。",
             "ready" if agent_ready else "degraded",
         )
-        knowledge_ready = self._knowledge_exists()
+        try:
+            knowledge_ready = bool(self.knowledge.list_items())
+        except Exception:
+            knowledge_ready = False
         knowledge_check = self._check(
             "KNOWLEDGE_READY" if knowledge_ready else "KNOWLEDGE_NOT_READY",
-            "知识库中已有可引用内容。" if knowledge_ready else "尚未选择抖音回复知识库。",
+            "知识库中已有可引用内容。"
+            if knowledge_ready
+            else "尚未选择抖音回复知识库。",
             "ready" if knowledge_ready else "degraded",
         )
         license_check = self._check(
-            "COMMERCIAL_AUTHORIZED" if self.config.commercial_use_authorized else "POC_ONLY",
+            "COMMERCIAL_AUTHORIZED"
+            if self.config.commercial_use_authorized
+            else "POC_ONLY",
             "已记录商业授权引用。"
             if self.config.commercial_use_authorized
             else "MediaCrawler 当前仅允许内部 POC 小样本。",
@@ -106,10 +151,18 @@ class DouyinLeadService:
                 "等待 Hermes 内置浏览器附加 douyin-operator 登录态。",
                 "degraded",
             ),
-            "runner": self._check("RUNNER_READY", "本地 Hermes backend 正在运行。", "ready"),
+            "runner": self._check(
+                "RUNNER_READY", "本地 Hermes backend 正在运行。", "ready"
+            ),
         }
-        overall = "blocked" if database_check["state"] == "blocked" else (
-            "ready" if all(check["state"] == "ready" for check in checks.values()) else "degraded"
+        overall = (
+            "blocked"
+            if database_check["state"] == "blocked"
+            else (
+                "ready"
+                if all(check["state"] == "ready" for check in checks.values())
+                else "degraded"
+            )
         )
         return {"checks": checks, "overall": overall, "version": "0.1.0"}
 
@@ -127,12 +180,6 @@ class DouyinLeadService:
             return True
         return any(candidate.is_dir() for candidate in candidates)
 
-    @staticmethod
-    def _knowledge_exists() -> bool:
-        home = get_hermes_home()
-        roots = [home / "knowledge", home / "douyin-lead" / "knowledge"]
-        return any(root.is_dir() and any(path.is_file() for path in root.iterdir()) for root in roots)
-
     def public_config(self) -> dict[str, Any]:
         return _camelize(self.config.public_dict())
 
@@ -144,7 +191,9 @@ class DouyinLeadService:
         self.config = next_config
         return self.public_config()
 
-    def create_job(self, workspace_id: str, *, kind: str, query: dict[str, Any]) -> CollectionJobRecord:
+    def create_job(
+        self, workspace_id: str, *, kind: str, query: dict[str, Any]
+    ) -> CollectionJobRecord:
         self.initialize()
         self._validate_license(query)
         job = self.jobs.create(workspace_id=workspace_id, kind=kind, query=query)
@@ -161,7 +210,11 @@ class DouyinLeadService:
     def _validate_license(self, query: dict[str, Any]) -> None:
         if self.config.commercial_use_authorized:
             return
-        if not query.get("poc") or query.get("works_limit", 0) > 3 or query.get("comments_per_work", 0) > 20:
+        if (
+            not query.get("poc")
+            or query.get("works_limit", 0) > 3
+            or query.get("comments_per_work", 0) > 20
+        ):
             raise DouyinLeadServiceError(
                 "LICENSE_NOT_AUTHORIZED",
                 "未记录 MediaCrawler 商业授权；当前仅允许 3 个作品、每个 20 条评论的内部 POC。",
@@ -177,7 +230,9 @@ class DouyinLeadService:
         try:
             job = self.jobs.get(job_id)
         except KeyError as exc:
-            raise DouyinLeadServiceError("NOT_FOUND", "采集任务不存在。", status=404) from exc
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "采集任务不存在。", status=404
+            ) from exc
         if job.workspace_id != workspace_id:
             raise DouyinLeadServiceError("NOT_FOUND", "采集任务不存在。", status=404)
         return job
@@ -199,7 +254,9 @@ class DouyinLeadService:
                 limit=limit,
             )
         except ValueError as exc:
-            raise DouyinLeadServiceError("INVALID_REQUEST", str(exc), status=422) from exc
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", str(exc), status=422
+            ) from exc
         return [
             {
                 "createdAt": event.created_at,
@@ -221,10 +278,273 @@ class DouyinLeadService:
 
     def cancel_job(self, workspace_id: str, job_id: str) -> CollectionJobRecord:
         job = self.get_job(workspace_id, job_id)
-        return self._transition(workspace_id, job, "cancelled", "collection_job.cancelled")
+        return self._transition(
+            workspace_id, job, "cancelled", "collection_job.cancelled"
+        )
+
+    def list_unscored_evidence(
+        self, workspace_id: str, *, limit: int
+    ) -> list[dict[str, Any]]:
+        self.initialize()
+        comments = self.evidence.list_unscored_comments(workspace_id, limit=limit)
+        return [
+            comment_evidence_to_dict(
+                comment,
+                self.evidence.get_content_item(workspace_id, comment.content_item_id),
+            )
+            for comment in comments
+        ]
+
+    def submit_analysis(
+        self,
+        workspace_id: str,
+        *,
+        source_id: str,
+        source_kind: str,
+        analysis: LeadAnalysis,
+    ) -> LeadRecord:
+        self.initialize()
+        if source_kind != "comment":
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST",
+                "当前评分提交只接受已标准化的公开评论证据。",
+                status=422,
+            )
+        try:
+            self.evidence.get_comment(workspace_id, source_id)
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "评论证据不存在。", status=404
+            ) from exc
+        status = (
+            "qualified"
+            if analysis.intent_score >= 70 and not analysis.risk_labels
+            else "candidate"
+        )
+        lead = self.evidence.upsert_lead(
+            workspace_id=workspace_id,
+            source_kind=source_kind,
+            source_id=source_id,
+            intent_score=analysis.intent_score,
+            intent_labels=list(analysis.intent_labels),
+            risk_labels=list(analysis.risk_labels),
+            rationale=analysis.rationale,
+            status=status,
+        )
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="douyin-lead-agent",
+            action="lead.analysis_submitted",
+            target=lead.id,
+            result="accepted",
+            payload={
+                "intent_score": analysis.intent_score,
+                "model_ref": analysis.model_ref,
+                "source_id": source_id,
+                "source_kind": source_kind,
+            },
+        )
+        return lead
+
+    def list_leads(
+        self,
+        workspace_id: str,
+        *,
+        cursor: str | None,
+        limit: int,
+        min_intent_score: int | None = None,
+        risk_label: str | None = None,
+        status: str | None = None,
+    ) -> tuple[list[LeadRecord], str | None]:
+        self.initialize()
+        try:
+            offset = int(cursor) if cursor is not None else 0
+        except (TypeError, ValueError) as exc:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "线索游标无效。", status=422
+            ) from exc
+        if offset < 0:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "线索游标无效。", status=422
+            )
+        records, next_offset = self.evidence.list_leads(
+            workspace_id,
+            limit=limit,
+            offset=offset,
+            min_intent_score=min_intent_score,
+            risk_label=risk_label,
+            status=status,
+        )
+        return records, str(next_offset) if next_offset is not None else None
+
+    def get_lead_detail(self, workspace_id: str, lead_id: str) -> dict[str, Any]:
+        self.initialize()
+        try:
+            lead = self.evidence.get_lead(workspace_id, lead_id)
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "线索不存在。", status=404
+            ) from exc
+        if lead.source_kind != "comment":
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "直播线索证据尚未接入。", status=404
+            )
+        try:
+            comment = self.evidence.get_comment(workspace_id, lead.source_id)
+            content = self.evidence.get_content_item(
+                workspace_id, comment.content_item_id
+            )
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "线索证据不存在。", status=404
+            ) from exc
+        drafts = self.evidence.list_reply_drafts(workspace_id, lead.id)
+        return {
+            "drafts": [reply_draft_to_dict(draft) for draft in drafts],
+            "evidence": comment_evidence_to_dict(comment, content),
+            "lead": lead_to_dict(lead),
+        }
+
+    def generate_draft(
+        self,
+        workspace_id: str,
+        lead_id: str,
+        *,
+        knowledge_ids: tuple[str, ...],
+        language: str,
+        tone: str,
+    ) -> ReplyDraftRecord:
+        self.initialize()
+        adapter = self.draft_adapter or runtime_draft_adapter()
+        if adapter is None:
+            raise DouyinLeadServiceError(
+                "AGENT_UNAVAILABLE",
+                "抖音获客 Agent 尚未连接，无法生成知识库草稿。",
+                status=503,
+                retryable=True,
+            )
+        try:
+            lead = self.evidence.get_lead(workspace_id, lead_id)
+            if lead.source_kind != "comment":
+                raise DouyinLeadServiceError(
+                    "INVALID_REQUEST", "直播线索草稿尚未接入。", status=422
+                )
+            comment = self.evidence.get_comment(workspace_id, lead.source_id)
+            content = self.evidence.get_content_item(
+                workspace_id, comment.content_item_id
+            )
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "线索或评论证据不存在。", status=404
+            ) from exc
+        generator = GroundedDraftService(
+            adapter=adapter,
+            evidence=self.evidence,
+            knowledge=self.knowledge,
+            prohibited_phrases=_DEFAULT_PROHIBITED_PHRASES,
+        )
+        try:
+            draft = generator.generate(
+                workspace_id=workspace_id,
+                lead=lead,
+                source_text=comment.text,
+                author_label=comment.author_label,
+                content_title=content.title,
+                content_url=content.url,
+                knowledge_ids=knowledge_ids,
+                language=language,
+                tone=tone,
+            )
+        except KnowledgeError as exc:
+            raise DouyinLeadServiceError(
+                "KNOWLEDGE_NOT_READY", str(exc), status=409
+            ) from exc
+        except DraftValidationError as exc:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", str(exc), status=422
+            ) from exc
+        except Exception as exc:
+            raise DouyinLeadServiceError(
+                "AGENT_UNAVAILABLE",
+                "抖音获客 Agent 生成草稿失败，请稍后重试。",
+                status=503,
+                retryable=True,
+            ) from exc
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="douyin-lead-agent",
+            action="reply_draft.created",
+            target=draft.id,
+            result="needs_review",
+            payload={"lead_id": lead.id, "text_sha256": draft.text_sha256},
+        )
+        return draft
+
+    def save_submitted_draft(
+        self,
+        workspace_id: str,
+        lead_id: str,
+        *,
+        candidate: DraftCandidate,
+        knowledge_ids: tuple[str, ...],
+        model_ref: str = "hermes-agent/typed-submission",
+    ) -> ReplyDraftRecord:
+        self.initialize()
+        try:
+            lead = self.evidence.get_lead(workspace_id, lead_id)
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "线索不存在。", status=404
+            ) from exc
+        try:
+            snapshots = self.knowledge.snapshot(knowledge_ids)
+            service = GroundedDraftService(
+                adapter=self.draft_adapter or runtime_draft_adapter(),
+                evidence=self.evidence,
+                knowledge=self.knowledge,
+                prohibited_phrases=_DEFAULT_PROHIBITED_PHRASES,
+            )
+            draft = service.save_candidate(
+                workspace_id=workspace_id,
+                lead=lead,
+                candidate=candidate,
+                model_ref=model_ref,
+                snapshots=snapshots,
+            )
+        except KnowledgeError as exc:
+            raise DouyinLeadServiceError(
+                "KNOWLEDGE_NOT_READY", str(exc), status=409
+            ) from exc
+        except DraftValidationError as exc:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", str(exc), status=422
+            ) from exc
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="douyin-lead-agent",
+            action="reply_draft.submitted",
+            target=draft.id,
+            result="needs_review",
+            payload={"lead_id": lead.id, "text_sha256": draft.text_sha256},
+        )
+        return draft
+
+    def list_knowledge(self, *, include_text: bool = False) -> list[dict[str, Any]]:
+        items = self.knowledge.list_items()
+        return [
+            {
+                **item.reference(),
+                **({"text": item.text} if include_text else {}),
+            }
+            for item in items
+        ]
 
     def _transition(
-        self, workspace_id: str, job: CollectionJobRecord, target: str, audit_action: str
+        self,
+        workspace_id: str,
+        job: CollectionJobRecord,
+        target: str,
+        audit_action: str,
     ) -> CollectionJobRecord:
         try:
             updated = self.jobs.transition(job.id, expected=job.status, target=target)
@@ -255,4 +575,61 @@ def collection_job_to_dict(job: CollectionJobRecord) -> dict[str, Any]:
         "status": job.status,
         "updatedAt": job.updated_at,
         "workspaceId": job.workspace_id,
+    }
+
+
+def lead_to_dict(lead: LeadRecord) -> dict[str, Any]:
+    return {
+        "createdAt": lead.created_at,
+        "id": lead.id,
+        "intentLabels": lead.intent_labels,
+        "intentScore": lead.intent_score,
+        "rationale": lead.rationale,
+        "riskLabels": lead.risk_labels,
+        "sourceId": lead.source_id,
+        "sourceKind": lead.source_kind,
+        "status": lead.status,
+        "updatedAt": lead.updated_at,
+        "workspaceId": lead.workspace_id,
+    }
+
+
+def reply_draft_to_dict(draft: ReplyDraftRecord) -> dict[str, Any]:
+    return {
+        "createdAt": draft.created_at,
+        "id": draft.id,
+        "knowledgeRefs": draft.knowledge_refs,
+        "leadId": draft.lead_id,
+        "modelRef": draft.model_ref,
+        "policyFindings": draft.policy_findings,
+        "status": draft.status,
+        "text": draft.text,
+        "textSha256": draft.text_sha256,
+        "updatedAt": draft.updated_at,
+    }
+
+
+def content_item_to_dict(content: ContentItemRecord) -> dict[str, Any]:
+    return {
+        "authorId": content.author_id,
+        "authorLabel": content.author_label,
+        "id": content.id,
+        "platformItemId": content.platform_item_id,
+        "publishedAt": content.published_at,
+        "title": content.title,
+        "url": content.url,
+    }
+
+
+def comment_evidence_to_dict(
+    comment: CommentRecord, content: ContentItemRecord
+) -> dict[str, Any]:
+    return {
+        "authorId": comment.author_id,
+        "authorLabel": comment.author_label,
+        "contentItem": content_item_to_dict(content),
+        "id": comment.id,
+        "platformCommentId": comment.platform_comment_id,
+        "publishedAt": comment.published_at,
+        "text": comment.text,
     }

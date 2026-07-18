@@ -1,6 +1,6 @@
 name: douyin-lead
 version: 0.1.0
-description: "Read-only Douyin collection and lead-analysis workspace. MediaCrawler is an external POC-only sidecar until separate commercial authorization is recorded."
+description: "Bounded Douyin collection and lead-analysis workspace. Agent mutations stop at local typed analysis and needs-review drafts; MediaCrawler remains an external POC-only sidecar until commercial authorization is recorded."
 author: Hermes
 kind: standalone
 platforms:
@@ -10,4 +10,10 @@ platforms:
 provides_tools:
   - douyin_lead_health
   - douyin_lead_list_jobs
+  - douyin_lead_list_evidence
   - douyin_lead_list_leads
+  - douyin_lead_get_lead
+  - douyin_lead_list_knowledge
+  - douyin_lead_get_knowledge
+  - douyin_lead_submit_analysis
+  - douyin_lead_submit_draft
