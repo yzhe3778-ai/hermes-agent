@@ -278,6 +278,30 @@ def test_http_failures_are_stable_and_redacted(failure: str) -> None:
     assert "Bearer" not in str(error.value)
 
 
+@pytest.mark.parametrize(
+    ("message", "sensitive"),
+    [
+        (
+            "Connecting to browser via CDP: ws://localhost:9222/devtools/browser/private-id",
+            "ws://localhost:9222/devtools/browser/private-id",
+        ),
+        (
+            "User data directory: /private/tmp/hermes-poc/browser_data/cdp_profile",
+            "/private/tmp/hermes-poc/browser_data/cdp_profile",
+        ),
+        (
+            "Chrome --user-data-dir=/private/tmp/hermes-poc/browser_data/cdp_profile",
+            "/private/tmp/hermes-poc/browser_data/cdp_profile",
+        ),
+    ],
+)
+def test_collector_logs_redact_browser_control_details(message: str, sensitive: str) -> None:
+    redacted = MediaCrawlerAdapter._redact_log(message)
+
+    assert sensitive not in redacted
+    assert "[REDACTED_" in redacted
+
+
 def test_unknown_run_is_rejected(adapter: MediaCrawlerAdapter) -> None:
     with pytest.raises(KeyError):
         adapter.status("missing-run")

@@ -535,4 +535,23 @@ class MediaCrawlerAdapter:
             r"\1[REDACTED]",
             redacted,
         )
+        # MediaCrawler logs its ephemeral DevTools browser endpoint and the
+        # dedicated browser profile path at INFO level.  Both are local
+        # control-plane details and must not be copied into durable collection
+        # events or exported POC evidence.
+        redacted = re.sub(
+            r"(?i)\b(?:ws|wss)://[^\s'\"<>]+",
+            "[REDACTED_CDP_ENDPOINT]",
+            redacted,
+        )
+        redacted = re.sub(
+            r"(?i)(user data directory:\s*).*$",
+            r"\1[REDACTED_PROFILE_PATH]",
+            redacted,
+        )
+        redacted = re.sub(
+            r"(?i)(--user-data-dir(?:=|\s+))(?:\"[^\"]*\"|'[^']*'|\S+)",
+            r"\1[REDACTED_PROFILE_PATH]",
+            redacted,
+        )
         return redacted
