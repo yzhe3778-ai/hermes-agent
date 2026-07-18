@@ -894,6 +894,42 @@ def test_plugin_browser_callback_resolves_only_live_desktop_sessions(monkeypatch
     assert server.desktop_browser_callback_for_session("missing") is None
 
 
+def test_plugin_browser_action_callback_uses_only_the_live_desktop_webview(monkeypatch):
+    sid = "plugin-desktop-action-test"
+    monkeypatch.setitem(
+        server._sessions,
+        sid,
+        {"session_key": "durable-desktop-action-key", "source": "desktop"},
+    )
+    requests = []
+    monkeypatch.setattr(
+        server,
+        "_desktop_browser_request",
+        lambda resolved_sid, operation, payload=None: requests.append(
+            (resolved_sid, operation, payload)
+        )
+        or {"ok": True, "action": {"ok": True}},
+    )
+
+    callback = server.desktop_browser_action_callback_for_session(
+        "durable-desktop-action-key"
+    )
+
+    assert callback is not None
+    assert callback({"kind": "siteReply", "actionId": "action-1"}) == {
+        "ok": True,
+        "action": {"ok": True},
+    }
+    assert requests == [
+        (
+            sid,
+            "action",
+            {"action": {"kind": "siteReply", "actionId": "action-1"}},
+        )
+    ]
+    assert server.desktop_browser_action_callback_for_session("missing") is None
+
+
 def test_dispatch_rejects_non_object_request():
     resp = server.dispatch([])
 

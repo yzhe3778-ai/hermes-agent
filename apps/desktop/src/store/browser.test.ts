@@ -118,6 +118,47 @@ describe('browser rail store', () => {
     })
   })
 
+  it('accepts only a fully bound Douyin reply operation payload', () => {
+    $activeSessionId.set('session-1')
+    const reply = {
+      actionId: 'action-1',
+      expectedUrl: 'https://live.douyin.com/123456',
+      mode: 'dispatch' as const,
+      replySha256: 'b'.repeat(64),
+      replyText: '批准后的唯一回复',
+      snapshotVersion: 'snapshot-before-send',
+      targetAuthorId: 'user-1',
+      targetCommentId: 'comment-1',
+      targetFingerprint: 'c'.repeat(64),
+      targetTextSha256: 'a'.repeat(64)
+    }
+
+    expect(
+      driveBrowser({
+        action: 'act',
+        domAction: { actionId: reply.actionId, kind: 'douyinReply', reply },
+        requestId: 'reply-request-1'
+      })
+    ).toBe(true)
+    expect($browserDriveCommand.get()).toMatchObject({
+      action: 'act',
+      domAction: { actionId: 'action-1', kind: 'douyinReply', reply }
+    })
+
+    resetBrowserRegistryForTests()
+    expect(
+      driveBrowser({
+        action: 'act',
+        domAction: {
+          actionId: reply.actionId,
+          kind: 'douyinReply',
+          reply: { ...reply, untrustedSelector: 'button' }
+        }
+      } as never)
+    ).toBe(false)
+    expect($browserDriveCommand.get()).toBeNull()
+  })
+
   it('rejects browser drive payloads with unknown nested fields', () => {
     $activeSessionId.set('session-1')
 

@@ -230,7 +230,15 @@ export type DesktopBrowserDriveAction =
   | 'snapshot'
   | 'watch'
 
-export type DesktopBrowserDomActionKind = 'click' | 'press' | 'scroll' | 'select' | 'setValue' | 'type' | 'upload'
+export type DesktopBrowserDomActionKind =
+  | 'click'
+  | 'douyinReply'
+  | 'press'
+  | 'scroll'
+  | 'select'
+  | 'setValue'
+  | 'type'
+  | 'upload'
 
 export interface DesktopBrowserDomAction {
   actionId?: string
@@ -240,12 +248,26 @@ export interface DesktopBrowserDomAction {
   index?: number
   key?: string
   kind: DesktopBrowserDomActionKind
+  reply?: DesktopBrowserDouyinReplyRequest
   selector?: string
   snapshotVersion?: string
   target?: DesktopBrowserElementFingerprint
   text?: string
   upload?: DesktopBrowserUploadMetadata
   value?: string
+}
+
+export interface DesktopBrowserDouyinReplyRequest {
+  actionId: string
+  expectedUrl: string
+  mode: 'dispatch' | 'inspect' | 'verify'
+  replySha256: string
+  targetCommentId: string
+  targetFingerprint: string
+  targetTextSha256: string
+  replyText?: string
+  snapshotVersion?: string
+  targetAuthorId?: string
 }
 
 export interface DesktopBrowserUploadMetadata {
@@ -384,14 +406,26 @@ export interface DesktopBrowserActionTarget {
 export interface DesktopBrowserActionResult {
   action: DesktopBrowserDomActionKind
   actionId?: string
+  adapterVersion?: string
   capturedAt: number
   dispatched: boolean
   ok: boolean
   sessionId: string
   snapshotVersion?: string
+  steps?: string[]
   target?: DesktopBrowserActionTarget
+  targetFingerprint?: string
+  targetVerified?: boolean
   title?: string
   url?: string
+  verification?: {
+    outcome: 'unknown' | 'verification_failed' | 'verified'
+    targetFingerprint: string
+  } | null
+  errorCode?: string
+  finalUrl?: string
+  inputVerified?: boolean
+  riskCode?: string | null
   error?: string
 }
 

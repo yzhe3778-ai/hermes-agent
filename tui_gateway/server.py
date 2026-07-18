@@ -4038,6 +4038,35 @@ def desktop_browser_callback_for_session(session_id: str):
     return lambda name, args: _desktop_browser_agent_callback(sid, name, args)
 
 
+def desktop_browser_action_callback_for_session(session_id: str):
+    """Return a narrow same-webview action bridge for a live Desktop session.
+
+    Capability plugins use this only after their own durable approval and
+    idempotency checks. The renderer still validates the complete structured
+    action before executing it; no JavaScript source crosses this boundary.
+    """
+    requested = str(session_id or "").strip()
+    if not requested:
+        return None
+    sid = ""
+    session = None
+    with _sessions_lock:
+        direct = _sessions.get(requested)
+        if direct is not None:
+            sid, session = requested, direct
+        else:
+            found = _find_live_session_by_key(requested)
+            if found is not None:
+                sid, session = found
+        if session is None or _session_source(session) != "desktop":
+            return None
+    return lambda action: _desktop_browser_request(
+        sid,
+        "action",
+        {"action": action},
+    )
+
+
 def _agent_cbs(sid: str) -> dict:
     callbacks = {
         "tool_start_callback": lambda tc_id, name, args: _on_tool_start(

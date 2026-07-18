@@ -48,9 +48,9 @@ export interface DouyinLiveEvent {
 
 export interface DouyinReplyTargetFingerprint {
   text: string
-  userName: string
   authorId?: string
   sourceId?: string
+  userName?: string
 }
 
 export interface DouyinReplyTargetCandidate {

@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping
 
 
 DesktopBrowserCallback = Callable[[str, dict[str, Any]], object]
+DesktopBrowserActionCallback = Callable[[dict[str, Any]], object]
 
 
 class DesktopBrowserUnavailable(RuntimeError):
@@ -117,3 +118,191 @@ class DesktopBrowserLiveAdapter:
 
     def stop(self, *, max_events: int = 50) -> DesktopLiveBatch:
         return self._watch("stop", max_events=max_events)
+
+
+@dataclass(frozen=True)
+class _DesktopReplyResult:
+    dispatched: bool
+    error_code: str | None
+    final_url: str
+    input_verified: bool
+    risk_code: str | None
+    snapshot_version: str
+    target_fingerprint: str
+    target_verified: bool
+    verification: Mapping[str, Any] | None
+
+
+class DesktopBrowserReplyAdapter:
+    """Approval-orchestrated atomic reply actions in the operator webview."""
+
+    def __init__(self, callback: DesktopBrowserActionCallback | None) -> None:
+        if not callable(callback):
+            raise DesktopBrowserUnavailable(
+                "An active Hermes Desktop action callback is required"
+            )
+        self._callback = callback
+
+    @staticmethod
+    def _payload(
+        action,
+        *,
+        mode: str,
+        reply_text: str | None = None,
+        snapshot_version: str | None = None,
+    ) -> dict[str, Any]:
+        if mode not in {"inspect", "dispatch", "verify"}:
+            raise ValueError("unsupported reply operation mode")
+        if not action.target_comment_id:
+            raise DesktopBrowserReadError("Reply action has no bound comment identity")
+        reply = {
+            "actionId": action.action_id,
+            "expectedUrl": action.target_url,
+            "mode": mode,
+            "replySha256": action.reply_sha256,
+            "targetCommentId": action.target_comment_id,
+            "targetFingerprint": action.target_fingerprint,
+            "targetTextSha256": action.target_text_sha256,
+            **(
+                {"targetAuthorId": action.target_author_id}
+                if action.target_author_id
+                else {}
+            ),
+            **({"replyText": reply_text} if reply_text is not None else {}),
+            **(
+                {"snapshotVersion": snapshot_version}
+                if snapshot_version is not None
+                else {}
+            ),
+        }
+        return {
+            "actionId": action.action_id,
+            "kind": "douyinReply",
+            "reply": reply,
+        }
+
+    def _run(
+        self,
+        action,
+        *,
+        mode: str,
+        reply_text: str | None = None,
+        snapshot_version: str | None = None,
+    ) -> _DesktopReplyResult:
+        payload = self._payload(
+            action,
+            mode=mode,
+            reply_text=reply_text,
+            snapshot_version=snapshot_version,
+        )
+        try:
+            raw = self._callback(payload)
+        except Exception as exc:
+            raise DesktopBrowserReadError(
+                "Hermes Desktop reply operation failed"
+            ) from exc
+        if not isinstance(raw, Mapping) or raw.get("ok") is not True:
+            message = _bounded_text(
+                raw.get("error") if isinstance(raw, Mapping) else "", limit=500
+            )
+            raise DesktopBrowserReadError(
+                message or "Hermes Desktop reply operation was not acknowledged"
+            )
+        result = raw.get("action")
+        if (
+            not isinstance(result, Mapping)
+            or result.get("ok") is not True
+            or result.get("action") != "douyinReply"
+            or result.get("actionId") != action.action_id
+        ):
+            raise DesktopBrowserReadError(
+                "Hermes Desktop returned a malformed reply action result"
+            )
+        version = _bounded_text(result.get("snapshotVersion"), limit=500)
+        final_url = _bounded_text(
+            result.get("finalUrl") or result.get("url"), limit=8_000
+        )
+        if not version or not final_url:
+            raise DesktopBrowserReadError(
+                "Hermes Desktop reply result is missing its page identity"
+            )
+        verification = result.get("verification")
+        return _DesktopReplyResult(
+            dispatched=result.get("dispatched") is True,
+            error_code=_bounded_text(result.get("errorCode"), limit=200) or None,
+            final_url=final_url,
+            input_verified=result.get("inputVerified") is True,
+            risk_code=_bounded_text(result.get("riskCode"), limit=200) or None,
+            snapshot_version=version,
+            target_fingerprint=_bounded_text(
+                result.get("targetFingerprint"), limit=500
+            ),
+            target_verified=result.get("targetVerified") is True,
+            verification=verification if isinstance(verification, Mapping) else None,
+        )
+
+    def inspect(self, action):
+        from plugins.douyin_lead.domain.reply_actions import BrowserTargetSnapshot
+
+        result = self._run(action, mode="inspect")
+        return BrowserTargetSnapshot(
+            risk_code=result.risk_code,
+            snapshot_version=result.snapshot_version,
+            target_fingerprint=(
+                result.target_fingerprint if result.target_verified else ""
+            ),
+            url=result.final_url,
+        )
+
+    @staticmethod
+    def _verification(result: _DesktopReplyResult):
+        from plugins.douyin_lead.domain.reply_actions import (
+            BrowserVerificationResult,
+        )
+
+        raw = result.verification
+        if raw is None:
+            return None
+        outcome = _bounded_text(raw.get("outcome"), limit=100)
+        if outcome not in {"unknown", "verification_failed", "verified"}:
+            outcome = "unknown"
+        fingerprint = _bounded_text(
+            raw.get("targetFingerprint") or result.target_fingerprint, limit=500
+        )
+        return BrowserVerificationResult(
+            final_url=result.final_url,
+            outcome=outcome,
+            target_fingerprint=fingerprint,
+        )
+
+    def dispatch(self, action, *, reply_text: str, snapshot_version: str):
+        from plugins.douyin_lead.domain.reply_actions import BrowserDispatchResult
+
+        result = self._run(
+            action,
+            mode="dispatch",
+            reply_text=reply_text,
+            snapshot_version=snapshot_version,
+        )
+        return BrowserDispatchResult(
+            dispatched=result.dispatched,
+            error_code=result.error_code or result.risk_code,
+            final_url=result.final_url,
+            input_verified=result.input_verified,
+            snapshot_version=result.snapshot_version,
+            target_fingerprint=result.target_fingerprint,
+            verification=self._verification(result),
+        )
+
+    def verify(self, action, *, reply_text: str):
+        from plugins.douyin_lead.domain.reply_actions import (
+            BrowserVerificationResult,
+        )
+
+        result = self._run(action, mode="verify", reply_text=reply_text)
+        verification = self._verification(result)
+        return verification or BrowserVerificationResult(
+            final_url=result.final_url,
+            outcome="unknown",
+            target_fingerprint=result.target_fingerprint,
+        )

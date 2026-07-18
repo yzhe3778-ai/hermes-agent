@@ -13,7 +13,10 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from plugins.douyin_lead.adapters.desktop_browser import DesktopBrowserLiveAdapter
+from plugins.douyin_lead.adapters.desktop_browser import (
+    DesktopBrowserLiveAdapter,
+    DesktopBrowserReplyAdapter,
+)
 from plugins.douyin_lead.domain.live_monitor import (
     LiveMonitorError,
     LiveMonitorService,
@@ -127,11 +130,13 @@ def _reply_action_service() -> ReplyActionService:
 
 
 def _reply_browser_adapter(operator_session_id: str):
-    # Task 20 supplies the one-shot Desktop renderer adapter. Keeping this
-    # resolver explicit prevents the API from silently falling back to a
-    # headless or unrelated browser profile.
-    del operator_session_id
-    return None
+    try:
+        from tui_gateway.server import desktop_browser_action_callback_for_session
+
+        callback = desktop_browser_action_callback_for_session(operator_session_id)
+    except Exception:
+        callback = None
+    return DesktopBrowserReplyAdapter(callback) if callback is not None else None
 
 
 def _resolve_desktop_browser_callback(operator_session_id: str):

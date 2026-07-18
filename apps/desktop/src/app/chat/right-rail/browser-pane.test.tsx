@@ -11,6 +11,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
 import { BROWSER_SNAPSHOT_SCRIPT, browserActionScript, browserLiveWatchScript, BrowserPane } from './browser-pane'
+import { douyinReplyScript } from './site-adapters/douyin/reply-target'
 import { DOUYIN_ADAPTER_VERSION } from './site-adapters/douyin/types'
 
 interface LiveWatchResult {
@@ -46,6 +47,17 @@ describe('BrowserPane', () => {
     expect(BROWSER_SNAPSHOT_SCRIPT).toContain(DOUYIN_ADAPTER_VERSION)
     expect(browserLiveWatchScript({ live: 'start' })).toContain(DOUYIN_ADAPTER_VERSION)
     expect(browserActionScript({ kind: 'click' })).toContain(DOUYIN_ADAPTER_VERSION)
+    expect(
+      douyinReplyScript({
+        actionId: 'action-1',
+        expectedUrl: 'https://live.douyin.com/123456',
+        mode: 'inspect',
+        replySha256: 'b'.repeat(64),
+        targetCommentId: 'comment-1',
+        targetFingerprint: 'c'.repeat(64),
+        targetTextSha256: 'a'.repeat(64)
+      })
+    ).toContain(DOUYIN_ADAPTER_VERSION)
   })
 
   it('reuses one persistent browser partition across sessions in the same profile', () => {
@@ -445,6 +457,93 @@ describe('BrowserPane', () => {
         sessionId: 'session-1',
         target: expect.objectContaining({ text: 'hello' }),
         url: 'https://fxg.jinritemai.com/im'
+      }),
+      sessionId: 'session-1'
+    })
+  })
+
+  it('executes a complete Douyin reply as one guest operation and preserves dispatch evidence', async () => {
+    const completeAction = vi.fn().mockResolvedValue({ ok: true })
+
+    window.hermesDesktop = {
+      ...window.hermesDesktop,
+      browser: {
+        ...window.hermesDesktop?.browser,
+        completeAction,
+        navigate: vi.fn().mockResolvedValue(undefined),
+        open: vi.fn().mockResolvedValue(undefined),
+        updateState: vi.fn()
+      }
+    }
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    const webview = document.querySelector('webview') as HTMLElement & {
+      executeJavaScript?: ReturnType<typeof vi.fn>
+    }
+    webview.executeJavaScript = vi.fn().mockResolvedValue({
+      action: 'douyinReply',
+      actionId: 'action-reply-1',
+      adapterVersion: DOUYIN_ADAPTER_VERSION,
+      capturedAt: 789,
+      dispatched: true,
+      finalUrl: 'https://live.douyin.com/123456',
+      inputVerified: true,
+      ok: true,
+      riskCode: null,
+      snapshotVersion: 'snapshot-after-send',
+      steps: [
+        'fresh_snapshot',
+        'target_resolved',
+        'target_verified',
+        'input_set',
+        'input_read_back',
+        'dispatch_marked',
+        'send_dispatched',
+        'verification_snapshot'
+      ],
+      targetFingerprint: 'c'.repeat(64),
+      targetVerified: true,
+      verification: { outcome: 'unknown', targetFingerprint: 'c'.repeat(64) }
+    })
+
+    act(() =>
+      driveBrowser({
+        action: 'act',
+        domAction: {
+          actionId: 'action-reply-1',
+          kind: 'douyinReply',
+          reply: {
+            actionId: 'action-reply-1',
+            expectedUrl: 'https://live.douyin.com/123456',
+            mode: 'dispatch',
+            replySha256: 'b'.repeat(64),
+            replyText: '批准后的唯一回复',
+            snapshotVersion: 'snapshot-before-send',
+            targetAuthorId: 'user-1',
+            targetCommentId: 'comment-1',
+            targetFingerprint: 'c'.repeat(64),
+            targetTextSha256: 'a'.repeat(64)
+          }
+        },
+        requestId: 'reply-1'
+      })
+    )
+
+    await waitFor(() => expect(completeAction).toHaveBeenCalled())
+    expect(webview.executeJavaScript).toHaveBeenCalledTimes(1)
+    expect(webview.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('"mode":"dispatch"'), true)
+    expect(completeAction).toHaveBeenCalledWith({
+      requestId: 'reply-1',
+      result: expect.objectContaining({
+        action: 'douyinReply',
+        actionId: 'action-reply-1',
+        dispatched: true,
+        finalUrl: 'https://live.douyin.com/123456',
+        inputVerified: true,
+        sessionId: 'session-1',
+        snapshotVersion: 'snapshot-after-send',
+        targetVerified: true,
+        verification: { outcome: 'unknown', targetFingerprint: 'c'.repeat(64) }
       }),
       sessionId: 'session-1'
     })

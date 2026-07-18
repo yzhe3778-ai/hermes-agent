@@ -1,5 +1,9 @@
 import { atom, computed } from 'nanostores'
 
+import {
+  type DouyinReplyOperationRequest,
+  parseDouyinReplyOperationRequest
+} from '@/app/chat/right-rail/site-adapters/douyin/reply-target'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
 import { PREVIEW_PANE_ID, RIGHT_RAIL_BROWSER_TAB_ID, selectRightRailTab } from './layout'
@@ -14,7 +18,15 @@ export interface BrowserSessionState {
 
 export type BrowserDriveAction = 'act' | 'goBack' | 'goForward' | 'navigate' | 'open' | 'reload' | 'snapshot' | 'watch'
 
-export type BrowserDomActionKind = 'click' | 'press' | 'scroll' | 'select' | 'setValue' | 'type' | 'upload'
+export type BrowserDomActionKind =
+  | 'click'
+  | 'douyinReply'
+  | 'press'
+  | 'scroll'
+  | 'select'
+  | 'setValue'
+  | 'type'
+  | 'upload'
 
 export interface BrowserElementFingerprint {
   ariaLabel?: string
@@ -37,6 +49,7 @@ export interface BrowserDomActionPayload {
   index?: number
   key?: string
   kind: BrowserDomActionKind
+  reply?: DouyinReplyOperationRequest
   selector?: string
   snapshotVersion?: string
   target?: BrowserElementFingerprint
@@ -88,6 +101,7 @@ const BROWSER_DRIVE_ACTIONS = new Set<BrowserDriveAction>([
 
 const BROWSER_DOM_ACTION_KINDS = new Set<BrowserDomActionKind>([
   'click',
+  'douyinReply',
   'press',
   'scroll',
   'select',
@@ -106,6 +120,7 @@ const DOM_ACTION_KEYS = new Set([
   'index',
   'key',
   'kind',
+  'reply',
   'selector',
   'snapshotVersion',
   'target',
@@ -262,6 +277,25 @@ export function parseBrowserDomAction(value: unknown): BrowserDomActionPayload |
   }
 
   if (action.kind === 'upload' && !action.upload) {
+    return null
+  }
+
+  if (record.reply !== undefined) {
+    const reply = parseDouyinReplyOperationRequest(record.reply)
+
+    if (!reply || action.kind !== 'douyinReply') {
+      return null
+    }
+
+    action.reply = reply
+    if (!action.actionId || action.actionId !== reply.actionId) {
+      return null
+    }
+  } else if (action.kind === 'douyinReply') {
+    return null
+  }
+
+  if (action.kind === 'douyinReply' && Object.keys(record).some(key => !['actionId', 'kind', 'reply'].includes(key))) {
     return null
   }
 

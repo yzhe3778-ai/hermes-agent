@@ -20,6 +20,7 @@ import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { BROWSER_SNAPSHOT_SCRIPT, browserActionScript, browserLiveWatchScript } from './browser-pane-scripts'
 import { compactUrl } from './preview-console'
 import { PreviewEmptyState } from './preview-file'
+import { douyinReplyScript, type DouyinReplyVerification } from './site-adapters/douyin/reply-target'
 
 export { BROWSER_SNAPSHOT_SCRIPT, browserActionScript, browserLiveWatchScript } from './browser-pane-scripts'
 
@@ -113,14 +114,23 @@ interface BrowserActionTarget {
 interface BrowserActionResult {
   action: BrowserDomActionPayload['kind']
   actionId?: string
+  adapterVersion?: string
   capturedAt: number
   dispatched: boolean
   ok: boolean
   sessionId: string
   snapshotVersion?: string
+  steps?: string[]
   target?: BrowserActionTarget
+  targetFingerprint?: string
+  targetVerified?: boolean
   title?: string
   url?: string
+  verification?: DouyinReplyVerification | null
+  errorCode?: string
+  finalUrl?: string
+  inputVerified?: boolean
+  riskCode?: string | null
   error?: string
 }
 
@@ -288,14 +298,35 @@ function normalizeBrowserActionResult(
   return {
     action: action.kind,
     ...(action.actionId ? { actionId: action.actionId } : {}),
+    ...(typeof record.adapterVersion === 'string' ? { adapterVersion: record.adapterVersion } : {}),
     capturedAt: typeof record.capturedAt === 'number' ? record.capturedAt : Date.now(),
     dispatched: typeof record.dispatched === 'boolean' ? record.dispatched : record.ok === true,
     ok: record.ok === true,
     sessionId,
-    ...(action.snapshotVersion ? { snapshotVersion: action.snapshotVersion } : {}),
+    ...(typeof record.snapshotVersion === 'string'
+      ? { snapshotVersion: record.snapshotVersion }
+      : action.snapshotVersion
+        ? { snapshotVersion: action.snapshotVersion }
+        : {}),
+    ...(Array.isArray(record.steps) && record.steps.every(step => typeof step === 'string')
+      ? { steps: record.steps }
+      : {}),
     ...(record.target && typeof record.target === 'object' ? { target: record.target } : {}),
     ...(typeof record.title === 'string' ? { title: record.title } : {}),
-    ...(typeof record.url === 'string' ? { url: record.url } : {}),
+    ...(typeof record.url === 'string'
+      ? { url: record.url }
+      : typeof record.finalUrl === 'string'
+        ? { url: record.finalUrl }
+        : {}),
+    ...(typeof record.errorCode === 'string' ? { errorCode: record.errorCode } : {}),
+    ...(typeof record.finalUrl === 'string' ? { finalUrl: record.finalUrl } : {}),
+    ...(typeof record.inputVerified === 'boolean' ? { inputVerified: record.inputVerified } : {}),
+    ...(typeof record.riskCode === 'string' || record.riskCode === null ? { riskCode: record.riskCode } : {}),
+    ...(typeof record.targetFingerprint === 'string' ? { targetFingerprint: record.targetFingerprint } : {}),
+    ...(typeof record.targetVerified === 'boolean' ? { targetVerified: record.targetVerified } : {}),
+    ...(record.verification === null || (record.verification && typeof record.verification === 'object')
+      ? { verification: record.verification }
+      : {}),
     ...(typeof record.error === 'string' ? { error: record.error } : {})
   }
 }
@@ -391,6 +422,16 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
           result = emptyBrowserActionResult(action, sessionId, 'Browser action payload is missing')
         } else if (!webview?.executeJavaScript) {
           result = emptyBrowserActionResult(action, sessionId, 'Browser webview action API is unavailable')
+        } else if (action.kind === 'douyinReply') {
+          if (!action.reply || action.actionId !== action.reply.actionId) {
+            throw new Error('Douyin reply action binding is invalid')
+          }
+
+          result = normalizeBrowserActionResult(
+            await webview.executeJavaScript(douyinReplyScript(action.reply), true),
+            action,
+            sessionId
+          )
         } else {
           const isSubmittingKey =
             action.kind === 'press' && ['enter', 'return'].includes(String(action.key || '').toLowerCase())
