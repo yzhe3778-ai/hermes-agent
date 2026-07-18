@@ -1,0 +1,13 @@
+name: douyin-lead
+version: 0.1.0
+description: "Read-only Douyin collection and lead-analysis workspace. MediaCrawler is an external POC-only sidecar until separate commercial authorization is recorded."
+author: Hermes
+kind: standalone
+platforms:
+  - linux
+  - macos
+  - windows
+provides_tools:
+  - douyin_lead_health
+  - douyin_lead_list_jobs
+  - douyin_lead_list_leads
