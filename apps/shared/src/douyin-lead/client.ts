@@ -1,0 +1,44 @@
+import type {
+  CollectionJob,
+  CreateCollectionJobInput,
+  CreateLiveSessionInput,
+  CursorPage,
+  DouyinLeadConfig,
+  DouyinLeadHealth,
+  GenerateDraftInput,
+  Lead,
+  LeadDetail,
+  ListJobsInput,
+  ListLeadsInput,
+  ListLiveEventsInput,
+  ListReplyActionsInput,
+  LiveEvent,
+  LiveSession,
+  ReplyAction,
+  ReplyActionResult,
+  ReplyDraft,
+  RequestReplyApprovalInput,
+  UpdateDouyinLeadConfigInput
+} from './types'
+
+export interface DouyinLeadClient {
+  cancelJob(jobId: string): Promise<CollectionJob>
+  createJob(input: CreateCollectionJobInput): Promise<CollectionJob>
+  createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession>
+  executeReplyAction(actionId: string): Promise<ReplyActionResult>
+  generateDrafts(leadId: string, input: GenerateDraftInput): Promise<ReplyDraft[]>
+  getConfig(): Promise<DouyinLeadConfig>
+  getHealth(): Promise<DouyinLeadHealth>
+  getJob(jobId: string): Promise<CollectionJob>
+  getLead(leadId: string): Promise<LeadDetail>
+  listJobs(input: ListJobsInput): Promise<CursorPage<CollectionJob>>
+  listLeads(input: ListLeadsInput): Promise<CursorPage<Lead>>
+  listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<CursorPage<LiveEvent>>
+  listReplyActions(input: ListReplyActionsInput): Promise<CursorPage<ReplyAction>>
+  pauseJob(jobId: string): Promise<CollectionJob>
+  requestReplyApproval(actionId: string, input: RequestReplyApprovalInput): Promise<ReplyAction>
+  startJob(jobId: string): Promise<CollectionJob>
+  stopLiveSession(liveSessionId: string): Promise<LiveSession>
+  updateConfig(input: UpdateDouyinLeadConfigInput): Promise<DouyinLeadConfig>
+  verifyReplyAction(actionId: string): Promise<ReplyActionResult>
+}

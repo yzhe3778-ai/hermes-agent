@@ -1,0 +1,44 @@
+export const DOUYIN_LEAD_ERROR_CODES = [
+  'ACTION_ALREADY_DISPATCHED',
+  'APPROVAL_EXPIRED',
+  'COLLECTOR_MALFORMED_RESPONSE',
+  'COLLECTOR_TIMEOUT',
+  'COLLECTOR_UNAVAILABLE',
+  'INVALID_REQUEST',
+  'INVALID_STATE_TRANSITION',
+  'KNOWLEDGE_NOT_READY',
+  'LICENSE_NOT_AUTHORIZED',
+  'NOT_FOUND',
+  'OPERATOR_BROWSER_UNAVAILABLE',
+  'RISK_CONTROL_DETECTED',
+  'TARGET_CHANGED',
+  'VERIFICATION_UNKNOWN'
+] as const
+
+export type DouyinLeadErrorCode = (typeof DOUYIN_LEAD_ERROR_CODES)[number]
+
+const ERROR_CODE_SET: ReadonlySet<string> = new Set(DOUYIN_LEAD_ERROR_CODES)
+
+export function isDouyinLeadErrorCode(value: unknown): value is DouyinLeadErrorCode {
+  return typeof value === 'string' && ERROR_CODE_SET.has(value)
+}
+
+export interface DouyinLeadErrorPayload {
+  code: DouyinLeadErrorCode
+  message: string
+  retryable: boolean
+}
+
+export class DouyinLeadApiError extends Error {
+  readonly code: DouyinLeadErrorCode
+  readonly retryable: boolean
+  readonly status: number
+
+  constructor(payload: DouyinLeadErrorPayload, status: number) {
+    super(payload.message)
+    this.name = 'DouyinLeadApiError'
+    this.code = payload.code
+    this.retryable = payload.retryable
+    this.status = status
+  }
+}

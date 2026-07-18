@@ -43,8 +43,7 @@ expect(isRetryableReplyAction('unknown')).toBe(false)
 Run:
 
 ```bash
-cd apps/desktop
-npx vitest run --environment jsdom ../shared/src/douyin-lead/contracts.test.ts
+node_modules/.bin/vitest run --environment jsdom --root apps shared/src/douyin-lead/contracts.test.ts
 ```
 
 Expected: FAIL because the module does not exist.
@@ -85,7 +84,7 @@ Run:
 
 ```bash
 npm run --workspace @hermes/shared typecheck
-cd apps/desktop && npx vitest run --environment jsdom ../shared/src/douyin-lead/contracts.test.ts
+node_modules/.bin/vitest run --environment jsdom --root apps shared/src/douyin-lead/contracts.test.ts
 ```
 
 Expected: typecheck passes and contract tests pass.

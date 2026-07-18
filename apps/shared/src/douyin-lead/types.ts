@@ -1,0 +1,260 @@
+export type IsoDateTime = string
+
+export type CollectionJobKind = 'keyword_search' | 'live_room'
+
+export type CollectionJobStatus =
+  | 'draft'
+  | 'queued'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+
+export type ReplyDraftStatus = 'generated' | 'needs_review' | 'approved' | 'rejected' | 'superseded'
+
+export type ReplyActionStatus =
+  | 'pending_approval'
+  | 'approved'
+  | 'target_verified'
+  | 'dispatched'
+  | 'verified'
+  | 'verification_failed'
+  | 'unknown'
+
+export type LiveSessionStatus = 'created' | 'watching' | 'stopped' | 'failed'
+
+export type ReadinessState = 'blocked' | 'degraded' | 'ready'
+
+export interface CursorPage<T> {
+  items: T[]
+  nextCursor: null | string
+}
+
+export interface CursorPagination {
+  cursor?: string
+  limit: number
+}
+
+export interface ReadinessCheck {
+  code: string
+  message: string
+  state: ReadinessState
+}
+
+export interface DouyinLeadHealth {
+  checks: {
+    agentProfile: ReadinessCheck
+    collector: ReadinessCheck
+    database: ReadinessCheck
+    knowledgeBase: ReadinessCheck
+    license: ReadinessCheck
+    operatorBrowser: ReadinessCheck
+    runner: ReadinessCheck
+  }
+  overall: ReadinessState
+  version: string
+}
+
+export interface DouyinLeadConfig {
+  agentProfileId: string
+  collectorConfigured: boolean
+  collectorOrigin: null | string
+  commercialAuthorizationRef: null | string
+  commercialUseAuthorized: boolean
+  operatorProfileId: string
+  pocLimits: {
+    commentsPerWork: number
+    works: number
+  }
+}
+
+export interface UpdateDouyinLeadConfigInput {
+  collectorBaseUrl?: null | string
+  collectorCheckout?: null | string
+  collectorDataDir?: null | string
+  commercialAuthorizationRef?: null | string
+  commercialUseAuthorized?: boolean
+}
+
+export interface KeywordCollectionSpec {
+  commentsPerWork: number
+  excludedKeywords: string[]
+  keywords: string[]
+  language: string
+  poc: boolean
+  replyTone: string
+  targetAudience: string
+  worksLimit: number
+}
+
+export interface CreateCollectionJobInput {
+  kind: 'keyword_search'
+  query: KeywordCollectionSpec
+}
+
+export interface CollectionJobCounts {
+  commentsAccepted: number
+  commentsDuplicate: number
+  commentsRejected: number
+  leadsCreated: number
+  recordsSeen: number
+  worksAccepted: number
+}
+
+export interface CollectionJob {
+  counts: CollectionJobCounts
+  createdAt: IsoDateTime
+  cursor: null | string
+  errorCode: null | string
+  errorMessage: null | string
+  externalRunId: null | string
+  id: string
+  kind: CollectionJobKind
+  query: KeywordCollectionSpec
+  status: CollectionJobStatus
+  updatedAt: IsoDateTime
+  workspaceId: string
+}
+
+export interface ContentItemEvidence {
+  authorId: null | string
+  authorLabel: null | string
+  id: string
+  platformItemId: null | string
+  publishedAt: null | IsoDateTime
+  title: null | string
+  url: string
+}
+
+export interface CommentEvidence {
+  authorId: null | string
+  authorLabel: null | string
+  contentItem: ContentItemEvidence
+  id: string
+  platformCommentId: null | string
+  publishedAt: null | IsoDateTime
+  text: string
+}
+
+export interface Lead {
+  createdAt: IsoDateTime
+  id: string
+  intentLabels: string[]
+  intentScore: number
+  rationale: string
+  riskLabels: string[]
+  sourceId: string
+  sourceKind: 'comment' | 'live_event'
+  status: 'candidate' | 'qualified' | 'dismissed'
+  updatedAt: IsoDateTime
+  workspaceId: string
+}
+
+export interface KnowledgeReference {
+  id: string
+  label: string
+  version: string
+}
+
+export interface ReplyDraft {
+  createdAt: IsoDateTime
+  id: string
+  knowledgeRefs: KnowledgeReference[]
+  leadId: string
+  modelRef: string
+  policyFindings: string[]
+  status: ReplyDraftStatus
+  text: string
+  textSha256: string
+  updatedAt: IsoDateTime
+}
+
+export interface LeadDetail {
+  drafts: ReplyDraft[]
+  evidence: CommentEvidence | LiveEvent
+  lead: Lead
+}
+
+export interface LiveEvent {
+  authorId: null | string
+  authorLabel: null | string
+  eventKey: string
+  eventType: 'comment' | 'enter' | 'follow' | 'gift' | 'system' | 'unknown'
+  id: string
+  liveSessionId: string
+  observedAt: IsoDateTime
+  replyable: boolean
+  text: null | string
+}
+
+export interface LiveSession {
+  createdAt: IsoDateTime
+  endedAt: null | IsoDateTime
+  id: string
+  lastEventAt: null | IsoDateTime
+  roomUrl: string
+  startedAt: null | IsoDateTime
+  status: LiveSessionStatus
+  workspaceId: string
+}
+
+export interface ReplyAction {
+  actionId: string
+  approvalExpiresAt: null | IsoDateTime
+  approvalId: null | string
+  createdAt: IsoDateTime
+  draftId: string
+  idempotencyKey: string
+  status: ReplyActionStatus
+  targetFingerprint: string
+  targetUrl: string
+  updatedAt: IsoDateTime
+  verification: null | Record<string, unknown>
+}
+
+export interface AuditEvent {
+  action: string
+  actor: string
+  createdAt: IsoDateTime
+  id: string
+  result: string
+  target: string
+}
+
+export interface ListJobsInput extends CursorPagination {
+  status?: CollectionJobStatus
+}
+
+export interface ListLeadsInput extends CursorPagination {
+  minIntentScore?: number
+  riskLabel?: string
+  status?: Lead['status']
+}
+
+export interface ListLiveEventsInput extends CursorPagination {
+  eventType?: LiveEvent['eventType']
+}
+
+export interface ListReplyActionsInput extends CursorPagination {
+  status?: ReplyActionStatus
+}
+
+export interface GenerateDraftInput {
+  knowledgeBaseIds: string[]
+  language: string
+  tone: string
+}
+
+export interface CreateLiveSessionInput {
+  roomUrl: string
+}
+
+export interface RequestReplyApprovalInput {
+  expiresInSeconds: number
+}
+
+export interface ReplyActionResult {
+  action: ReplyAction
+  auditEvents: AuditEvent[]
+}
