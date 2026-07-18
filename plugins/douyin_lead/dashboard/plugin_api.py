@@ -201,7 +201,11 @@ def _audit_event_to_dict(event) -> dict[str, Any]:
 
 
 def _reply_action_result(service: ReplyActionService, action) -> dict[str, Any]:
-    audits = service.audit.list_for_target(action.workspace_id, action.action_id)
+    audits = [
+        *service.audit.list_for_target(action.workspace_id, action.draft_id),
+        *service.audit.list_for_target(action.workspace_id, action.action_id),
+    ]
+    audits.sort(key=lambda event: (event.created_at, event.id))
     return {
         "action": _reply_action_to_dict(action),
         "auditEvents": [_audit_event_to_dict(event) for event in audits],
@@ -482,6 +486,19 @@ def list_reply_actions(
         "items": [_reply_action_to_dict(action) for action in actions],
         "nextCursor": next_cursor,
     }
+
+
+@router.get("/reply-actions/{action_id}", response_model=None)
+def get_reply_action(
+    action_id: str,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    service = _reply_action_service()
+    try:
+        action = service.get(_workspace_id(request), action_id)
+    except ReplyActionError as exc:
+        return _problem(exc)
+    return _reply_action_result(service, action)
 
 
 @router.post("/reply-actions/{action_id}/request-approval", response_model=None)

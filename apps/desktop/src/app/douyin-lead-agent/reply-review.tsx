@@ -1,5 +1,14 @@
-import type { CommentEvidence, LeadDetail, ReplyActionStatus, ReplyDraft, ReplyDraftStatus } from '@hermes/shared'
-import { useState } from 'react'
+import type {
+  AuditEvent,
+  CommentEvidence,
+  LeadDetail,
+  ReplyAction,
+  ReplyActionResult,
+  ReplyActionStatus,
+  ReplyDraft,
+  ReplyDraftStatus
+} from '@hermes/shared'
+import { useEffect, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -25,13 +34,20 @@ export const WORKFLOW_STATUS_LABELS: Readonly<Record<WorkflowStatus, string>> = 
 }
 
 interface ReplyReviewProps {
+  actions: ReplyActionResult[]
+  busyActionKey: null | string
   busyDraftId: null | string
   className?: string
   leads: LeadDetail[]
   loading: boolean
+  operatorBrowserReady: boolean
   onApprove: (draftId: string) => Promise<void> | void
+  onExecuteAction: (actionId: string) => Promise<void> | void
+  onPrepareAction: (draftId: string) => Promise<void> | void
   onReject: (draftId: string) => Promise<void> | void
+  onRequestActionApproval: (actionId: string) => Promise<void> | void
   onRevise: (draftId: string, text: string) => Promise<void> | void
+  onVerifyAction: (actionId: string) => Promise<void> | void
 }
 
 function isCommentEvidence(evidence: LeadDetail['evidence']): evidence is CommentEvidence {
@@ -39,9 +55,18 @@ function isCommentEvidence(evidence: LeadDetail['evidence']): evidence is Commen
 }
 
 function statusVariant(status: ReplyDraftStatus): 'default' | 'destructive' | 'muted' | 'warn' {
-  if (status === 'approved') return 'default'
-  if (status === 'rejected') return 'destructive'
-  if (status === 'needs_review') return 'warn'
+  if (status === 'approved') {
+    return 'default'
+  }
+
+  if (status === 'rejected') {
+    return 'destructive'
+  }
+
+  if (status === 'needs_review') {
+    return 'warn'
+  }
+
   return 'muted'
 }
 
@@ -51,25 +76,286 @@ function versionLabel(version: string): string {
   return value.length > 12 ? value.slice(0, 12) : value
 }
 
+const AUDIT_EVENT_LABELS: Readonly<Record<string, string>> = {
+  'reply_action.approved': '外部动作已人工批准',
+  'reply_action.dispatch_claimed': '发送动作已派发',
+  'reply_action.prepared': '外部动作已创建',
+  'reply_action.target_verified': '发送目标已核对',
+  'reply_action.unknown': '平台结果仍未知',
+  'reply_action.verification_failed': '平台核验失败',
+  'reply_action.verified': '平台已回读核验',
+  'reply_draft.content_approved': '回复文案已人工批准',
+  'reply_draft.content_rejected': '回复文案已拒绝',
+  'reply_draft.revised': '回复文案已修订'
+}
+
+function actionStatusVariant(status: ReplyActionStatus): 'default' | 'destructive' | 'muted' | 'warn' {
+  if (status === 'verified') {
+    return 'default'
+  }
+
+  if (status === 'verification_failed') {
+    return 'destructive'
+  }
+
+  if (status === 'pending_approval' || status === 'unknown') {
+    return 'warn'
+  }
+
+  return 'muted'
+}
+
+function formatAuditTime(value: string): string {
+  const timestamp = Date.parse(value)
+
+  if (!Number.isFinite(timestamp)) {
+    return value
+  }
+
+  return new Intl.DateTimeFormat('zh-CN', {
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    month: '2-digit',
+    second: '2-digit'
+  }).format(timestamp)
+}
+
+function isCurrentApproval(action: ReplyAction, now: number): boolean {
+  if (!action.approvalId || !action.approvalExpiresAt) {
+    return false
+  }
+
+  const expiresAt = Date.parse(action.approvalExpiresAt)
+
+  return Number.isFinite(expiresAt) && expiresAt > now
+}
+
+function AuditTimeline({ actionId, events }: { actionId: string; events: AuditEvent[] }) {
+  if (events.length === 0) {
+    return <p className="text-[0.65rem] text-(--ui-text-tertiary)">暂时没有可展示的审计事件。</p>
+  }
+
+  return (
+    <ol aria-label={`审计时间线 ${actionId}`} className="space-y-2" role="list">
+      {events.map(event => (
+        <li className="grid grid-cols-[0.45rem_minmax(0,1fr)] gap-2" key={event.id}>
+          <span className="mt-1.5 size-1.5 rounded-full bg-(--ui-text-tertiary)" />
+          <div className="min-w-0">
+            <p className="text-xs text-(--ui-text-secondary)">{AUDIT_EVENT_LABELS[event.action] || event.action}</p>
+            <div className="flex flex-wrap gap-x-2 text-[0.65rem] text-(--ui-text-tertiary)">
+              <time dateTime={event.createdAt}>{formatAuditTime(event.createdAt)}</time>
+              <span>{event.actor}</span>
+            </div>
+          </div>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function ExternalActionPanel({
+  actionResult,
+  busy,
+  draft,
+  onExecute,
+  onPrepare,
+  onRequestApproval,
+  onVerify,
+  operatorBrowserReady
+}: {
+  actionResult?: ReplyActionResult
+  busy: boolean
+  draft: ReplyDraft
+  onExecute: ReplyReviewProps['onExecuteAction']
+  onPrepare: ReplyReviewProps['onPrepareAction']
+  onRequestApproval: ReplyReviewProps['onRequestActionApproval']
+  onVerify: ReplyReviewProps['onVerifyAction']
+  operatorBrowserReady: boolean
+}) {
+  const approvalExpiresAt = actionResult?.action.approvalExpiresAt
+  const approvalStatus = actionResult?.action.status
+  const [approvalClock, setApprovalClock] = useState(() => Date.now())
+
+  useEffect(() => {
+    const expiresAt = approvalExpiresAt ? Date.parse(approvalExpiresAt) : Number.NaN
+
+    if (approvalStatus !== 'approved' || !Number.isFinite(expiresAt) || expiresAt <= approvalClock) {
+      return
+    }
+
+    const timer = globalThis.setTimeout(
+      () => setApprovalClock(Date.now()),
+      Math.min(60_000, Math.max(1, expiresAt - approvalClock + 25))
+    )
+
+    return () => globalThis.clearTimeout(timer)
+  }, [approvalClock, approvalExpiresAt, approvalStatus])
+
+  if (!actionResult) {
+    return (
+      <section
+        aria-label={`外部回复动作 ${draft.id}`}
+        className="mt-3 rounded-lg border border-dashed border-(--ui-stroke-tertiary) p-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-medium text-(--ui-text-secondary)">外部回复动作</p>
+            <p className="mt-1 text-[0.65rem] leading-4 text-(--ui-text-tertiary)">
+              创建动作只会冻结目标、草稿哈希和幂等键，不会批准或发送。
+            </p>
+          </div>
+          {draft.status === 'approved' && (
+            <Button disabled={busy} onClick={() => void onPrepare(draft.id)} size="sm" variant="secondary">
+              创建外部回复动作
+            </Button>
+          )}
+        </div>
+      </section>
+    )
+  }
+
+  const { action, auditEvents } = actionResult
+  const approvalCurrent = action.status === 'approved' && isCurrentApproval(action, approvalClock)
+  const approvalExpired = action.status === 'approved' && Boolean(action.approvalId) && !approvalCurrent
+
+  const targetBound = Boolean(
+    action.targetCommentId &&
+    action.targetFingerprint &&
+    action.targetUrl &&
+    action.replySha256 &&
+    action.idempotencyKey
+  )
+
+  const targetReady = targetBound && operatorBrowserReady
+  const canExecute = draft.status === 'approved' && approvalCurrent && targetReady && !busy
+  const verifyOnly = ['dispatched', 'unknown', 'verification_failed'].includes(action.status)
+
+  return (
+    <section
+      aria-label={`外部回复动作 ${draft.id}`}
+      className="mt-3 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-tertiary) p-3"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={actionStatusVariant(action.status)}>{WORKFLOW_STATUS_LABELS[action.status]}</Badge>
+            <code className="text-[0.65rem] text-(--ui-text-tertiary)">{action.actionId}</code>
+          </div>
+          <a
+            className="mt-1 block max-w-xl truncate text-[0.65rem] text-primary hover:underline"
+            href={action.targetUrl}
+            rel="noreferrer"
+            target="_blank"
+            title={action.targetUrl}
+          >
+            {action.targetUrl}
+          </a>
+        </div>
+        <div className="flex flex-wrap gap-1">
+          <Badge variant={targetBound ? 'muted' : 'destructive'}>{targetBound ? '目标已绑定' : '目标绑定缺失'}</Badge>
+          <Badge variant={operatorBrowserReady ? 'muted' : 'warn'}>
+            {operatorBrowserReady ? '浏览器已就绪' : '浏览器未就绪'}
+          </Badge>
+        </div>
+      </div>
+
+      {action.approvalExpiresAt && (
+        <p className="mt-2 text-[0.65rem] text-(--ui-text-tertiary)">
+          审批截止：<time dateTime={action.approvalExpiresAt}>{formatAuditTime(action.approvalExpiresAt)}</time>
+        </p>
+      )}
+      {approvalExpired && <p className="mt-1 text-xs text-amber-600 dark:text-amber-300">外部动作审批已过期</p>}
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {action.status === 'pending_approval' && (
+          <Button
+            disabled={busy || draft.status !== 'approved'}
+            onClick={() => void onRequestApproval(action.actionId)}
+            size="sm"
+          >
+            批准本次外部回复（5 分钟）
+          </Button>
+        )}
+        {action.status === 'approved' && (
+          <>
+            {approvalExpired && (
+              <Button
+                disabled={busy || draft.status !== 'approved'}
+                onClick={() => void onRequestApproval(action.actionId)}
+                size="sm"
+                variant="secondary"
+              >
+                重新批准本次外部回复（5 分钟）
+              </Button>
+            )}
+            <Button disabled={!canExecute} onClick={() => void onExecute(action.actionId)} size="sm">
+              核对目标并发送一次
+            </Button>
+          </>
+        )}
+        {verifyOnly && (
+          <Button
+            disabled={busy || !operatorBrowserReady}
+            onClick={() => void onVerify(action.actionId)}
+            size="sm"
+            variant="secondary"
+          >
+            只核验，不重发
+          </Button>
+        )}
+        {action.status === 'target_verified' && (
+          <span className="text-xs text-amber-600 dark:text-amber-300">
+            动作已进入发送锁定状态；系统不会再次派发，请刷新或人工检查。
+          </span>
+        )}
+        {action.status === 'verified' && (
+          <span className="text-xs text-(--ui-text-secondary)">平台回读已经确认，无需再次操作。</span>
+        )}
+      </div>
+
+      <div className="mt-3 border-t border-(--ui-stroke-tertiary) pt-3">
+        <p className="mb-2 text-[0.65rem] font-medium tracking-wide text-(--ui-text-tertiary)">安全审计时间线</p>
+        <AuditTimeline actionId={action.actionId} events={auditEvents} />
+      </div>
+    </section>
+  )
+}
+
 function DraftCard({
   busy,
+  busyAction,
   detail,
   draft,
+  actionResult,
   onApprove,
+  onExecuteAction,
+  onPrepareAction,
   onReject,
-  onRevise
+  onRequestActionApproval,
+  onRevise,
+  onVerifyAction,
+  operatorBrowserReady
 }: {
   busy: boolean
+  busyAction: boolean
   detail: LeadDetail
   draft: ReplyDraft
+  actionResult?: ReplyActionResult
   onApprove: ReplyReviewProps['onApprove']
+  onExecuteAction: ReplyReviewProps['onExecuteAction']
+  onPrepareAction: ReplyReviewProps['onPrepareAction']
   onReject: ReplyReviewProps['onReject']
+  onRequestActionApproval: ReplyReviewProps['onRequestActionApproval']
   onRevise: ReplyReviewProps['onRevise']
+  onVerifyAction: ReplyReviewProps['onVerifyAction']
+  operatorBrowserReady: boolean
 }) {
   const [text, setText] = useState(draft.text)
   const changed = text !== draft.text
   const normalizedLength = text.trim().length
-  const canRevise = draft.status !== 'superseded' && changed && normalizedLength > 0 && text.length <= 500
+  const canRevise =
+    !actionResult && draft.status !== 'superseded' && changed && normalizedLength > 0 && text.length <= 500
   const canReview = draft.status === 'needs_review' && !changed
   const comment = isCommentEvidence(detail.evidence) ? detail.evidence : null
 
@@ -153,7 +439,7 @@ function DraftCard({
           <Textarea
             aria-label={`回复草稿 ${draft.id}`}
             className="mt-1 min-h-28 resize-y text-xs leading-5"
-            disabled={busy || draft.status === 'superseded'}
+            disabled={busy || draft.status === 'superseded' || Boolean(actionResult)}
             id={`draft-${draft.id}`}
             maxLength={500}
             onChange={event => setText(event.target.value)}
@@ -161,7 +447,11 @@ function DraftCard({
           />
           <div className="mt-1 flex items-center justify-between gap-2 text-[0.65rem] text-(--ui-text-tertiary)">
             <span>
-              {changed ? '文本已变化，必须保存为新版本后重新审核。' : `SHA-256 ${draft.textSha256.slice(0, 12)}`}
+              {actionResult
+                ? '外部动作已绑定此草稿版本，文本已冻结。'
+                : changed
+                  ? '文本已变化，必须保存为新版本后重新审核。'
+                  : `SHA-256 ${draft.textSha256.slice(0, 12)}`}
             </span>
             <span>{text.length}/500</span>
           </div>
@@ -191,20 +481,41 @@ function DraftCard({
           </div>
         </div>
       </div>
+
+      {(draft.status === 'approved' || actionResult) && (
+        <ExternalActionPanel
+          actionResult={actionResult}
+          busy={busyAction}
+          draft={draft}
+          onExecute={onExecuteAction}
+          onPrepare={onPrepareAction}
+          onRequestApproval={onRequestActionApproval}
+          onVerify={onVerifyAction}
+          operatorBrowserReady={operatorBrowserReady}
+        />
+      )}
     </article>
   )
 }
 
 export function ReplyReview({
+  actions,
+  busyActionKey,
   busyDraftId,
   className,
   leads,
   loading,
+  operatorBrowserReady,
   onApprove,
+  onExecuteAction,
+  onPrepareAction,
   onReject,
-  onRevise
+  onRequestActionApproval,
+  onRevise,
+  onVerifyAction
 }: ReplyReviewProps) {
   const queue = leads.flatMap(detail => detail.drafts.map(draft => ({ detail, draft })))
+  const actionsByDraft = new Map(actions.map(result => [result.action.draftId, result]))
 
   return (
     <section
@@ -242,13 +553,20 @@ export function ReplyReview({
         <div className="grid gap-3 p-3">
           {queue.map(({ detail, draft }) => (
             <DraftCard
+              actionResult={actionsByDraft.get(draft.id)}
               busy={busyDraftId === draft.id}
+              busyAction={busyActionKey === draft.id || busyActionKey === actionsByDraft.get(draft.id)?.action.actionId}
               detail={detail}
               draft={draft}
               key={draft.id}
               onApprove={onApprove}
+              onExecuteAction={onExecuteAction}
+              onPrepareAction={onPrepareAction}
               onReject={onReject}
+              onRequestActionApproval={onRequestActionApproval}
               onRevise={onRevise}
+              onVerifyAction={onVerifyAction}
+              operatorBrowserReady={operatorBrowserReady}
             />
           ))}
         </div>

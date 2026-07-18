@@ -29,19 +29,29 @@ export type DouyinLeadWorkspaceClient = Pick<
   | 'getConfig'
   | 'getHealth'
   | 'getLead'
+  | 'getReplyAction'
   | 'listJobs'
   | 'listLeads'
   | 'listLiveEvents'
+  | 'listReplyActions'
   | 'pauseJob'
+  | 'prepareReplyAction'
   | 'rejectDraft'
+  | 'requestReplyApproval'
   | 'reviseDraft'
   | 'startJob'
   | 'stopLiveSession'
+  | 'executeReplyAction'
+  | 'verifyReplyAction'
 >
 
 type DraftReviewCommand =
   | { draftId: string; kind: 'approve' | 'reject' }
   | { draftId: string; kind: 'revise'; text: string }
+
+type ReplyActionCommand =
+  | { draftId: string; kind: 'prepare' }
+  | { actionId: string; kind: 'approve' | 'execute' | 'verify' }
 
 export interface LaunchDouyinLeadAgentRequest {
   cwd: string
@@ -62,7 +72,8 @@ const QUERY_KEYS = {
   health: ['douyin-lead', 'health'] as const,
   jobs: ['douyin-lead', 'jobs'] as const,
   leads: ['douyin-lead', 'leads'] as const,
-  profile: ['douyin-lead', 'profile'] as const
+  profile: ['douyin-lead', 'profile'] as const,
+  replyActions: ['douyin-lead', 'reply-actions'] as const
 }
 
 const AGENT_START_PROMPT =
@@ -159,11 +170,27 @@ export function DouyinLeadAgentView({
     queryKey: QUERY_KEYS.leads
   })
 
+  const replyActionsQuery = useQuery({
+    enabled: workspaceReady,
+    queryFn: async () => {
+      const page = await client.listReplyActions({ limit: 50 })
+
+      return Promise.all(page.items.map(action => client.getReplyAction(action.actionId)))
+    },
+    queryKey: QUERY_KEYS.replyActions,
+    refetchInterval: query => {
+      const actions = query.state.data ?? []
+
+      return actions.some(({ action }) => ['target_verified', 'dispatched'].includes(action.status)) ? 2_000 : false
+    }
+  })
+
   const invalidateWorkspace = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.health }),
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.jobs }),
-      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.leads })
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.leads }),
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.replyActions })
     ])
   }
 
@@ -204,6 +231,35 @@ export function DouyinLeadAgentView({
     onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.leads })
   })
 
+  const replyActionMutation = useMutation({
+    mutationFn: async (command: ReplyActionCommand) => {
+      if (command.kind === 'prepare') {
+        await client.prepareReplyAction(command.draftId)
+        return
+      }
+
+      if (command.kind === 'approve') {
+        await client.requestReplyApproval(command.actionId, { expiresInSeconds: 300 })
+        return
+      }
+
+      if (command.kind === 'execute') {
+        await client.executeReplyAction(command.actionId)
+        return
+      }
+
+      await client.verifyReplyAction(command.actionId)
+    },
+    onError: error => setActionError(errorMessage(error)),
+    onMutate: () => setActionError(''),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.health }),
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.replyActions })
+      ])
+    }
+  })
+
   const refresh = async () => {
     setActionError('')
 
@@ -215,7 +271,13 @@ export function DouyinLeadAgentView({
       }
     }
 
-    await Promise.all([healthQuery.refetch(), configQuery.refetch(), jobsQuery.refetch(), leadsQuery.refetch()])
+    await Promise.all([
+      healthQuery.refetch(),
+      configQuery.refetch(),
+      jobsQuery.refetch(),
+      leadsQuery.refetch(),
+      replyActionsQuery.refetch()
+    ])
   }
 
   const openAgent = async () => {
@@ -242,7 +304,14 @@ export function DouyinLeadAgentView({
     }
   }
 
-  const queryError = profileQuery.error || healthQuery.error || configQuery.error || jobsQuery.error || leadsQuery.error
+  const queryError =
+    profileQuery.error ||
+    healthQuery.error ||
+    configQuery.error ||
+    jobsQuery.error ||
+    leadsQuery.error ||
+    replyActionsQuery.error
+
   const serviceError = actionError || (queryError ? errorMessage(queryError) : '')
 
   const readinessLoading =
@@ -253,10 +322,20 @@ export function DouyinLeadAgentView({
     healthQuery.isFetching ||
     configQuery.isFetching ||
     jobsQuery.isFetching ||
-    leadsQuery.isFetching
+    leadsQuery.isFetching ||
+    replyActionsQuery.isFetching
 
   const jobs = jobsQuery.data?.items ?? []
   const leads = leadsQuery.data ?? []
+  const replyActions = replyActionsQuery.data ?? []
+
+  const replyActionBusyKey = replyActionMutation.isPending
+    ? replyActionMutation.variables?.kind === 'prepare'
+      ? replyActionMutation.variables.draftId
+      : replyActionMutation.variables?.actionId
+    : null
+
+  const operatorBrowserReady = healthQuery.data?.checks.operatorBrowser.state === 'ready'
 
   return (
     <section
@@ -344,6 +423,8 @@ export function DouyinLeadAgentView({
           <div className="grid gap-3 lg:grid-cols-12">
             <LiveMonitor className="lg:col-span-5" client={client} />
             <ReplyReview
+              actions={replyActions}
+              busyActionKey={replyActionBusyKey ?? null}
               busyDraftId={draftReviewMutation.isPending ? (draftReviewMutation.variables?.draftId ?? null) : null}
               className="lg:col-span-7"
               leads={leads}
@@ -353,9 +434,24 @@ export function DouyinLeadAgentView({
                   await draftReviewMutation.mutateAsync({ draftId, kind: 'approve' })
                 }
               }}
+              onExecuteAction={async actionId => {
+                if (!replyActionMutation.isPending) {
+                  await replyActionMutation.mutateAsync({ actionId, kind: 'execute' })
+                }
+              }}
+              onPrepareAction={async draftId => {
+                if (!replyActionMutation.isPending) {
+                  await replyActionMutation.mutateAsync({ draftId, kind: 'prepare' })
+                }
+              }}
               onReject={async draftId => {
                 if (!draftReviewMutation.isPending) {
                   await draftReviewMutation.mutateAsync({ draftId, kind: 'reject' })
+                }
+              }}
+              onRequestActionApproval={async actionId => {
+                if (!replyActionMutation.isPending) {
+                  await replyActionMutation.mutateAsync({ actionId, kind: 'approve' })
                 }
               }}
               onRevise={async (draftId, text) => {
@@ -363,6 +459,12 @@ export function DouyinLeadAgentView({
                   await draftReviewMutation.mutateAsync({ draftId, kind: 'revise', text })
                 }
               }}
+              onVerifyAction={async actionId => {
+                if (!replyActionMutation.isPending) {
+                  await replyActionMutation.mutateAsync({ actionId, kind: 'verify' })
+                }
+              }}
+              operatorBrowserReady={operatorBrowserReady}
             />
           </div>
         </div>

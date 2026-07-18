@@ -99,7 +99,16 @@ def _seed_approved_draft() -> tuple[ReplyActionService, str]:
         model_ref="fake/model",
         status="approved",
     )
-    return ReplyActionService(database), draft.id
+    service = ReplyActionService(database)
+    service.audit.append(
+        workspace_id="local-default",
+        actor="current-user",
+        action="reply_draft.content_approved",
+        target=draft.id,
+        result="approved",
+        payload={"draft_id": draft.id},
+    )
+    return service, draft.id
 
 
 def test_reply_action_api_keeps_prepare_approval_dispatch_and_verify_separate(
@@ -124,6 +133,14 @@ def test_reply_action_api_keeps_prepare_approval_dispatch_and_verify_separate(
 
     listed = client.get("/api/plugins/douyin-lead/reply-actions")
     assert [item["actionId"] for item in listed.json()["items"]] == [action["actionId"]]
+
+    detail = client.get(f"/api/plugins/douyin-lead/reply-actions/{action['actionId']}")
+    assert detail.status_code == 200
+    assert detail.json()["action"] == action
+    assert [event["action"] for event in detail.json()["auditEvents"]] == [
+        "reply_draft.content_approved",
+        "reply_action.prepared",
+    ]
 
     approved = client.post(
         f"/api/plugins/douyin-lead/reply-actions/{action['actionId']}/request-approval",

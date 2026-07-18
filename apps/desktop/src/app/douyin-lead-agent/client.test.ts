@@ -52,15 +52,17 @@ describe('DesktopDouyinLeadClient', () => {
     await client.approveDraft('draft/a?')
     await client.rejectDraft('draft/a?')
     await client.reviseDraft('draft/a?', { text: '新的待审核版本' })
+    await client.prepareReplyAction('draft/a?')
     await client.createLiveSession({ keywords: ['报价'], roomUrl: 'https://live.douyin.com/123' })
     await client.stopLiveSession('live/a?')
     await client.listLiveEvents('live/a?', { cursor: 'event cursor', eventType: 'comment', limit: 50 })
     await client.listReplyActions({ cursor: 'reply cursor', limit: 30, status: 'pending_approval' })
+    await client.getReplyAction('action/a?')
     await client.requestReplyApproval('action/a?', { expiresInSeconds: 300 })
     await client.executeReplyAction('action/a?')
     await client.verifyReplyAction('action/a?')
 
-    expect(api).toHaveBeenCalledTimes(23)
+    expect(api).toHaveBeenCalledTimes(25)
     const requests = api.mock.calls.map(([request]) => request)
 
     for (const request of requests) {
@@ -95,6 +97,27 @@ describe('DesktopDouyinLeadClient', () => {
     })
     expect(requests).toContainEqual({
       method: 'POST',
+      path: '/api/plugins/douyin-lead/drafts/draft%2Fa%3F/reply-actions',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/reply-actions/action%2Fa%3F',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      body: { operatorSessionId: 'desktop-session-1' },
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/reply-actions/action%2Fa%3F/execute',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      body: { operatorSessionId: 'desktop-session-1' },
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/reply-actions/action%2Fa%3F/verify',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
       path: '/api/plugins/douyin-lead/reply-actions/action%2Fa%3F/request-approval',
       body: { expiresInSeconds: 300 },
       profile: 'douyin-lead-agent'
@@ -110,6 +133,17 @@ describe('DesktopDouyinLeadClient', () => {
     const error = await client.createLiveSession({ roomUrl: 'https://live.douyin.com/123' }).catch(value => value)
 
     expect(error).toMatchObject({ code: 'OPERATOR_BROWSER_UNAVAILABLE', status: 409 })
+    expect(api).not.toHaveBeenCalled()
+  })
+
+  it('does not execute or verify a reply without an active Desktop session', async () => {
+    const client = new DesktopDouyinLeadClient(() => null)
+
+    const executeError = await client.executeReplyAction('action-1').catch(value => value)
+    const verifyError = await client.verifyReplyAction('action-1').catch(value => value)
+
+    expect(executeError).toMatchObject({ code: 'OPERATOR_BROWSER_UNAVAILABLE', status: 409 })
+    expect(verifyError).toMatchObject({ code: 'OPERATOR_BROWSER_UNAVAILABLE', status: 409 })
     expect(api).not.toHaveBeenCalled()
   })
 

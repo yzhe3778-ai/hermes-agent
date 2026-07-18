@@ -242,6 +242,10 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
     return this.request(`/drafts/${resourceId(draftId)}/revisions`, 'POST', input)
   }
 
+  prepareReplyAction(draftId: string): Promise<ReplyAction> {
+    return this.request(`/drafts/${resourceId(draftId)}/reply-actions`, 'POST')
+  }
+
   async createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession> {
     return this.request('/live-sessions', 'POST', {
       ...input,
@@ -279,16 +283,24 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
     )
   }
 
+  getReplyAction(actionId: string): Promise<ReplyActionResult> {
+    return this.request(`/reply-actions/${resourceId(actionId)}`)
+  }
+
   requestReplyApproval(actionId: string, input: RequestReplyApprovalInput): Promise<ReplyAction> {
     return this.request(`/reply-actions/${resourceId(actionId)}/request-approval`, 'POST', input)
   }
 
-  executeReplyAction(actionId: string): Promise<ReplyActionResult> {
-    return this.request(`/reply-actions/${resourceId(actionId)}/execute`, 'POST')
+  async executeReplyAction(actionId: string): Promise<ReplyActionResult> {
+    return this.request(`/reply-actions/${resourceId(actionId)}/execute`, 'POST', {
+      operatorSessionId: this.operatorSessionId()
+    })
   }
 
-  verifyReplyAction(actionId: string): Promise<ReplyActionResult> {
-    return this.request(`/reply-actions/${resourceId(actionId)}/verify`, 'POST')
+  async verifyReplyAction(actionId: string): Promise<ReplyActionResult> {
+    return this.request(`/reply-actions/${resourceId(actionId)}/verify`, 'POST', {
+      operatorSessionId: this.operatorSessionId()
+    })
   }
 }
 

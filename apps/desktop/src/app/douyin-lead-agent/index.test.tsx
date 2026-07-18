@@ -1,4 +1,4 @@
-import type { CollectionJob, DouyinLeadConfig, DouyinLeadHealth, LeadDetail } from '@hermes/shared'
+import type { CollectionJob, DouyinLeadConfig, DouyinLeadHealth, LeadDetail, ReplyActionResult } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,8 @@ const getConfig = vi.fn()
 const listJobs = vi.fn()
 const listLeads = vi.fn()
 const getLead = vi.fn()
+const listReplyActions = vi.fn()
+const getReplyAction = vi.fn()
 const createJob = vi.fn()
 const startJob = vi.fn()
 const pauseJob = vi.fn()
@@ -17,6 +19,10 @@ const cancelJob = vi.fn()
 const approveDraft = vi.fn()
 const rejectDraft = vi.fn()
 const reviseDraft = vi.fn()
+const prepareReplyAction = vi.fn()
+const requestReplyApproval = vi.fn()
+const executeReplyAction = vi.fn()
+const verifyReplyAction = vi.fn()
 const createLiveSession = vi.fn()
 const listLiveEvents = vi.fn()
 const stopLiveSession = vi.fn()
@@ -141,23 +147,60 @@ const leadDetail: LeadDetail = {
   }
 }
 
+const pendingActionResult: ReplyActionResult = {
+  action: {
+    actionId: 'action-1',
+    approvalExpiresAt: null,
+    approvalId: null,
+    createdAt: '2026-07-18T08:06:00Z',
+    draftId: 'draft-1',
+    idempotencyKey: 'idempotency-hash',
+    replySha256: 'hash-v1',
+    runId: 'draft-1',
+    snapshotVersion: null,
+    status: 'pending_approval',
+    targetCommentId: 'comment-platform-1',
+    targetFingerprint: 'target-fingerprint',
+    targetUrl: 'https://www.douyin.com/video/7420001',
+    taskId: 'lead-1',
+    updatedAt: '2026-07-18T08:06:00Z',
+    verification: null
+  },
+  auditEvents: [
+    {
+      action: 'reply_action.prepared',
+      actor: 'system',
+      createdAt: '2026-07-18T08:06:00Z',
+      id: 'audit-1',
+      result: 'pending_approval',
+      target: 'action-1'
+    }
+  ]
+}
+
 function renderView() {
   const client = {
     approveDraft,
     cancelJob,
     createJob,
     createLiveSession,
+    executeReplyAction,
     getConfig,
     getHealth,
     getLead,
+    getReplyAction,
     listJobs,
     listLeads,
     listLiveEvents,
+    listReplyActions,
     pauseJob,
+    prepareReplyAction,
     rejectDraft,
+    requestReplyApproval,
     reviseDraft,
     startJob,
-    stopLiveSession
+    stopLiveSession,
+    verifyReplyAction
   }
 
   const queryClient = new QueryClient({
@@ -188,6 +231,8 @@ beforeEach(() => {
   getConfig.mockResolvedValue(config)
   listJobs.mockResolvedValue({ items: [], nextCursor: null })
   listLeads.mockResolvedValue({ items: [], nextCursor: null })
+  listReplyActions.mockResolvedValue({ items: [], nextCursor: null })
+  getReplyAction.mockRejectedValue(new Error('not configured in workspace test'))
   createJob.mockResolvedValue(createdJob)
   startJob.mockResolvedValue({ ...createdJob, status: 'queued' })
   pauseJob.mockResolvedValue({ ...createdJob, status: 'paused' })
@@ -195,6 +240,10 @@ beforeEach(() => {
   approveDraft.mockResolvedValue({ ...leadDetail.drafts[0], status: 'approved' })
   rejectDraft.mockResolvedValue({ ...leadDetail.drafts[0], status: 'rejected' })
   reviseDraft.mockResolvedValue({ ...leadDetail.drafts[0], id: 'draft-2' })
+  prepareReplyAction.mockRejectedValue(new Error('not configured in workspace test'))
+  requestReplyApproval.mockRejectedValue(new Error('not configured in workspace test'))
+  executeReplyAction.mockRejectedValue(new Error('not configured in workspace test'))
+  verifyReplyAction.mockRejectedValue(new Error('not configured in workspace test'))
   createLiveSession.mockRejectedValue(new Error('not configured in workspace test'))
   listLiveEvents.mockRejectedValue(new Error('not configured in workspace test'))
   stopLiveSession.mockRejectedValue(new Error('not configured in workspace test'))
@@ -227,6 +276,7 @@ describe('DouyinLeadAgentView', () => {
     expect(getConfig).toHaveBeenCalledTimes(1)
     expect(listJobs).toHaveBeenCalledWith({ limit: 20 })
     expect(listLeads).toHaveBeenCalledWith({ limit: 50 })
+    expect(listReplyActions).toHaveBeenCalledWith({ limit: 50 })
     expect(startJob).not.toHaveBeenCalled()
     expect(ensureProfile).toHaveBeenCalledOnce()
     expect(onLaunchAgent).not.toHaveBeenCalled()
@@ -301,5 +351,67 @@ describe('DouyinLeadAgentView', () => {
     await waitFor(() => expect(listLeads.mock.calls.length).toBeGreaterThan(1))
     expect(startJob).not.toHaveBeenCalled()
     expect(createJob).not.toHaveBeenCalled()
+  })
+
+  it('wires action creation and external approval as two separate mutations', async () => {
+    const approvedLead = {
+      ...leadDetail,
+      drafts: [{ ...leadDetail.drafts[0], status: 'approved' as const }]
+    }
+    listLeads.mockResolvedValue({ items: [approvedLead.lead], nextCursor: null })
+    getLead.mockResolvedValue(approvedLead)
+    prepareReplyAction.mockResolvedValue(pendingActionResult.action)
+
+    const first = renderView()
+    fireEvent.click(await screen.findByRole('button', { name: '创建外部回复动作' }))
+    await waitFor(() => expect(prepareReplyAction).toHaveBeenCalledWith('draft-1'))
+    expect(requestReplyApproval).not.toHaveBeenCalled()
+    expect(executeReplyAction).not.toHaveBeenCalled()
+    first.unmount()
+
+    listReplyActions.mockResolvedValue({ items: [pendingActionResult.action], nextCursor: null })
+    getReplyAction.mockResolvedValue(pendingActionResult)
+    requestReplyApproval.mockResolvedValue({
+      ...pendingActionResult.action,
+      approvalExpiresAt: '2099-07-18T08:12:00Z',
+      approvalId: 'approval-1',
+      status: 'approved'
+    })
+
+    renderView()
+    fireEvent.click(await screen.findByRole('button', { name: '批准本次外部回复（5 分钟）' }))
+    await waitFor(() => expect(requestReplyApproval).toHaveBeenCalledWith('action-1', { expiresInSeconds: 300 }))
+    expect(executeReplyAction).not.toHaveBeenCalled()
+  })
+
+  it('routes ambiguous post-dispatch states only to read-only verification', async () => {
+    const approvedLead = {
+      ...leadDetail,
+      drafts: [{ ...leadDetail.drafts[0], status: 'approved' as const }]
+    }
+    const unknownResult: ReplyActionResult = {
+      ...pendingActionResult,
+      action: { ...pendingActionResult.action, status: 'unknown' }
+    }
+    listLeads.mockResolvedValue({ items: [approvedLead.lead], nextCursor: null })
+    getLead.mockResolvedValue(approvedLead)
+    listReplyActions.mockResolvedValue({ items: [unknownResult.action], nextCursor: null })
+    getReplyAction.mockResolvedValue(unknownResult)
+    getHealth.mockResolvedValue({
+      ...health,
+      checks: {
+        ...health.checks,
+        operatorBrowser: { code: 'OPERATOR_BROWSER_READY', message: '内置浏览器已连接。', state: 'ready' }
+      }
+    })
+    verifyReplyAction.mockResolvedValue(unknownResult)
+
+    renderView()
+    expect(await screen.findByRole('button', { name: '只核验，不重发' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '核对目标并发送一次' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '只核验，不重发' }))
+
+    await waitFor(() => expect(verifyReplyAction).toHaveBeenCalledWith('action-1'))
+    expect(executeReplyAction).not.toHaveBeenCalled()
   })
 })

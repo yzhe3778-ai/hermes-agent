@@ -35,12 +35,14 @@ export interface DouyinLeadClient {
   getHealth(): Promise<DouyinLeadHealth>
   getJob(jobId: string): Promise<CollectionJob>
   getLead(leadId: string): Promise<LeadDetail>
+  getReplyAction(actionId: string): Promise<ReplyActionResult>
   listJobs(input: ListJobsInput): Promise<CursorPage<CollectionJob>>
   listJobEvents(jobId: string, input: CursorPagination): Promise<CursorPage<CollectionJobEvent>>
   listLeads(input: ListLeadsInput): Promise<CursorPage<Lead>>
   listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<LiveEventPage>
   listReplyActions(input: ListReplyActionsInput): Promise<CursorPage<ReplyAction>>
   pauseJob(jobId: string): Promise<CollectionJob>
+  prepareReplyAction(draftId: string): Promise<ReplyAction>
   requestReplyApproval(actionId: string, input: RequestReplyApprovalInput): Promise<ReplyAction>
   rejectDraft(draftId: string): Promise<ReplyDraft>
   reviseDraft(draftId: string, input: ReviseDraftInput): Promise<ReplyDraft>
