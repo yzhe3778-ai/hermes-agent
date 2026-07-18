@@ -6,9 +6,95 @@ const { fileURLToPath } = require('node:url')
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000
 const DATA_URL_READ_MAX_BYTES = 16 * 1024 * 1024
 const TEXT_PREVIEW_SOURCE_MAX_BYTES = 64 * 1024 * 1024
+const HERMES_BROWSER_PARTITION_PREFIX = 'persist:hermes-browser'
+const HERMES_PREVIEW_PARTITION = 'persist:hermes-preview'
 
 const SAFE_ENV_SUFFIXES = new Set(['dist', 'example', 'sample', 'template'])
 const SENSITIVE_EXTENSIONS = new Set(['.kdbx', '.p12', '.pem', '.pfx'])
+
+function isHermesBrowserPartition(partition) {
+  if (partition === HERMES_BROWSER_PARTITION_PREFIX) {
+    return true
+  }
+
+  if (typeof partition !== 'string' || !partition.startsWith(`${HERMES_BROWSER_PARTITION_PREFIX}-`)) {
+    return false
+  }
+
+  const suffix = partition.slice(HERMES_BROWSER_PARTITION_PREFIX.length + 1)
+
+  return suffix.length > 0 && suffix.length <= 240 && /^(?:[A-Za-z0-9._~!()*'-]|%[0-9A-Fa-f]{2})+$/.test(suffix)
+}
+
+function isHermesGuestPartition(partition) {
+  return partition === HERMES_PREVIEW_PARTITION || isHermesBrowserPartition(partition)
+}
+
+function isAllowedGuestNavigationUrl(value, partition) {
+  if (typeof value !== 'string' || !isHermesGuestPartition(partition)) {
+    return false
+  }
+
+  const raw = value.trim()
+  if (raw === 'about:blank') {
+    return true
+  }
+
+  let parsed
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return false
+  }
+
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    return true
+  }
+
+  return partition === HERMES_PREVIEW_PARTITION && parsed.protocol === 'file:'
+}
+
+function hardenWebviewAttachment(event, webPreferences = {}, params = {}) {
+  webPreferences.nodeIntegration = false
+  webPreferences.nodeIntegrationInSubFrames = false
+  webPreferences.nodeIntegrationInWorker = false
+  webPreferences.contextIsolation = true
+  webPreferences.sandbox = true
+  webPreferences.webSecurity = true
+  webPreferences.allowRunningInsecureContent = false
+  webPreferences.webviewTag = false
+  webPreferences.navigateOnDragDrop = false
+  delete webPreferences.preload
+  delete webPreferences.preloadURL
+  for (const key of Object.keys(params)) {
+    if (key.toLowerCase() === 'preload' || key.toLowerCase() === 'preloadurl') {
+      delete params[key]
+    }
+  }
+
+  const partition = typeof params.partition === 'string' ? params.partition : ''
+  const src = typeof params.src === 'string' && params.src ? params.src : 'about:blank'
+  const hasAllowPopups = Object.keys(params).some(key => key.toLowerCase() === 'allowpopups')
+
+  let reason = null
+  if (!isHermesGuestPartition(partition)) {
+    reason = 'partition-not-allowed'
+  } else if (hasAllowPopups) {
+    reason = 'popups-not-allowed'
+  } else if (!isAllowedGuestNavigationUrl(src, partition)) {
+    reason = 'navigation-not-allowed'
+  }
+
+  if (reason) {
+    event?.preventDefault?.()
+    return { allowed: false, partition, reason, src }
+  }
+
+  webPreferences.partition = partition
+  params.webpreferences = 'contextIsolation=yes,nodeIntegration=no,sandbox=yes,webSecurity=yes'
+
+  return { allowed: true, partition, reason: null, src }
+}
 
 function resolveTimeoutMs(timeoutMs, fallbackMs = DEFAULT_FETCH_TIMEOUT_MS) {
   const fallback =
@@ -274,8 +360,14 @@ async function resolveReadableFileForIpc(filePath, options = {}) {
 module.exports = {
   DATA_URL_READ_MAX_BYTES,
   DEFAULT_FETCH_TIMEOUT_MS,
+  HERMES_BROWSER_PARTITION_PREFIX,
+  HERMES_PREVIEW_PARTITION,
   TEXT_PREVIEW_SOURCE_MAX_BYTES,
   encryptDesktopSecret,
+  hardenWebviewAttachment,
+  isAllowedGuestNavigationUrl,
+  isHermesBrowserPartition,
+  isHermesGuestPartition,
   rejectUnsafePathSyntax,
   resolveDirectoryForIpc,
   resolveReadableFileForIpc,

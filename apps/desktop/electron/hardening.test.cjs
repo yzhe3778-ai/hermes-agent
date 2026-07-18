@@ -8,6 +8,9 @@ const { pathToFileURL } = require('node:url')
 const {
   DEFAULT_FETCH_TIMEOUT_MS,
   encryptDesktopSecret,
+  hardenWebviewAttachment,
+  isAllowedGuestNavigationUrl,
+  isHermesGuestPartition,
   resolveDirectoryForIpc,
   resolveReadableFileForIpc,
   resolveRequestedPathForIpc,
@@ -51,6 +54,83 @@ test('encryptDesktopSecret stores safeStorage base64 payload', () => {
     encoding: 'safeStorage',
     value: Buffer.from('enc:token-123', 'utf8').toString('base64')
   })
+})
+
+test('Hermes guest partition allowlist rejects lookalikes and unknown persistent sessions', () => {
+  assert.equal(isHermesGuestPartition('persist:hermes-browser'), true)
+  assert.equal(isHermesGuestPartition('persist:hermes-browser-session%20one'), true)
+  assert.equal(isHermesGuestPartition('persist:hermes-preview'), true)
+  assert.equal(isHermesGuestPartition('persist:hermes-browser/../../unsafe'), false)
+  assert.equal(isHermesGuestPartition('persist:hermes-browser-'), false)
+  assert.equal(isHermesGuestPartition('persist:hermes-remote-oauth'), false)
+  assert.equal(isHermesGuestPartition('temporary'), false)
+})
+
+test('browser guest navigation permits only HTTP HTTPS and about blank', () => {
+  const partition = 'persist:hermes-browser-douyin'
+
+  assert.equal(isAllowedGuestNavigationUrl('https://www.douyin.com/', partition), true)
+  assert.equal(isAllowedGuestNavigationUrl('http://127.0.0.1:3000/', partition), true)
+  assert.equal(isAllowedGuestNavigationUrl('about:blank', partition), true)
+  assert.equal(isAllowedGuestNavigationUrl('file:///tmp/secret', partition), false)
+  assert.equal(isAllowedGuestNavigationUrl('javascript:alert(1)', partition), false)
+  assert.equal(isAllowedGuestNavigationUrl('data:text/html,unsafe', partition), false)
+  assert.equal(isAllowedGuestNavigationUrl('hermes://settings', partition), false)
+
+  assert.equal(isAllowedGuestNavigationUrl('file:///tmp/preview.html', 'persist:hermes-preview'), true)
+})
+
+test('will-attach hardening forces sandbox isolation and rejects unsafe guest parameters', () => {
+  const safePreferences = {
+    allowRunningInsecureContent: true,
+    contextIsolation: false,
+    nodeIntegration: true,
+    nodeIntegrationInSubFrames: true,
+    nodeIntegrationInWorker: true,
+    preload: '/tmp/unknown-preload.cjs',
+    preloadURL: 'file:///tmp/unknown-preload.cjs',
+    sandbox: false,
+    webSecurity: false,
+    webviewTag: true
+  }
+  const safeParams = {
+    partition: 'persist:hermes-browser-douyin',
+    preload: '/tmp/unknown-preload.cjs',
+    preloadURL: 'file:///tmp/unknown-preload.cjs',
+    src: 'https://www.douyin.com/'
+  }
+  let safePrevented = false
+  const safeResult = hardenWebviewAttachment(
+    { preventDefault: () => (safePrevented = true) },
+    safePreferences,
+    safeParams
+  )
+
+  assert.equal(safeResult.allowed, true)
+  assert.equal(safePrevented, false)
+  assert.equal(safePreferences.nodeIntegration, false)
+  assert.equal(safePreferences.nodeIntegrationInSubFrames, false)
+  assert.equal(safePreferences.nodeIntegrationInWorker, false)
+  assert.equal(safePreferences.contextIsolation, true)
+  assert.equal(safePreferences.sandbox, true)
+  assert.equal(safePreferences.webSecurity, true)
+  assert.equal(safePreferences.allowRunningInsecureContent, false)
+  assert.equal(safePreferences.webviewTag, false)
+  assert.equal('preload' in safePreferences, false)
+  assert.equal('preloadURL' in safePreferences, false)
+  assert.equal('preload' in safeParams, false)
+  assert.equal('preloadURL' in safeParams, false)
+
+  for (const params of [
+    { partition: 'persist:evil', src: 'https://www.douyin.com/' },
+    { allowpopups: '', partition: 'persist:hermes-browser', src: 'https://www.douyin.com/' },
+    { partition: 'persist:hermes-browser', src: 'file:///tmp/secret' }
+  ]) {
+    let prevented = false
+    const result = hardenWebviewAttachment({ preventDefault: () => (prevented = true) }, {}, params)
+    assert.equal(result.allowed, false)
+    assert.equal(prevented, true)
+  }
 })
 
 test('sensitiveFileBlockReason blocks obvious secret file patterns', () => {
