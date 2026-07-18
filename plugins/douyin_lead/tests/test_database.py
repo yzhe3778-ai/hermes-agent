@@ -1,10 +1,13 @@
+import sqlite3
 from pathlib import Path
 
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
+from plugins.douyin_lead.storage.migrations import MIGRATION_1
 
 
 EXPECTED_TABLES = {
     "audit_events",
+    "collection_events",
     "collection_jobs",
     "comments",
     "content_items",
@@ -35,7 +38,7 @@ def test_fresh_database_enables_safety_pragmas_and_schema(tmp_path: Path) -> Non
     assert journal_mode.lower() == "wal"
     assert foreign_keys == 1
     assert tables == EXPECTED_TABLES
-    assert versions == [1]
+    assert versions == [1, 2]
 
 
 def test_database_initialization_is_idempotent(tmp_path: Path) -> None:
@@ -47,4 +50,37 @@ def test_database_initialization_is_idempotent(tmp_path: Path) -> None:
     with database.connection() as conn:
         migration_count = conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
 
-    assert migration_count == 1
+    assert migration_count == 2
+
+
+def test_existing_version_one_database_is_upgraded_without_data_loss(tmp_path: Path) -> None:
+    path = tmp_path / "douyin_lead.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);"
+        + MIGRATION_1
+        + "INSERT INTO schema_migrations VALUES (1, '2026-07-18T00:00:00Z');"
+    )
+    conn.execute(
+        """
+        INSERT INTO collection_jobs(
+            id, workspace_id, kind, query_json, status, cursor,
+            external_run_id, counts_json, error_code, error_message,
+            created_at, updated_at
+        ) VALUES ('job_existing', 'local-default', 'keyword_search', '{}', 'draft',
+                  NULL, NULL, '{}', NULL, NULL, 'now', 'now')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    DouyinLeadDatabase(path).initialize()
+
+    conn = sqlite3.connect(path)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(collection_jobs)")}
+    existing = conn.execute("SELECT id FROM collection_jobs").fetchone()[0]
+    versions = [row[0] for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
+    conn.close()
+    assert {"heartbeat_at", "lease_owner", "lease_expires_at"} <= columns
+    assert existing == "job_existing"
+    assert versions == [1, 2]

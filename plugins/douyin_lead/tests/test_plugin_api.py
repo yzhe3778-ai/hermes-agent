@@ -5,7 +5,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from plugins.douyin_lead.dashboard import plugin_api
 from plugins.douyin_lead.dashboard.plugin_api import router
+from plugins.douyin_lead.storage.database import DouyinLeadDatabase
+from plugins.douyin_lead.storage.repositories import CollectionEventRepository
 
 
 @pytest.fixture
@@ -130,3 +133,63 @@ def test_config_update_persists_only_validated_non_secret_fields(client: TestCli
     )
     assert missing_authorization_ref.status_code == 422
     assert missing_authorization_ref.json()["code"] == "INVALID_REQUEST"
+
+
+def test_start_returns_queued_state_and_dispatches_background_work(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = client.post("/api/plugins/douyin-lead/jobs", json=_job_payload()).json()
+    dispatched: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        plugin_api,
+        "_enqueue_job",
+        lambda job_id, workspace_id: dispatched.append((job_id, workspace_id)),
+    )
+
+    response = client.post(f"/api/plugins/douyin-lead/jobs/{created['id']}/start")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "queued"
+    assert dispatched == [(created["id"], "local-default")]
+
+
+def test_job_events_are_append_only_and_cursor_paginated(client: TestClient) -> None:
+    created = client.post("/api/plugins/douyin-lead/jobs", json=_job_payload()).json()
+    database = DouyinLeadDatabase(
+        Path(os.environ["HERMES_HOME"]) / "douyin-lead" / "douyin_lead.db"
+    )
+    events = CollectionEventRepository(database)
+    events.append(
+        workspace_id="local-default",
+        collection_job_id=created["id"],
+        event_type="runner.claimed",
+        event_key="runner-claimed:test",
+        payload={"safe": True},
+    )
+    events.append(
+        workspace_id="local-default",
+        collection_job_id=created["id"],
+        event_type="collector.log",
+        event_key="collector-log:test:1",
+        payload={"message": "started"},
+    )
+
+    first = client.get(
+        f"/api/plugins/douyin-lead/jobs/{created['id']}/events",
+        params={"limit": 1},
+    ).json()
+    second = client.get(
+        f"/api/plugins/douyin-lead/jobs/{created['id']}/events",
+        params={"cursor": first["nextCursor"], "limit": 10},
+    ).json()
+
+    assert [item["eventType"] for item in first["items"]] == ["runner.claimed"]
+    assert [item["eventType"] for item in second["items"]] == ["collector.log"]
+    assert second["nextCursor"] == "2"
+
+    invalid = client.get(
+        f"/api/plugins/douyin-lead/jobs/{created['id']}/events",
+        params={"cursor": "not-a-number"},
+    )
+    assert invalid.status_code == 422
+    assert invalid.json()["code"] == "INVALID_REQUEST"

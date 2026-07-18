@@ -30,6 +30,7 @@ describe('douyin lead state contracts', () => {
 describe('douyin lead error contracts', () => {
   it('recognizes stable workflow error codes', () => {
     expect(isDouyinLeadErrorCode('COLLECTOR_UNAVAILABLE')).toBe(true)
+    expect(isDouyinLeadErrorCode('COLLECTOR_RECOVERY_REQUIRED')).toBe(true)
     expect(isDouyinLeadErrorCode('ACTION_ALREADY_DISPATCHED')).toBe(true)
     expect(isDouyinLeadErrorCode('some upstream message')).toBe(false)
   })

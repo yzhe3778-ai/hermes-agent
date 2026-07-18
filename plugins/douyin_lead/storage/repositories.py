@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from datetime import datetime, timezone
-from typing import Any
+from datetime import datetime, timedelta, timezone
+from typing import Any, List
 
 from plugins.douyin_lead.domain.models import (
     AuditEventRecord,
+    CollectionEventRecord,
     CollectionJobRecord,
     CommentRecord,
     ContentItemRecord,
@@ -51,17 +52,56 @@ def _collection_job(row: sqlite3.Row) -> CollectionJobRecord:
         counts=json.loads(row["counts_json"]),
         error_code=row["error_code"],
         error_message=row["error_message"],
+        heartbeat_at=row["heartbeat_at"],
+        lease_owner=row["lease_owner"],
+        lease_expires_at=row["lease_expires_at"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
 
 
 def _content_item(row: sqlite3.Row) -> ContentItemRecord:
-    return ContentItemRecord(**dict(row))
+    return ContentItemRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        platform=row["platform"],
+        platform_item_id=row["platform_item_id"],
+        url=row["url"],
+        author_id=row["author_id"],
+        title=row["title"],
+        published_at=row["published_at"],
+        raw_ref=row["raw_ref"],
+        created_at=row["created_at"],
+    )
+
+
+def _collection_event(row: sqlite3.Row) -> CollectionEventRecord:
+    return CollectionEventRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        collection_job_id=row["collection_job_id"],
+        sequence=row["sequence"],
+        event_type=row["event_type"],
+        event_key=row["event_key"],
+        payload=json.loads(row["payload_json"]),
+        created_at=row["created_at"],
+    )
 
 
 def _comment(row: sqlite3.Row) -> CommentRecord:
-    return CommentRecord(**dict(row))
+    return CommentRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        content_item_id=row["content_item_id"],
+        platform=row["platform"],
+        platform_comment_id=row["platform_comment_id"],
+        author_id=row["author_id"],
+        text=row["text"],
+        published_at=row["published_at"],
+        canonical_hash=row["canonical_hash"],
+        raw_ref=row["raw_ref"],
+        created_at=row["created_at"],
+    )
 
 
 def _lead(row: sqlite3.Row) -> LeadRecord:
@@ -97,7 +137,17 @@ def _reply_draft(row: sqlite3.Row) -> ReplyDraftRecord:
 
 
 def _live_session(row: sqlite3.Row) -> LiveSessionRecord:
-    return LiveSessionRecord(**dict(row))
+    return LiveSessionRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        room_url=row["room_url"],
+        browser_partition=row["browser_partition"],
+        status=row["status"],
+        started_at=row["started_at"],
+        ended_at=row["ended_at"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
 
 
 def _live_event(row: sqlite3.Row) -> LiveEventRecord:
@@ -179,11 +229,19 @@ class CollectionJobRepository:
             raise KeyError(job_id)
         return _collection_job(row)
 
-    def list(self, workspace_id: str, *, limit: int = 100) -> list[CollectionJobRecord]:
+    def list(self, workspace_id: str, *, limit: int = 100) -> List[CollectionJobRecord]:
         with self.database.connection() as conn:
             rows = conn.execute(
                 "SELECT * FROM collection_jobs WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT ?",
                 (workspace_id, limit),
+            ).fetchall()
+        return [_collection_job(row) for row in rows]
+
+    def list_by_status(self, status: str, *, limit: int = 100) -> List[CollectionJobRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM collection_jobs WHERE status = ? ORDER BY updated_at LIMIT ?",
+                (status, limit),
             ).fetchall()
         return [_collection_job(row) for row in rows]
 
@@ -194,10 +252,13 @@ class CollectionJobRepository:
             result = conn.execute(
                 """
                 UPDATE collection_jobs
-                SET status = ?, updated_at = ?
+                SET status = ?,
+                    lease_owner = CASE WHEN ? = 'running' THEN lease_owner ELSE NULL END,
+                    lease_expires_at = CASE WHEN ? = 'running' THEN lease_expires_at ELSE NULL END,
+                    updated_at = ?
                 WHERE id = ? AND status = ?
                 """,
-                (target, now, job_id, expected),
+                (target, target, target, now, job_id, expected),
             )
             if result.rowcount != 1:
                 row = conn.execute("SELECT status FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
@@ -206,6 +267,232 @@ class CollectionJobRepository:
                 raise InvalidStateTransition("collection job", row["status"], target)
             row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
         return _collection_job(row)
+
+    def claim_queued(
+        self,
+        job_id: str,
+        *,
+        workspace_id: str,
+        lease_owner: str,
+        lease_seconds: int,
+    ) -> CollectionJobRecord:
+        now = datetime.now(timezone.utc)
+        heartbeat = now.isoformat()
+        expires = (now + timedelta(seconds=lease_seconds)).isoformat()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE collection_jobs
+                SET status = 'running', heartbeat_at = ?, lease_owner = ?,
+                    lease_expires_at = ?, error_code = NULL, error_message = NULL,
+                    updated_at = ?
+                WHERE id = ? AND workspace_id = ? AND status = 'queued'
+                """,
+                (heartbeat, lease_owner, expires, heartbeat, job_id, workspace_id),
+            )
+            if result.rowcount != 1:
+                row = conn.execute(
+                    "SELECT status FROM collection_jobs WHERE id = ? AND workspace_id = ?",
+                    (job_id, workspace_id),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(job_id)
+                raise InvalidStateTransition("collection job", row["status"], "running")
+            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _collection_job(row)
+
+    def acquire_expired_lease(
+        self,
+        job_id: str,
+        *,
+        workspace_id: str,
+        lease_owner: str,
+        lease_seconds: int,
+    ) -> CollectionJobRecord | None:
+        now = datetime.now(timezone.utc)
+        heartbeat = now.isoformat()
+        expires = (now + timedelta(seconds=lease_seconds)).isoformat()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE collection_jobs
+                SET heartbeat_at = ?, lease_owner = ?, lease_expires_at = ?, updated_at = ?
+                WHERE id = ? AND workspace_id = ? AND status = 'running'
+                  AND (
+                    lease_owner = ? OR lease_owner IS NULL OR lease_expires_at IS NULL
+                    OR lease_expires_at <= ?
+                  )
+                """,
+                (
+                    heartbeat,
+                    lease_owner,
+                    expires,
+                    heartbeat,
+                    job_id,
+                    workspace_id,
+                    lease_owner,
+                    heartbeat,
+                ),
+            )
+            if result.rowcount != 1:
+                return None
+            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _collection_job(row)
+
+    def attach_external_run(
+        self,
+        job_id: str,
+        *,
+        lease_owner: str,
+        external_run_id: str,
+    ) -> CollectionJobRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE collection_jobs
+                SET external_run_id = ?, updated_at = ?
+                WHERE id = ? AND status = 'running' AND lease_owner = ?
+                  AND (external_run_id IS NULL OR external_run_id = ?)
+                """,
+                (external_run_id, now, job_id, lease_owner, external_run_id),
+            )
+            if result.rowcount != 1:
+                raise InvalidStateTransition("collection job", "running", "attach_external_run")
+            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _collection_job(row)
+
+    def heartbeat(
+        self,
+        job_id: str,
+        *,
+        lease_owner: str,
+        lease_seconds: int,
+        cursor: str | None = None,
+    ) -> CollectionJobRecord:
+        now = datetime.now(timezone.utc)
+        heartbeat = now.isoformat()
+        expires = (now + timedelta(seconds=lease_seconds)).isoformat()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE collection_jobs
+                SET heartbeat_at = ?, lease_expires_at = ?,
+                    cursor = COALESCE(?, cursor), updated_at = ?
+                WHERE id = ? AND status = 'running' AND lease_owner = ?
+                """,
+                (heartbeat, expires, cursor, heartbeat, job_id, lease_owner),
+            )
+            if result.rowcount != 1:
+                raise InvalidStateTransition("collection job", "unknown", "heartbeat")
+            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _collection_job(row)
+
+    def finish(
+        self,
+        job_id: str,
+        *,
+        lease_owner: str,
+        status: str,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> CollectionJobRecord:
+        if status not in {"completed", "failed"}:
+            raise ValueError("runner finish status must be completed or failed")
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE collection_jobs
+                SET status = ?, error_code = ?, error_message = ?,
+                    heartbeat_at = ?, lease_owner = NULL, lease_expires_at = NULL,
+                    updated_at = ?
+                WHERE id = ? AND status = 'running' AND lease_owner = ?
+                """,
+                (status, error_code, error_message, now, now, job_id, lease_owner),
+            )
+            if result.rowcount != 1:
+                row = conn.execute("SELECT status FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+                if row is None:
+                    raise KeyError(job_id)
+                raise InvalidStateTransition("collection job", row["status"], status)
+            row = conn.execute("SELECT * FROM collection_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _collection_job(row)
+
+
+class CollectionEventRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def append(
+        self,
+        *,
+        workspace_id: str,
+        collection_job_id: str,
+        event_type: str,
+        event_key: str,
+        payload: dict[str, Any],
+    ) -> tuple[CollectionEventRecord, bool]:
+        with self.database.transaction() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM collection_events
+                WHERE workspace_id = ? AND collection_job_id = ? AND event_key = ?
+                """,
+                (workspace_id, collection_job_id, event_key),
+            ).fetchone()
+            if existing is not None:
+                return _collection_event(existing), False
+            sequence_row = conn.execute(
+                "SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM collection_events WHERE collection_job_id = ?",
+                (collection_job_id,),
+            ).fetchone()
+            record_id = _id("collection_event")
+            conn.execute(
+                """
+                INSERT INTO collection_events(
+                    id, workspace_id, collection_job_id, sequence,
+                    event_type, event_key, payload_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    collection_job_id,
+                    int(sequence_row["next"]),
+                    event_type,
+                    event_key,
+                    _json(payload),
+                    _now(),
+                ),
+            )
+            row = conn.execute("SELECT * FROM collection_events WHERE id = ?", (record_id,)).fetchone()
+        return _collection_event(row), True
+
+    def list_after(
+        self,
+        workspace_id: str,
+        collection_job_id: str,
+        *,
+        cursor: int | str | None,
+        limit: int,
+    ) -> list[CollectionEventRecord]:
+        try:
+            after = int(cursor) if cursor is not None else 0
+        except (TypeError, ValueError) as exc:
+            raise ValueError("collection event cursor is invalid") from exc
+        if after < 0:
+            raise ValueError("collection event cursor is invalid")
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM collection_events
+                WHERE workspace_id = ? AND collection_job_id = ? AND sequence > ?
+                ORDER BY sequence LIMIT ?
+                """,
+                (workspace_id, collection_job_id, after, limit),
+            ).fetchall()
+        return [_collection_event(row) for row in rows]
 
 
 class EvidenceRepository:

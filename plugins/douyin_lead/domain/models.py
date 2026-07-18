@@ -18,8 +18,23 @@ class CollectionJobRecord:
     counts: dict[str, int]
     error_code: str | None
     error_message: str | None
+    heartbeat_at: str | None
+    lease_owner: str | None
+    lease_expires_at: str | None
     created_at: str
     updated_at: str
+
+
+@dataclass(frozen=True)
+class CollectionEventRecord:
+    id: str
+    workspace_id: str
+    collection_job_id: str
+    sequence: int
+    event_type: str
+    event_key: str
+    payload: dict[str, Any]
+    created_at: str
 
 
 @dataclass(frozen=True)

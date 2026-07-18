@@ -17,7 +17,11 @@ from plugins.douyin_lead.config import (
 from plugins.douyin_lead.domain.models import CollectionJobRecord
 from plugins.douyin_lead.domain.state_machine import InvalidStateTransition
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
-from plugins.douyin_lead.storage.repositories import AuditEventRepository, CollectionJobRepository
+from plugins.douyin_lead.storage.repositories import (
+    AuditEventRepository,
+    CollectionEventRepository,
+    CollectionJobRepository,
+)
 
 
 _CAMEL_BOUNDARY = re.compile(r"_([a-z])")
@@ -54,6 +58,7 @@ class DouyinLeadService:
         self.database = database or DouyinLeadDatabase(paths.database)
         self.config = config or load_douyin_lead_config()
         self.jobs = CollectionJobRepository(self.database)
+        self.collection_events = CollectionEventRepository(self.database)
         self.audit = AuditEventRepository(self.database)
 
     def initialize(self) -> None:
@@ -176,6 +181,35 @@ class DouyinLeadService:
         if job.workspace_id != workspace_id:
             raise DouyinLeadServiceError("NOT_FOUND", "采集任务不存在。", status=404)
         return job
+
+    def list_job_events(
+        self,
+        workspace_id: str,
+        job_id: str,
+        *,
+        cursor: str | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        self.get_job(workspace_id, job_id)
+        try:
+            events = self.collection_events.list_after(
+                workspace_id,
+                job_id,
+                cursor=cursor,
+                limit=limit,
+            )
+        except ValueError as exc:
+            raise DouyinLeadServiceError("INVALID_REQUEST", str(exc), status=422) from exc
+        return [
+            {
+                "createdAt": event.created_at,
+                "eventType": event.event_type,
+                "id": event.id,
+                "payload": event.payload,
+                "sequence": event.sequence,
+            }
+            for event in events
+        ]
 
     def start_job(self, workspace_id: str, job_id: str) -> CollectionJobRecord:
         job = self.get_job(workspace_id, job_id)

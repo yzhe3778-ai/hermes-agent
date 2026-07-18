@@ -1,8 +1,10 @@
 import type {
   CollectionJob,
+  CollectionJobEvent,
   CreateCollectionJobInput,
   CreateLiveSessionInput,
   CursorPage,
+  CursorPagination,
   DouyinLeadConfig,
   DouyinLeadHealth,
   GenerateDraftInput,
@@ -32,6 +34,7 @@ export interface DouyinLeadClient {
   getJob(jobId: string): Promise<CollectionJob>
   getLead(leadId: string): Promise<LeadDetail>
   listJobs(input: ListJobsInput): Promise<CursorPage<CollectionJob>>
+  listJobEvents(jobId: string, input: CursorPagination): Promise<CursorPage<CollectionJobEvent>>
   listLeads(input: ListLeadsInput): Promise<CursorPage<Lead>>
   listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<CursorPage<LiveEvent>>
   listReplyActions(input: ListReplyActionsInput): Promise<CursorPage<ReplyAction>>

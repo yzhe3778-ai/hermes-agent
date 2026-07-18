@@ -164,7 +164,46 @@ END;
 """
 
 
-MIGRATIONS: tuple[tuple[int, str], ...] = ((1, MIGRATION_1),)
+MIGRATION_2 = """
+ALTER TABLE collection_jobs ADD COLUMN heartbeat_at TEXT;
+ALTER TABLE collection_jobs ADD COLUMN lease_owner TEXT;
+ALTER TABLE collection_jobs ADD COLUMN lease_expires_at TEXT;
+CREATE INDEX collection_jobs_status_lease_idx
+    ON collection_jobs(status, lease_expires_at);
+CREATE UNIQUE INDEX collection_jobs_external_run_idx
+    ON collection_jobs(external_run_id)
+    WHERE external_run_id IS NOT NULL;
+
+CREATE TABLE collection_events (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    collection_job_id TEXT NOT NULL REFERENCES collection_jobs(id) ON DELETE RESTRICT,
+    sequence INTEGER NOT NULL,
+    event_type TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(workspace_id, collection_job_id, event_key),
+    UNIQUE(collection_job_id, sequence)
+);
+CREATE INDEX collection_events_job_sequence_idx
+    ON collection_events(collection_job_id, sequence);
+
+CREATE TRIGGER collection_events_no_update
+BEFORE UPDATE ON collection_events
+BEGIN
+    SELECT RAISE(ABORT, 'collection_events are append-only');
+END;
+
+CREATE TRIGGER collection_events_no_delete
+BEFORE DELETE ON collection_events
+BEGIN
+    SELECT RAISE(ABORT, 'collection_events are append-only');
+END;
+"""
+
+
+MIGRATIONS: tuple[tuple[int, str], ...] = ((1, MIGRATION_1), (2, MIGRATION_2))
 
 
 def apply_migrations(conn: sqlite3.Connection) -> None:

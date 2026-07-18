@@ -117,6 +117,14 @@ export interface CollectionJob {
   workspaceId: string
 }
 
+export interface CollectionJobEvent {
+  createdAt: IsoDateTime
+  eventType: string
+  id: string
+  payload: Record<string, unknown>
+  sequence: number
+}
+
 export interface ContentItemEvidence {
   authorId: null | string
   authorLabel: null | string

@@ -7,6 +7,7 @@ from plugins.douyin_lead.domain.state_machine import InvalidStateTransition
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
     AuditEventRepository,
+    CollectionEventRepository,
     CollectionJobRepository,
     DuplicateIdempotencyKey,
     EvidenceRepository,
@@ -206,3 +207,39 @@ def test_audit_repository_is_append_only(database: DouyinLeadDatabase) -> None:
     with pytest.raises(sqlite3.IntegrityError, match="append-only"):
         with database.transaction() as conn:
             conn.execute("DELETE FROM audit_events WHERE id = ?", (event.id,))
+
+
+def test_collection_events_are_idempotent_and_append_only(database: DouyinLeadDatabase) -> None:
+    jobs = CollectionJobRepository(database)
+    job = jobs.create(
+        workspace_id="local-default",
+        kind="keyword_search",
+        query={"keywords": ["测试"], "poc": True},
+    )
+    events = CollectionEventRepository(database)
+
+    first, created = events.append(
+        workspace_id="local-default",
+        collection_job_id=job.id,
+        event_type="runner.claimed",
+        event_key="runner:test",
+        payload={"safe": True},
+    )
+    duplicate, duplicate_created = events.append(
+        workspace_id="local-default",
+        collection_job_id=job.id,
+        event_type="runner.claimed",
+        event_key="runner:test",
+        payload={"safe": False},
+    )
+
+    assert created is True
+    assert duplicate_created is False
+    assert duplicate.id == first.id
+    assert duplicate.payload == {"safe": True}
+    with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+        with database.transaction() as conn:
+            conn.execute(
+                "UPDATE collection_events SET event_type = 'rewritten' WHERE id = ?",
+                (first.id,),
+            )
