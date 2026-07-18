@@ -286,12 +286,16 @@ export interface DesktopBrowserLiveEvent {
   eventId: string
   kind: string
   observedAt: number
+  replyable: boolean
   sequence: number
   text: string
   userName: string
+  authorId?: string
+  sourceId?: string
 }
 
 export interface DesktopBrowserWatchResult {
+  adapterVersion?: string
   dropped: number
   events: DesktopBrowserLiveEvent[]
   ok: boolean

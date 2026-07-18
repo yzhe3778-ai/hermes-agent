@@ -11,6 +11,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
 import { BROWSER_SNAPSHOT_SCRIPT, browserActionScript, browserLiveWatchScript, BrowserPane } from './browser-pane'
+import { DOUYIN_ADAPTER_VERSION } from './site-adapters/douyin/types'
 
 interface LiveWatchResult {
   dropped: number
@@ -39,6 +40,12 @@ describe('BrowserPane', () => {
   afterEach(() => {
     cleanup()
     vi.unstubAllGlobals()
+  })
+
+  it('uses the same versioned Douyin adapter marker in every guest script', () => {
+    expect(BROWSER_SNAPSHOT_SCRIPT).toContain(DOUYIN_ADAPTER_VERSION)
+    expect(browserLiveWatchScript({ live: 'start' })).toContain(DOUYIN_ADAPTER_VERSION)
+    expect(browserActionScript({ kind: 'click' })).toContain(DOUYIN_ADAPTER_VERSION)
   })
 
   it('reuses one persistent browser partition across sessions in the same profile', () => {

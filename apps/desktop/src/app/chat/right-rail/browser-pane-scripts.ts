@@ -1,15 +1,67 @@
 import type { BrowserDomActionPayload } from '@/store/browser'
 
+import { browserLiveWatchScript } from './site-adapters/douyin/live-events'
+import {
+  DOUYIN_SEND_CONTROL_PATTERN_SOURCE,
+  DOUYIN_SNAPSHOT_EXTRA_SELECTORS,
+  douyinAdapterMarker
+} from './site-adapters/douyin/snapshot'
+
+export { browserLiveWatchScript }
+
+interface BrowserExecutableAction extends BrowserDomActionPayload {
+  nativeKey?: boolean
+  nativeText?: boolean
+}
+
+const GENERIC_TARGET_SELECTORS = [
+  '[data-hermes-browser-ref]',
+  'a',
+  'button',
+  'input',
+  'textarea',
+  'select',
+  '[role]',
+  '[contenteditable]:not([contenteditable="false"])',
+  'summary',
+  'label',
+  '[tabindex]',
+  '[data-e2e]',
+  '[data-testid]'
+]
+
+const TARGET_SELECTOR = [...GENERIC_TARGET_SELECTORS, ...DOUYIN_SNAPSHOT_EXTRA_SELECTORS].join(',')
+
 export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
+  ${douyinAdapterMarker()}
   const MAX_TEXT = 200000
   const MAX_ELEMENTS = 500
+  const MAX_POINTER_SCAN = 1500
   const MAX_TABLES = 30
   const MAX_ROWS = 80
   const MAX_CELL_TEXT = 500
 
   const clean = value => String(value || '').replace(/\s+/g, ' ').trim()
   const clip = (value, max = 4000) => clean(value).slice(0, max)
+  const elementClass = element => {
+    const className = element.className
+    if (typeof className === 'string') return className
+    return typeof className?.baseVal === 'string' ? className.baseVal : ''
+  }
+  const controlIntent = element => {
+    const hint = clean([
+      element.id,
+      elementClass(element),
+      element.getAttribute('data-e2e'),
+      element.getAttribute('data-testid')
+    ].join(' ')).toLowerCase()
+    return new RegExp(${JSON.stringify(DOUYIN_SEND_CONTROL_PATTERN_SOURCE)}).test(hint) ? '发送' : ''
+  }
   const snapshotId = globalThis.crypto?.randomUUID?.() || (Date.now().toString(36) + Math.random().toString(36).slice(2))
+  const isContentEditable = element =>
+    element instanceof HTMLElement &&
+    element.hasAttribute('contenteditable') &&
+    element.getAttribute('contenteditable') !== 'false'
   const isVisible = element => {
     const style = window.getComputedStyle(element)
     const rect = element.getBoundingClientRect()
@@ -32,7 +84,9 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
     element.getAttribute('title') ||
     element.getAttribute('data-e2e') ||
     element.getAttribute('data-testid') ||
+    (isContentEditable(element) ? element.getAttribute('data-placeholder') : '') ||
     element.querySelector('[aria-label]')?.getAttribute('aria-label') ||
+    controlIntent(element) ||
     'dom:' + elementPath(element)
   const elementText = element => {
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
@@ -52,9 +106,10 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
     .filter(item => item.text)
 
   const semanticElements = Array.from(
-    document.querySelectorAll('a,button,input,textarea,select,[role],[contenteditable]:not([contenteditable="false"]),summary,label,[tabindex],[data-e2e],[data-testid]')
+    document.querySelectorAll(${JSON.stringify(TARGET_SELECTOR.replace('[data-hermes-browser-ref],', ''))})
   )
   const pointerElements = Array.from(document.querySelectorAll('div,span,svg'))
+    .slice(0, MAX_POINTER_SCAN)
     .filter(element => {
       const parentIsPointer = element.parentElement && window.getComputedStyle(element.parentElement).cursor === 'pointer'
       if (window.getComputedStyle(element).cursor !== 'pointer' && !parentIsPointer) return false
@@ -74,7 +129,7 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
         index,
         name: element.getAttribute('name') || undefined,
         placeholder: element.getAttribute('placeholder') || element.getAttribute('data-placeholder') || undefined,
-        role: element.getAttribute('role') || undefined,
+        role: element.getAttribute('role') || (controlIntent(element) ? 'button' : isContentEditable(element) ? 'textbox' : undefined),
         tag: element.tagName.toLowerCase(),
         text: clip(elementText(element), 2000) || undefined,
         type: element.getAttribute('type') || undefined,
@@ -111,6 +166,7 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
     elements,
     headings,
     ok: true,
+    snapshotVersion: snapshotId,
     tables,
     text: (document.body?.innerText || document.documentElement?.innerText || '').slice(0, MAX_TEXT),
     title: document.title || '',
@@ -118,167 +174,31 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
   }
 })()`
 
-export function browserLiveWatchScript(request: { live: 'poll' | 'start' | 'stop'; maxEvents?: number }): string {
-  return `(() => {
-  const request = ${JSON.stringify(request)}
-  const CONTAINER_SELECTOR = [
-    '[data-e2e="live-chat-list"]',
-    '[data-e2e="live-chatroom"]',
-    '[data-e2e="live-room-chat-list"]',
-    '[aria-label*="公屏"]'
-  ].join(',')
-  const EVENT_SELECTOR = [
-    '[data-e2e="live-chat-message"]',
-    '[data-e2e="live-chat-item"]',
-    '[data-e2e="live-comment-item"]',
-    '[data-message-id]'
-  ].join(',')
-  const USER_SELECTOR = [
-    '[data-e2e="live-chat-user-name"]',
-    '[data-e2e="live-user-name"]',
-    '[data-e2e="message-user-name"]'
-  ].join(',')
-  const TEXT_SELECTOR = [
-    '[data-e2e="live-chat-message-text"]',
-    '[data-e2e="live-comment-text"]',
-    '[data-e2e="message-text"]'
-  ].join(',')
-  const clean = value => String(value || '').replace(/\\s+/g, ' ').trim()
-  const clip = (value, max) => clean(value).slice(0, max)
-  const hash = value => {
-    let result = 2166136261
-    for (let index = 0; index < value.length; index += 1) {
-      result ^= value.charCodeAt(index)
-      result = Math.imul(result, 16777619)
-    }
-    return (result >>> 0).toString(36)
-  }
-  const roomId = () => location.pathname.split('/').filter(Boolean)[0] || undefined
-  const eventKind = (element, text) => {
-    const marker = clean(element.getAttribute('data-e2e')).toLowerCase()
-    if (marker.includes('gift') || /送出|礼物/.test(text)) return 'gift'
-    if (marker.includes('follow') || text.includes('关注了主播')) return 'follow'
-    if (marker.includes('enter') || text.includes('进入直播间')) return 'enter'
-    if (marker.includes('system')) return 'system'
-    if (marker.includes('comment') || marker.includes('chat-message')) return 'comment'
-    return 'unknown'
-  }
-  const parseEvent = element => {
-    const rawUserName = clean(element.querySelector(USER_SELECTOR)?.textContent)
-    const explicitText = clean(element.querySelector(TEXT_SELECTOR)?.textContent)
-    const wholeText = clean(element.textContent)
-    const rawText =
-      explicitText || (rawUserName && wholeText.startsWith(rawUserName) ? clean(wholeText.slice(rawUserName.length)) : wholeText)
-    if (!rawText) return null
-    const kind = eventKind(element, rawText)
-    const sourceId = element.getAttribute('data-message-id') || element.id || ''
-    const fingerprint = [sourceId, kind, rawUserName, rawText].join('|')
-    return {
-      eventId: 'douyin-' + hash(fingerprint),
-      kind,
-      text: clip(rawText, 2000),
-      userName: clip(rawUserName, 200)
-    }
-  }
-  const eventElements = root => {
-    const elements = []
-    if (root instanceof Element && root.matches(EVENT_SELECTOR)) elements.push(root)
-    if (root instanceof Element || root instanceof DocumentFragment) elements.push(...root.querySelectorAll(EVENT_SELECTOR))
-    return Array.from(new Set(elements))
-  }
-  const response = (state, extra = {}) => ({
-    dropped: state?.dropped || 0,
-    events: [],
-    ok: true,
-    roomId: roomId(),
-    status: state?.status || 'stopped',
-    url: location.href,
-    ...extra
-  })
-  const previous = globalThis.__hermesLiveWatch
-
-  if (request.live === 'start') {
-    previous?.observer?.disconnect?.()
-    const container = document.querySelector(CONTAINER_SELECTOR)
-    if (!container) {
-      globalThis.__hermesLiveWatch = undefined
-      return response(undefined, { error: 'Douyin live event container was not found', ok: false, status: 'no-container' })
-    }
-    const state = {
-      dropped: 0,
-      nextSequence: 1,
-      observer: null,
-      queue: [],
-      seen: new Set(),
-      startedAt: Date.now(),
-      status: 'watching',
-      url: location.href
-    }
-    const remember = eventId => {
-      state.seen.add(eventId)
-      if (state.seen.size > 2000) state.seen.delete(state.seen.values().next().value)
-    }
-    for (const element of eventElements(container)) {
-      const event = parseEvent(element)
-      if (event) remember(event.eventId)
-    }
-    const enqueue = element => {
-      const event = parseEvent(element)
-      if (!event || state.seen.has(event.eventId)) return
-      remember(event.eventId)
-      state.queue.push({ ...event, observedAt: Date.now(), sequence: state.nextSequence++ })
-      if (state.queue.length > 500) {
-        state.queue.shift()
-        state.dropped += 1
-      }
-    }
-    state.observer = new MutationObserver(records => {
-      for (const record of records) {
-        if (record.type === 'characterData') {
-          const element = record.target.parentElement?.closest(EVENT_SELECTOR)
-          if (element && container.contains(element)) enqueue(element)
-          continue
-        }
-        for (const node of record.addedNodes) {
-          for (const element of eventElements(node)) enqueue(element)
-        }
-      }
-    })
-    state.observer.observe(container, { characterData: true, childList: true, subtree: true })
-    globalThis.__hermesLiveWatch = state
-    return response(state)
-  }
-
-  if (request.live === 'stop') {
-    previous?.observer?.disconnect?.()
-    if (previous) {
-      previous.queue.length = 0
-      previous.seen.clear()
-      previous.status = 'stopped'
-    }
-    globalThis.__hermesLiveWatch = undefined
-    return response(undefined)
-  }
-
-  if (!previous) return response(undefined, { error: 'Live watcher is not running', ok: false })
-  if (previous.url !== location.href) {
-    previous.observer?.disconnect?.()
-    previous.queue.length = 0
-    previous.seen.clear()
-    previous.status = 'url-changed'
-    return response(previous, { error: 'Page URL changed; start a new live watcher', ok: false, status: 'url-changed' })
-  }
-  const maxEvents = Math.min(100, Math.max(1, Number(request.maxEvents) || 50))
-  return response(previous, { events: previous.queue.splice(0, maxEvents) })
-})()`
-}
-
-export function browserActionScript(action: BrowserDomActionPayload): string {
+export function browserActionScript(action: BrowserExecutableAction): string {
   return `(async () => {
   const action = ${JSON.stringify(action)}
-  const TARGET_SELECTOR = '[data-hermes-browser-ref],a,button,input,textarea,select,[role],[contenteditable]:not([contenteditable="false"]),summary,label,[tabindex],[data-e2e],[data-testid]'
+  ${douyinAdapterMarker()}
+  const TARGET_SELECTOR = ${JSON.stringify(TARGET_SELECTOR)}
   const clean = value => String(value || '').replace(/\\s+/g, ' ').trim()
   const clip = (value, max = 2000) => clean(value).slice(0, max)
+  const elementClass = element => {
+    const className = element.className
+    if (typeof className === 'string') return className
+    return typeof className?.baseVal === 'string' ? className.baseVal : ''
+  }
+  const controlIntent = element => {
+    const hint = clean([
+      element.id,
+      elementClass(element),
+      element.getAttribute('data-e2e'),
+      element.getAttribute('data-testid')
+    ].join(' ')).toLowerCase()
+    return new RegExp(${JSON.stringify(DOUYIN_SEND_CONTROL_PATTERN_SOURCE)}).test(hint) ? '发送' : ''
+  }
+  const isContentEditable = element =>
+    element instanceof HTMLElement &&
+    element.hasAttribute('contenteditable') &&
+    element.getAttribute('contenteditable') !== 'false'
   const elementPath = element => {
     const parts = []
     let current = element
@@ -295,7 +215,9 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
     element.getAttribute('title') ||
     element.getAttribute('data-e2e') ||
     element.getAttribute('data-testid') ||
+    (isContentEditable(element) ? element.getAttribute('data-placeholder') : '') ||
     element.querySelector('[aria-label]')?.getAttribute('aria-label') ||
+    controlIntent(element) ||
     'dom:' + elementPath(element)
   const elementText = element => {
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
@@ -312,7 +234,7 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
     index,
     name: element.getAttribute('name') || undefined,
     placeholder: element.getAttribute('placeholder') || element.getAttribute('data-placeholder') || undefined,
-    role: element.getAttribute('role') || undefined,
+    role: element.getAttribute('role') || (controlIntent(element) ? 'button' : isContentEditable(element) ? 'textbox' : undefined),
     tag: element.tagName?.toLowerCase?.() || undefined,
     text: clip(elementText(element)),
     type: element.getAttribute('type') || undefined
@@ -356,11 +278,7 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
       return true
     }
 
-    if (
-      element instanceof HTMLElement &&
-      element.hasAttribute('contenteditable') &&
-      element.getAttribute('contenteditable') !== 'false'
-    ) {
+    if (isContentEditable(element)) {
       element.textContent = value
       emitInput(element)
       return true
@@ -368,17 +286,18 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
 
     return false
   }
-  const uploadLocalFile = async value => {
-    const fileInput = document.querySelector('input[type="file"]')
+  const uploadLocalFile = async (value, resolvedElement) => {
+    const fileInput = resolvedElement instanceof HTMLInputElement && resolvedElement.type === 'file'
+      ? resolvedElement
+      : document.querySelector('input[type="file"]')
     if (!(fileInput instanceof HTMLInputElement)) return { error: 'Page has no file input' }
     const source = String(value || '').trim()
-    const path = String(action.value || '').trim()
-    if (!source.startsWith('data:') || !path.startsWith('/')) return { error: 'Local upload payload is invalid' }
+    const name = String(action.upload?.name || '').trim()
+    if (!source.startsWith('data:') || !name || name.includes('/') || name.includes('\\\\')) return { error: 'Local upload payload is invalid' }
     const response = await fetch(source)
     if (!response.ok) return { error: 'Unable to decode local file' }
     const blob = await response.blob()
-    const mime = blob.type || 'application/octet-stream'
-    const name = path.split('/').filter(Boolean).pop() || 'upload'
+    const mime = String(action.upload?.mime || blob.type || 'application/octet-stream')
     const file = new File([blob], name, { type: mime })
     const transfer = new DataTransfer()
     transfer.items.add(file)
@@ -415,8 +334,11 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
   }
   const finish = (ok, target, extra = {}) => ({
     action: action.kind,
+    actionId: action.actionId,
     capturedAt: Date.now(),
+    dispatched: ok && !action.nativeKey && !action.nativeText,
     ok,
+    snapshotVersion: action.snapshotVersion,
     target,
     title: document.title || '',
     url: location.href,
@@ -425,6 +347,15 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
 
   if (typeof action.expectedUrl === 'string' && action.expectedUrl && location.href !== action.expectedUrl) {
     return finish(false, undefined, { error: 'Page URL changed after the snapshot; take a new browser_snapshot before acting' })
+  }
+
+  if (
+    typeof action.snapshotVersion === 'string' &&
+    action.snapshotVersion &&
+    action.target?.hermesRef &&
+    !String(action.target.hermesRef).startsWith(action.snapshotVersion + ':')
+  ) {
+    return finish(false, undefined, { error: 'Target does not belong to the current browser snapshot' })
   }
 
   const { element, error, index } = resolveTarget()
@@ -442,6 +373,17 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
 
   if (action.kind === 'type' || action.kind === 'setValue') {
     const next = String(action.text ?? action.value ?? '')
+    if (action.nativeText) {
+      if (!isContentEditable(element)) {
+        return finish(false, target, { error: 'Native text target is not contenteditable' })
+      }
+      const selection = window.getSelection()
+      const range = document.createRange()
+      range.selectNodeContents(element)
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      return finish(true, target)
+    }
     if (element instanceof HTMLSelectElement) {
       const option = Array.from(element.options).find(item => item.value === next || clean(item.textContent) === clean(next))
       if (!option) return finish(false, target, { error: 'Select option was not found' })
@@ -450,15 +392,15 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
       return finish(true, targetInfo(element, index))
     }
     if (!setTextValue(element, next)) {
-      const label = clean(elementText(element)).toLowerCase()
-      if (element instanceof HTMLButtonElement && (label.includes('上传') || label.includes('upload'))) {
-        const uploaded = await uploadLocalFile(next)
-        if (uploaded.error) return finish(false, target, { error: uploaded.error })
-        return finish(true, target)
-      }
       return finish(false, target, { error: 'Target is not editable' })
     }
     return finish(true, targetInfo(element, index))
+  }
+
+  if (action.kind === 'upload') {
+    const uploaded = await uploadLocalFile(String(action.text || ''), element)
+    if (uploaded.error) return finish(false, target, { error: uploaded.error })
+    return finish(true, target)
   }
 
   if (action.kind === 'select') {
@@ -470,9 +412,11 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
 
   if (action.kind === 'press') {
     const key = String(action.key || 'Enter')
-    element.dispatchEvent(keyEvent('keydown', key))
-    element.dispatchEvent(keyEvent('keyup', key))
-    if (key === 'Enter' && element instanceof HTMLInputElement) element.form?.requestSubmit?.()
+    if (!action.nativeKey) {
+      element.dispatchEvent(keyEvent('keydown', key))
+      element.dispatchEvent(keyEvent('keyup', key))
+      if (key === 'Enter' && element instanceof HTMLInputElement) element.form?.requestSubmit?.()
+    }
     return finish(true, target)
   }
 

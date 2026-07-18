@@ -101,6 +101,7 @@ def test_desktop_live_result_is_redacted_truncated_and_event_bounded(monkeypatch
 
     monkeypatch.setattr("tools.browser_tool._redact_browser_output", fake_redact)
     raw = {
+        "adapterVersion": "douyin-live-v1",
         "ok": True,
         "status": "watching",
         "url": f"https://live.douyin.com/123?token={secret}",
@@ -110,6 +111,9 @@ def test_desktop_live_result_is_redacted_truncated_and_event_bounded(monkeypatch
             {
                 "eventId": f"event-{index}",
                 "kind": "comment",
+                "authorId": f"author-{index}",
+                "sourceId": f"source-{index}",
+                "replyable": True,
                 "userName": "用" * 250,
                 "text": secret + ("文" * 2_100),
                 "observedAt": 123 + index,
@@ -128,6 +132,7 @@ def test_desktop_live_result_is_redacted_truncated_and_event_bounded(monkeypatch
         "url": result["live_watch"]["url"],
         "roomId": "123",
         "dropped": 4,
+        "adapterVersion": "douyin-live-v1",
     }
     assert len(result["live_events"]) == 2
     assert len(result["live_events"][0]["userName"]) == 200
@@ -138,7 +143,10 @@ def test_desktop_live_result_is_redacted_truncated_and_event_bounded(monkeypatch
         "userName",
         "text",
         "observedAt",
+        "replyable",
         "sequence",
+        "authorId",
+        "sourceId",
     }
     assert secret not in str(result)
     assert redaction_inputs

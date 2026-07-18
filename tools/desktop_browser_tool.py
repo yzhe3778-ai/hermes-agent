@@ -137,6 +137,8 @@ def normalize_desktop_browser_live_result(
         kind = _clean(event.get("kind"), 100).lower()
         if kind not in allowed_kinds:
             kind = "unknown"
+        author_id = _clean(event.get("authorId"), 500)
+        source_id = _clean(event.get("sourceId"), 500)
         live_events.append(
             {
                 "eventId": _clean(event.get("eventId"), 500),
@@ -144,7 +146,14 @@ def normalize_desktop_browser_live_result(
                 "userName": _clean(event.get("userName"), 200),
                 "text": _clean(event.get("text"), 2_000),
                 "observedAt": _nonnegative_int(event.get("observedAt")),
+                "replyable": (
+                    event.get("replyable")
+                    if isinstance(event.get("replyable"), bool)
+                    else kind == "comment"
+                ),
                 "sequence": _nonnegative_int(event.get("sequence")),
+                **({"authorId": author_id} if author_id else {}),
+                **({"sourceId": source_id} if source_id else {}),
             }
         )
 
@@ -155,6 +164,11 @@ def normalize_desktop_browser_live_result(
             "url": _clean(raw.get("url"), 8_000),
             "roomId": _clean(raw.get("roomId"), 500),
             "dropped": _nonnegative_int(raw.get("dropped")),
+            **(
+                {"adapterVersion": _clean(raw.get("adapterVersion"), 100)}
+                if _clean(raw.get("adapterVersion"), 100)
+                else {}
+            ),
         },
         "live_events": live_events,
     }
