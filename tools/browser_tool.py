@@ -1923,6 +1923,10 @@ BROWSER_TOOL_SCHEMAS = [
                 "key": {
                     "type": "string",
                     "description": "Key to press (e.g., 'Enter', 'Tab', 'Escape', 'ArrowDown')"
+                },
+                "ref": {
+                    "type": "string",
+                    "description": "Element reference from the latest snapshot. Required for Enter/Return in the Desktop browser."
                 }
             },
             "required": ["key"]

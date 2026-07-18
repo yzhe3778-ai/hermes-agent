@@ -79,6 +79,66 @@ describe('browser rail store', () => {
     })
   })
 
+  it('preserves the verified target identity for browser write actions', () => {
+    $activeSessionId.set('session-1')
+
+    driveBrowser({
+      action: 'act',
+      domAction: {
+        actionId: 'browser-action-123',
+        expectedUrl: 'https://live.douyin.com/123',
+        kind: 'click',
+        snapshotVersion: 'snapshot-1',
+        target: {
+          hermesRef: 'snapshot-1:9',
+          role: 'button',
+          tag: 'button',
+          text: '发送'
+        }
+      },
+      requestId: 'request-1'
+    })
+
+    expect($browserDriveCommand.get()).toMatchObject({
+      action: 'act',
+      domAction: {
+        actionId: 'browser-action-123',
+        expectedUrl: 'https://live.douyin.com/123',
+        kind: 'click',
+        snapshotVersion: 'snapshot-1',
+        target: {
+          hermesRef: 'snapshot-1:9',
+          role: 'button',
+          tag: 'button',
+          text: '发送'
+        }
+      },
+      requestId: 'request-1',
+      sessionId: 'session-1'
+    })
+  })
+
+  it('rejects browser drive payloads with unknown nested fields', () => {
+    $activeSessionId.set('session-1')
+
+    driveBrowser({
+      action: 'act',
+      domAction: {
+        expectedUrl: 'https://live.douyin.com/123',
+        kind: 'click',
+        target: {
+          hermesRef: 'snapshot-1:9',
+          tag: 'button',
+          text: '发送',
+          unexpected: 'must-not-be-silently-dropped'
+        }
+      }
+    } as never)
+
+    expect($browserDriveCommand.get()).toBeNull()
+    expect($browserSessionRegistry.get()['session-1']).toBeUndefined()
+  })
+
   it('does not treat sessions without browser records as open browsers', () => {
     $activeSessionId.set('session-1')
     openBrowserRail('example.com')

@@ -2,13 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect } from 'react'
 
 import { gatewayEventCompletedFileDiff } from '@/lib/gateway-events'
-import {
-  type BrowserDomActionPayload,
-  type BrowserDriveAction,
-  type BrowserDrivePayload,
-  type BrowserElementFingerprint,
-  driveBrowser
-} from '@/store/browser'
+import { driveBrowser, parseBrowserDomAction, parseBrowserDrivePayload } from '@/store/browser'
 import {
   $previewTarget,
   $sessionPreviewRegistry,
@@ -35,7 +29,7 @@ interface PreviewRoutingOptions {
 }
 
 function asRecord(payload: unknown): Record<string, unknown> {
-  return payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+  return payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : {}
 }
 
 function activePreviewSessionId(
@@ -44,70 +38,6 @@ function activePreviewSessionId(
   selectedStoredSessionId: string | null
 ): string {
   return selectedStoredSessionId || routedSessionId || activeSessionIdRef.current || ''
-}
-
-const BROWSER_DRIVE_ACTIONS = new Set<BrowserDriveAction>([
-  'act',
-  'goBack',
-  'goForward',
-  'navigate',
-  'open',
-  'reload',
-  'snapshot'
-])
-
-function browserDomAction(value: unknown): BrowserDomActionPayload | undefined {
-  const record = asRecord(value)
-  const kind = typeof record.kind === 'string' ? record.kind : ''
-
-  if (!['click', 'press', 'scroll', 'select', 'setValue', 'type'].includes(kind)) {
-    return undefined
-  }
-
-  return {
-    kind: kind as BrowserDomActionPayload['kind'],
-    ...(typeof record.amount === 'number' ? { amount: record.amount } : {}),
-    ...(record.direction === 'down' || record.direction === 'left' || record.direction === 'right' || record.direction === 'up'
-      ? { direction: record.direction }
-      : {}),
-    ...(typeof record.expectedUrl === 'string' ? { expectedUrl: record.expectedUrl } : {}),
-    ...(typeof record.index === 'number' ? { index: record.index } : {}),
-    ...(typeof record.key === 'string' ? { key: record.key } : {}),
-    ...(typeof record.selector === 'string' ? { selector: record.selector } : {}),
-    ...(browserElementFingerprint(record.target) ? { target: browserElementFingerprint(record.target) } : {}),
-    ...(typeof record.text === 'string' ? { text: record.text } : {}),
-    ...(typeof record.value === 'string' ? { value: record.value } : {})
-  }
-}
-
-function browserElementFingerprint(value: unknown): BrowserElementFingerprint | undefined {
-  const record = asRecord(value)
-  const fingerprint: BrowserElementFingerprint = {}
-
-  for (const key of ['ariaLabel', 'href', 'id', 'name', 'placeholder', 'role', 'tag', 'text', 'type'] as const) {
-    if (typeof record[key] === 'string' && record[key]) {
-      fingerprint[key] = record[key]
-    }
-  }
-
-  return Object.keys(fingerprint).length ? fingerprint : undefined
-}
-
-function browserDrivePayload(payload: unknown): BrowserDrivePayload | null {
-  const record = asRecord(payload)
-  const action = typeof record.action === 'string' ? record.action : ''
-
-  if (!BROWSER_DRIVE_ACTIONS.has(action as BrowserDriveAction)) {
-    return null
-  }
-
-  return {
-    action: action as BrowserDriveAction,
-    ...(record.domAction ? { domAction: browserDomAction(record.domAction) } : {}),
-    ...(typeof record.requestId === 'string' ? { requestId: record.requestId } : {}),
-    ...(typeof record.title === 'string' ? { title: record.title } : {}),
-    ...(typeof record.url === 'string' ? { url: record.url } : {})
-  }
 }
 
 export function usePreviewRouting({
@@ -202,6 +132,20 @@ export function usePreviewRouting({
           throw new Error('Desktop browser bridge is unavailable')
         }
 
+        const payloadKeysByOperation: Record<string, Set<string>> = {
+          action: new Set(['action']),
+          back: new Set(),
+          navigate: new Set(['url']),
+          snapshot: new Set(),
+          watch: new Set(['live', 'maxEvents'])
+        }
+
+        const allowedPayloadKeys = payloadKeysByOperation[operation]
+
+        if (allowedPayloadKeys && Object.keys(payload).some(key => !allowedPayloadKeys.has(key))) {
+          throw new Error(`Desktop browser ${operation} request contains unknown fields`)
+        }
+
         const settledSnapshot = async ({
           previousUrl = '',
           requestedUrl = '',
@@ -227,10 +171,7 @@ export function usePreviewRouting({
               if (snapshot?.ok) {
                 const stillPreviousUrl = Boolean(previousUrl) && snapshot.url === previousUrl
 
-                if (
-                  stillPreviousUrl &&
-                  (requireUrlChange || (Boolean(requestedUrl) && requestedUrl !== previousUrl))
-                ) {
+                if (stillPreviousUrl && (requireUrlChange || (Boolean(requestedUrl) && requestedUrl !== previousUrl))) {
                   continue
                 }
 
@@ -263,14 +204,22 @@ export function usePreviewRouting({
           if (!browser.watch || !browser.snapshot || !['poll', 'start', 'stop'].includes(String(live))) {
             throw new Error('Desktop browser live watch request is invalid')
           }
-          if (maxEvents !== undefined && (!Number.isInteger(maxEvents) || Number(maxEvents) < 1 || Number(maxEvents) > 100)) {
+
+          if (
+            maxEvents !== undefined &&
+            (!Number.isInteger(maxEvents) || Number(maxEvents) < 1 || Number(maxEvents) > 100)
+          ) {
             throw new Error('Desktop browser live watch maxEvents is invalid')
           }
 
           const watch = await browser.watch(
-            { live: live as 'poll' | 'start' | 'stop', ...(maxEvents === undefined ? {} : { maxEvents: Number(maxEvents) }) },
+            {
+              live: live as 'poll' | 'start' | 'stop',
+              ...(maxEvents === undefined ? {} : { maxEvents: Number(maxEvents) })
+            },
             sessionId
           )
+
           await respond({ ok: true, snapshot: await browser.snapshot(sessionId), watch })
 
           return
@@ -309,7 +258,7 @@ export function usePreviewRouting({
         }
 
         if (operation === 'action') {
-          const action = browserDomAction(payload.action)
+          const action = parseBrowserDomAction(payload.action)
 
           if (!action || !browser.act) {
             throw new Error('Desktop browser action request is invalid')
@@ -318,6 +267,18 @@ export function usePreviewRouting({
           const actionResult = await browser.act(action, sessionId)
 
           if (!actionResult?.ok) {
+            if (actionResult?.dispatched) {
+              await respond({
+                action: actionResult,
+                dispatched: true,
+                ok: true,
+                snapshotError: actionResult.error || 'Desktop browser action outcome requires verification',
+                verificationRequired: true
+              })
+
+              return
+            }
+
             await respond({
               action: actionResult,
               error: actionResult?.error || 'Desktop browser action failed',
@@ -327,7 +288,21 @@ export function usePreviewRouting({
             return
           }
 
-          await respond({ action: actionResult, ok: true, snapshot: await settledSnapshot() })
+          let snapshot: Awaited<ReturnType<NonNullable<typeof browser.snapshot>>> | undefined
+          let snapshotError = ''
+
+          try {
+            snapshot = await settledSnapshot()
+          } catch (error) {
+            snapshotError = error instanceof Error ? error.message : String(error)
+          }
+
+          await respond({
+            action: actionResult,
+            dispatched: actionResult.dispatched !== false,
+            ok: true,
+            ...(snapshot ? { snapshot, verificationRequired: false } : { snapshotError, verificationRequired: true })
+          })
 
           return
         }
@@ -366,7 +341,7 @@ export function usePreviewRouting({
           return
         }
 
-        const payload = browserDrivePayload(event.payload)
+        const payload = parseBrowserDrivePayload(event.payload)
 
         if (payload) {
           driveBrowser({ ...payload, sessionId: event.session_id || activeSessionIdRef.current || undefined })

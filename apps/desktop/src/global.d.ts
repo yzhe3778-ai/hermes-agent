@@ -220,11 +220,20 @@ declare global {
   }
 }
 
-export type DesktopBrowserDriveAction = 'act' | 'goBack' | 'goForward' | 'navigate' | 'open' | 'reload' | 'snapshot' | 'watch'
+export type DesktopBrowserDriveAction =
+  | 'act'
+  | 'goBack'
+  | 'goForward'
+  | 'navigate'
+  | 'open'
+  | 'reload'
+  | 'snapshot'
+  | 'watch'
 
-export type DesktopBrowserDomActionKind = 'click' | 'press' | 'scroll' | 'select' | 'setValue' | 'type'
+export type DesktopBrowserDomActionKind = 'click' | 'press' | 'scroll' | 'select' | 'setValue' | 'type' | 'upload'
 
 export interface DesktopBrowserDomAction {
+  actionId?: string
   amount?: number
   direction?: 'down' | 'left' | 'right' | 'up'
   expectedUrl?: string
@@ -232,9 +241,17 @@ export interface DesktopBrowserDomAction {
   key?: string
   kind: DesktopBrowserDomActionKind
   selector?: string
+  snapshotVersion?: string
   target?: DesktopBrowserElementFingerprint
   text?: string
+  upload?: DesktopBrowserUploadMetadata
   value?: string
+}
+
+export interface DesktopBrowserUploadMetadata {
+  mime: string
+  name: string
+  size: number
 }
 
 export interface DesktopBrowserElementFingerprint {
@@ -334,6 +351,7 @@ export interface DesktopBrowserSnapshot {
   headings: DesktopBrowserSnapshotHeading[]
   ok: boolean
   sessionId: string
+  snapshotVersion?: string
   tables: DesktopBrowserSnapshotTable[]
   text: string
   title: string
@@ -361,9 +379,12 @@ export interface DesktopBrowserActionTarget {
 
 export interface DesktopBrowserActionResult {
   action: DesktopBrowserDomActionKind
+  actionId?: string
   capturedAt: number
+  dispatched: boolean
   ok: boolean
   sessionId: string
+  snapshotVersion?: string
   target?: DesktopBrowserActionTarget
   title?: string
   url?: string

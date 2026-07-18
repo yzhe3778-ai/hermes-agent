@@ -14,7 +14,7 @@ export interface BrowserSessionState {
 
 export type BrowserDriveAction = 'act' | 'goBack' | 'goForward' | 'navigate' | 'open' | 'reload' | 'snapshot' | 'watch'
 
-export type BrowserDomActionKind = 'click' | 'press' | 'scroll' | 'select' | 'setValue' | 'type'
+export type BrowserDomActionKind = 'click' | 'press' | 'scroll' | 'select' | 'setValue' | 'type' | 'upload'
 
 export interface BrowserElementFingerprint {
   ariaLabel?: string
@@ -30,6 +30,7 @@ export interface BrowserElementFingerprint {
 }
 
 export interface BrowserDomActionPayload {
+  actionId?: string
   amount?: number
   direction?: 'down' | 'left' | 'right' | 'up'
   expectedUrl?: string
@@ -37,9 +38,17 @@ export interface BrowserDomActionPayload {
   key?: string
   kind: BrowserDomActionKind
   selector?: string
+  snapshotVersion?: string
   target?: BrowserElementFingerprint
   text?: string
+  upload?: BrowserUploadMetadata
   value?: string
+}
+
+export interface BrowserUploadMetadata {
+  mime: string
+  name: string
+  size: number
 }
 
 export interface BrowserDrivePayload {
@@ -65,6 +74,270 @@ type BrowserSessionRegistry = Record<string, BrowserSessionState>
 const STORAGE_KEY = 'hermes.desktop.browserRail.v1'
 const DEFAULT_BROWSER_URL = 'about:blank'
 const DRAFT_BROWSER_SESSION_ID = 'draft'
+
+const BROWSER_DRIVE_ACTIONS = new Set<BrowserDriveAction>([
+  'act',
+  'goBack',
+  'goForward',
+  'navigate',
+  'open',
+  'reload',
+  'snapshot',
+  'watch'
+])
+
+const BROWSER_DOM_ACTION_KINDS = new Set<BrowserDomActionKind>([
+  'click',
+  'press',
+  'scroll',
+  'select',
+  'setValue',
+  'type',
+  'upload'
+])
+
+const DRIVE_KEYS = new Set(['action', 'domAction', 'requestId', 'sessionId', 'title', 'url', 'watch'])
+
+const DOM_ACTION_KEYS = new Set([
+  'actionId',
+  'amount',
+  'direction',
+  'expectedUrl',
+  'index',
+  'key',
+  'kind',
+  'selector',
+  'snapshotVersion',
+  'target',
+  'text',
+  'upload',
+  'value'
+])
+
+const FINGERPRINT_KEYS = new Set([
+  'ariaLabel',
+  'hermesRef',
+  'href',
+  'id',
+  'name',
+  'placeholder',
+  'role',
+  'tag',
+  'text',
+  'type'
+])
+
+const UPLOAD_KEYS = new Set(['mime', 'name', 'size'])
+const WATCH_KEYS = new Set(['live', 'maxEvents'])
+
+function plainRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function hasOnlyKeys(record: Record<string, unknown>, allowed: Set<string>): boolean {
+  return Object.keys(record).every(key => allowed.has(key))
+}
+
+function optionalString(record: Record<string, unknown>, key: string): string | undefined | null {
+  const value = record[key]
+
+  return value === undefined ? undefined : typeof value === 'string' ? value : null
+}
+
+function parseBrowserElementFingerprint(value: unknown): BrowserElementFingerprint | null {
+  const record = plainRecord(value)
+
+  if (!record || !hasOnlyKeys(record, FINGERPRINT_KEYS)) {
+    return null
+  }
+
+  const fingerprint: BrowserElementFingerprint = {}
+
+  for (const key of FINGERPRINT_KEYS) {
+    const parsed = optionalString(record, key)
+
+    if (parsed === null) {
+      return null
+    }
+
+    if (parsed) {
+      fingerprint[key as keyof BrowserElementFingerprint] = parsed
+    }
+  }
+
+  return Object.keys(fingerprint).length ? fingerprint : null
+}
+
+function parseBrowserUploadMetadata(value: unknown): BrowserUploadMetadata | null {
+  const record = plainRecord(value)
+
+  if (!record || !hasOnlyKeys(record, UPLOAD_KEYS)) {
+    return null
+  }
+
+  if (
+    typeof record.name !== 'string' ||
+    !record.name ||
+    typeof record.mime !== 'string' ||
+    !record.mime ||
+    typeof record.size !== 'number' ||
+    !Number.isSafeInteger(record.size) ||
+    record.size < 0
+  ) {
+    return null
+  }
+
+  return { mime: record.mime, name: record.name, size: record.size }
+}
+
+export function parseBrowserDomAction(value: unknown): BrowserDomActionPayload | null {
+  const record = plainRecord(value)
+
+  if (
+    !record ||
+    !hasOnlyKeys(record, DOM_ACTION_KEYS) ||
+    !BROWSER_DOM_ACTION_KINDS.has(record.kind as BrowserDomActionKind)
+  ) {
+    return null
+  }
+
+  const action: BrowserDomActionPayload = { kind: record.kind as BrowserDomActionKind }
+
+  for (const key of ['actionId', 'expectedUrl', 'key', 'selector', 'snapshotVersion', 'text', 'value'] as const) {
+    const parsed = optionalString(record, key)
+
+    if (parsed === null) {
+      return null
+    }
+
+    if (parsed !== undefined) {
+      action[key] = parsed
+    }
+  }
+
+  if (record.amount !== undefined) {
+    if (typeof record.amount !== 'number' || !Number.isFinite(record.amount)) {
+      return null
+    }
+
+    action.amount = record.amount
+  }
+
+  if (record.index !== undefined) {
+    if (typeof record.index !== 'number' || !Number.isSafeInteger(record.index) || record.index < 0) {
+      return null
+    }
+
+    action.index = record.index
+  }
+
+  if (record.direction !== undefined) {
+    if (!['down', 'left', 'right', 'up'].includes(String(record.direction))) {
+      return null
+    }
+
+    action.direction = record.direction as BrowserDomActionPayload['direction']
+  }
+
+  if (record.target !== undefined) {
+    const target = parseBrowserElementFingerprint(record.target)
+
+    if (!target) {
+      return null
+    }
+
+    action.target = target
+  }
+
+  if (record.upload !== undefined) {
+    const upload = parseBrowserUploadMetadata(record.upload)
+
+    if (!upload) {
+      return null
+    }
+
+    action.upload = upload
+  }
+
+  if (action.kind === 'upload' && !action.upload) {
+    return null
+  }
+
+  return action
+}
+
+function parseBrowserWatch(value: unknown): BrowserDrivePayload['watch'] | null {
+  const record = plainRecord(value)
+
+  if (!record || !hasOnlyKeys(record, WATCH_KEYS) || !['poll', 'start', 'stop'].includes(String(record.live))) {
+    return null
+  }
+
+  if (
+    record.maxEvents !== undefined &&
+    (typeof record.maxEvents !== 'number' ||
+      !Number.isSafeInteger(record.maxEvents) ||
+      record.maxEvents < 1 ||
+      record.maxEvents > 100)
+  ) {
+    return null
+  }
+
+  return {
+    live: record.live as 'poll' | 'start' | 'stop',
+    ...(record.maxEvents === undefined ? {} : { maxEvents: record.maxEvents })
+  }
+}
+
+export function parseBrowserDrivePayload(value: unknown): BrowserDrivePayload | null {
+  const record = plainRecord(value)
+
+  if (!record || !hasOnlyKeys(record, DRIVE_KEYS) || !BROWSER_DRIVE_ACTIONS.has(record.action as BrowserDriveAction)) {
+    return null
+  }
+
+  const payload: BrowserDrivePayload = { action: record.action as BrowserDriveAction }
+
+  for (const key of ['requestId', 'sessionId', 'title', 'url'] as const) {
+    const parsed = optionalString(record, key)
+
+    if (parsed === null) {
+      return null
+    }
+
+    if (parsed !== undefined) {
+      payload[key] = parsed
+    }
+  }
+
+  if (record.domAction !== undefined) {
+    const domAction = parseBrowserDomAction(record.domAction)
+
+    if (!domAction || payload.action !== 'act') {
+      return null
+    }
+
+    payload.domAction = domAction
+  } else if (payload.action === 'act') {
+    return null
+  }
+
+  if (record.watch !== undefined) {
+    const watch = parseBrowserWatch(record.watch)
+
+    if (!watch || payload.action !== 'watch') {
+      return null
+    }
+
+    payload.watch = watch
+  } else if (payload.action === 'watch') {
+    return null
+  }
+
+  return payload
+}
 
 function isBrowserSessionState(value: unknown): value is BrowserSessionState {
   if (!value || typeof value !== 'object') {
@@ -236,9 +509,11 @@ export function openBrowserRail(url?: string, sessionId: string | null | undefin
   selectRightRailTab(RIGHT_RAIL_BROWSER_TAB_ID)
 }
 
-export function driveBrowser(payload: BrowserDrivePayload) {
-  if (!payload?.action) {
-    return
+export function driveBrowser(input: BrowserDrivePayload | unknown): boolean {
+  const payload = parseBrowserDrivePayload(input)
+
+  if (!payload) {
+    return false
   }
 
   const sessionId = browserSessionKey(payload.sessionId || $browserSessionId.get())
@@ -262,6 +537,8 @@ export function driveBrowser(payload: BrowserDrivePayload) {
   }
 
   $browserDriveCommand.set(command)
+
+  return true
 }
 
 export function closeBrowserRailForSession(sessionId: string | null | undefined): boolean {

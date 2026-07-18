@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from tools.desktop_browser_safety import (
+    DesktopBrowserAlreadyDispatchedError,
     DesktopBrowserCircuitOpenError,
     DesktopBrowserRateLimitError,
     DesktopBrowserSafetyError,
@@ -17,6 +18,7 @@ BASE_TIME = datetime(2026, 7, 12, 3, 0, tzinfo=timezone.utc).timestamp()
 
 def _write_action(host: str = "live.douyin.com", label: str = "发布评论") -> dict:
     return {
+        "actionId": "browser-action-123",
         "expectedUrl": f"https://{host}/123456",
         "kind": "click",
         "target": {"tag": "button", "text": label, "ariaLabel": label},
@@ -66,6 +68,7 @@ def test_allowed_write_and_success_have_only_minimal_audit_fields(tmp_path: Path
             "session": "session-a",
             "host": "live.douyin.com",
             "kind": "click",
+            "action_id": "browser-action-123",
             "target_label": "发布评论",
             "outcome": "allowed",
             "error": None,
@@ -75,6 +78,7 @@ def test_allowed_write_and_success_have_only_minimal_audit_fields(tmp_path: Path
             "session": "session-a",
             "host": "live.douyin.com",
             "kind": "click",
+            "action_id": "browser-action-123",
             "target_label": "发布评论",
             "outcome": "success",
             "error": None,
@@ -158,6 +162,31 @@ def test_reset_for_tests_clears_rate_and_circuit_state(tmp_path: Path):
     guard.reset_for_tests()
 
     guard.check(action, "session-a", now=BASE_TIME)
+
+
+def test_dispatched_action_id_cannot_reserve_or_execute_a_second_write(tmp_path: Path):
+    guard = _guard(tmp_path)
+    action = _write_action()
+
+    guard.check(action, "session-a", now=BASE_TIME)
+    guard.mark_dispatched(action, "session-a", now=BASE_TIME)
+
+    assert guard.is_dispatched(action, "session-a") is True
+    with pytest.raises(DesktopBrowserAlreadyDispatchedError, match="already dispatched"):
+        guard.check(action, "session-a", now=BASE_TIME + 15)
+
+    guard.reset_for_tests()
+    assert guard.is_dispatched(action, "session-a") is False
+    guard.check(action, "session-a", now=BASE_TIME + 15)
+
+    events = _events(guard.audit_path)
+    assert [event["outcome"] for event in events] == [
+        "allowed",
+        "dispatched",
+        "blocked",
+        "allowed",
+    ]
+    assert events[2]["error"] == "already_dispatched"
 
 
 def test_audit_write_failure_blocks_write_without_reserving_rate_slot(tmp_path: Path):

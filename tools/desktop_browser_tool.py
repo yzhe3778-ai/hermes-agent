@@ -10,9 +10,12 @@ contract.
 from __future__ import annotations
 
 import json
+import hashlib
+import mimetypes
 import re
 import unicodedata
 import urllib.parse
+from pathlib import Path
 from typing import Any, Callable
 
 
@@ -267,6 +270,16 @@ def normalize_desktop_browser_snapshot(
 
     from tools.browser_tool import _redact_browser_output, _truncate_snapshot
 
+    snapshot_version = _clean(raw.get("snapshotVersion"), 500)
+    if not snapshot_version:
+        versions = {
+            hermes_ref.rsplit(":", 1)[0]
+            for fingerprint in refs.values()
+            if (hermes_ref := fingerprint.get("hermesRef")) and ":" in hermes_ref
+        }
+        if len(versions) == 1:
+            snapshot_version = versions.pop()
+
     result = _redact_browser_output(
         {
             "success": True,
@@ -276,8 +289,77 @@ def normalize_desktop_browser_snapshot(
             "element_count": len(refs),
         }
     )
-    state = {"url": url, "title": title, "refs": refs}
+    state = {
+        "url": url,
+        "title": title,
+        "refs": refs,
+        "snapshotVersion": snapshot_version,
+        "capturedAt": _nonnegative_int(raw.get("capturedAt")),
+    }
     return result, state
+
+
+def _resolve_snapshot_ref(
+    tool_args: dict[str, Any],
+    snapshot_state: dict[str, Any],
+) -> dict[str, str]:
+    ref = _clean(tool_args.get("ref"), 100)
+    if ref and not ref.startswith("@"):
+        ref = f"@{ref}"
+    target = (snapshot_state.get("refs") or {}).get(ref)
+    if not target:
+        raise DesktopBrowserProtocolError(
+            f"Element reference {ref or '(missing)'} is not present in the latest Desktop snapshot. "
+            "Take a new browser_snapshot and retry with a current ref."
+        )
+    return target
+
+
+def _desktop_action_id(action: dict[str, Any]) -> str:
+    canonical = json.dumps(
+        action,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return f"browser-action-{hashlib.sha256(canonical).hexdigest()[:24]}"
+
+
+def _is_upload_target(target: dict[str, str]) -> bool:
+    if target.get("type", "").lower() == "file":
+        return True
+    searchable = " ".join(
+        str(target.get(key) or "") for key in ("ariaLabel", "text")
+    ).lower()
+    button_like = target.get("tag", "").lower() in {"button", "svg"} or target.get(
+        "role", ""
+    ).lower() == "button"
+    return button_like and ("上传" in searchable or "upload" in searchable)
+
+
+def _upload_metadata(path_value: object) -> tuple[str, dict[str, Any]]:
+    raw_path = str(path_value or "")
+    path = Path(raw_path)
+    if not path.is_absolute():
+        raise DesktopBrowserProtocolError(
+            "Desktop browser file upload requires an absolute local file path."
+        )
+    try:
+        if not path.is_file():
+            raise DesktopBrowserProtocolError(
+                "Desktop browser upload target is not a readable regular file."
+            )
+        size = path.stat().st_size
+    except OSError as exc:
+        raise DesktopBrowserProtocolError(
+            "Desktop browser upload target could not be inspected."
+        ) from exc
+    if size > 16 * 1024 * 1024:
+        raise DesktopBrowserProtocolError(
+            "Desktop browser uploads are limited to 16 MB."
+        )
+    mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return raw_path, {"name": path.name, "size": size, "mime": mime}
 
 
 def build_desktop_browser_action(
@@ -291,22 +373,28 @@ def build_desktop_browser_action(
             "Take a new browser_snapshot before acting in the Desktop browser."
         )
 
+    snapshot_version = _clean(snapshot_state.get("snapshotVersion"), 500)
+    if not snapshot_version:
+        raise DesktopBrowserProtocolError(
+            "The latest Desktop browser snapshot has no identity. Take a new browser_snapshot before acting."
+        )
+
     tool_args = args or {}
-    action: dict[str, Any] = {"expectedUrl": snapshot_state["url"]}
+    action: dict[str, Any] = {
+        "expectedUrl": snapshot_state["url"],
+        "snapshotVersion": snapshot_version,
+    }
 
     if function_name in {"browser_click", "browser_type"}:
-        ref = _clean(tool_args.get("ref"), 100)
-        if ref and not ref.startswith("@"):
-            ref = f"@{ref}"
-        target = (snapshot_state.get("refs") or {}).get(ref)
-        if not target:
-            raise DesktopBrowserProtocolError(
-                f"Element reference {ref or '(missing)'} is not present in the latest Desktop snapshot. "
-                "Take a new browser_snapshot and retry with a current ref."
-            )
+        target = _resolve_snapshot_ref(tool_args, snapshot_state)
         action.update({"kind": "click" if function_name == "browser_click" else "type", "target": target})
         if function_name == "browser_type":
-            action["text"] = str(tool_args.get("text") or "")
+            if _is_upload_target(target):
+                local_path, metadata = _upload_metadata(tool_args.get("text"))
+                action.update({"kind": "upload", "text": local_path, "upload": metadata})
+            else:
+                action["text"] = str(tool_args.get("text") or "")
+        action["actionId"] = _desktop_action_id(action)
         return action
 
     if function_name == "browser_scroll":
@@ -316,11 +404,22 @@ def build_desktop_browser_action(
                 f"Invalid direction {direction!r}. Use 'up' or 'down'."
             )
         action.update({"amount": 500, "direction": direction, "kind": "scroll"})
+        action["actionId"] = _desktop_action_id(action)
         return action
 
     if function_name == "browser_press":
         key = _clean(tool_args.get("key"), 100) or "Enter"
         action.update({"key": key, "kind": "press"})
+        if key.lower() in {"enter", "return"}:
+            if not _clean(tool_args.get("ref"), 100):
+                raise DesktopBrowserProtocolError(
+                    "Enter/Return must be bound to an element from the current snapshot. "
+                    "Call browser_press with the current target ref."
+                )
+            action["target"] = _resolve_snapshot_ref(tool_args, snapshot_state)
+        elif _clean(tool_args.get("ref"), 100):
+            action["target"] = _resolve_snapshot_ref(tool_args, snapshot_state)
+        action["actionId"] = _desktop_action_id(action)
         return action
 
     raise DesktopBrowserProtocolError(
@@ -331,6 +430,16 @@ def build_desktop_browser_action(
 def desktop_browser_approval_reason(action: dict[str, Any]) -> str | None:
     """Return a user-facing reason when an action may mutate external state."""
     kind = str(action.get("kind") or "")
+    if kind == "upload":
+        upload = action.get("upload") if isinstance(action.get("upload"), dict) else {}
+        try:
+            host = urllib.parse.urlsplit(str(action.get("expectedUrl") or "")).hostname or "当前网站"
+        except ValueError:
+            host = "当前网站"
+        name = _clean(upload.get("name"), 255) or "未命名文件"
+        mime = _clean(upload.get("mime"), 255) or "application/octet-stream"
+        size = _nonnegative_int(upload.get("size"))
+        return f"将文件 {name}（{size} 字节，{mime}）上传到 {host}"
     if kind == "press" and str(action.get("key") or "").lower() in {"enter", "return"}:
         return "按下 Enter 可能提交评论、私信、表单或发布操作"
     if kind != "click":
@@ -359,8 +468,15 @@ def desktop_browser_approval_keys(action: dict[str, Any]) -> tuple[str, str]:
 
     kind = _clean(action.get("kind"), 100).lower() or "action"
     target = action.get("target") if isinstance(action.get("target"), dict) else {}
+    upload = action.get("upload") if isinstance(action.get("upload"), dict) else {}
+    upload_label = (
+        f"{_clean(upload.get('name'), 80)}-{_nonnegative_int(upload.get('size'))}"
+        if kind == "upload"
+        else ""
+    )
     label = _clean(
-        target.get("ariaLabel")
+        upload_label
+        or target.get("ariaLabel")
         or target.get("text")
         or action.get("key")
         or kind,

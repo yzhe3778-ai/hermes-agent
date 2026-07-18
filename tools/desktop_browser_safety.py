@@ -30,6 +30,10 @@ class DesktopBrowserCircuitOpenError(DesktopBrowserSafetyError):
     """A Desktop browser write was blocked by the consecutive-failure circuit."""
 
 
+class DesktopBrowserAlreadyDispatchedError(DesktopBrowserSafetyError):
+    """A write action ID was already dispatched and must not be replayed."""
+
+
 class DesktopBrowserWriteGuard:
     """Apply write-only safety controls for one Hermes process."""
 
@@ -46,6 +50,7 @@ class DesktopBrowserWriteGuard:
         self._attempts: dict[tuple[str, str], list[float]] = {}
         self._consecutive_failures: dict[tuple[str, str], int] = {}
         self._circuit_until: dict[tuple[str, str], float] = {}
+        self._dispatched_actions: set[tuple[str, str]] = set()
 
     def check(
         self,
@@ -57,6 +62,17 @@ class DesktopBrowserWriteGuard:
         if desktop_browser_approval_reason(action) is None:
             return
         timestamp = self._clock() if now is None else float(now)
+        if self.is_dispatched(action, session_key):
+            self._append_audit(
+                action,
+                session_key,
+                "blocked",
+                error="already_dispatched",
+                now=timestamp,
+            )
+            raise DesktopBrowserAlreadyDispatchedError(
+                "Desktop browser write action was already dispatched; take a new browser_snapshot to verify it instead of retrying"
+            )
         key = self._scope(action, session_key)
         if timestamp < self._circuit_until.get(key, 0):
             self._append_audit(
@@ -106,6 +122,28 @@ class DesktopBrowserWriteGuard:
         self._append_audit(action, session_key, "allowed", now=timestamp)
         attempts.append(timestamp)
         attempts[:] = [attempt for attempt in attempts if timestamp - attempt < 86400]
+
+    def is_dispatched(self, action: dict, session_key: str) -> bool:
+        """Return whether this exact write action ID was already sent."""
+        action_id = str(action.get("actionId") or "").strip()
+        return bool(action_id) and (str(session_key), action_id) in self._dispatched_actions
+
+    def mark_dispatched(
+        self,
+        action: dict,
+        session_key: str,
+        now: float | None = None,
+    ) -> None:
+        """Persist process-local at-most-once evidence before verification."""
+        if desktop_browser_approval_reason(action) is None:
+            return
+        action_id = str(action.get("actionId") or "").strip()
+        if not action_id:
+            raise DesktopBrowserSafetyError(
+                "Desktop browser write is missing its idempotency action ID"
+            )
+        self._dispatched_actions.add((str(session_key), action_id))
+        self._append_audit(action, session_key, "dispatched", now=now)
 
     def record_success(
         self,
@@ -171,6 +209,7 @@ class DesktopBrowserWriteGuard:
             "session": str(session_key)[:200],
             "host": (urlsplit(str(action.get("expectedUrl") or "")).hostname or "")[:253],
             "kind": str(action.get("kind") or "unknown")[:50],
+            "action_id": str(action.get("actionId") or "")[:200],
             "target_label": str(label or "")[:200],
             "outcome": outcome,
             "error": error,
@@ -190,3 +229,4 @@ class DesktopBrowserWriteGuard:
         self._attempts.clear()
         self._consecutive_failures.clear()
         self._circuit_until.clear()
+        self._dispatched_actions.clear()

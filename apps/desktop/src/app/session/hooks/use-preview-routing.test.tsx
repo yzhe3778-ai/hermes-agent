@@ -3,8 +3,18 @@ import { useEffect, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { assistantTextPart, type ChatMessage } from '@/lib/chat-messages'
-import { $browserCurrentState, $browserDriveCommand, openBrowserRail, resetBrowserRegistryForTests } from '@/store/browser'
-import { $rightRailActiveTabId, PREVIEW_PANE_ID, RIGHT_RAIL_BROWSER_TAB_ID, RIGHT_RAIL_PREVIEW_TAB_ID } from '@/store/layout'
+import {
+  $browserCurrentState,
+  $browserDriveCommand,
+  openBrowserRail,
+  resetBrowserRegistryForTests
+} from '@/store/browser'
+import {
+  $rightRailActiveTabId,
+  PREVIEW_PANE_ID,
+  RIGHT_RAIL_BROWSER_TAB_ID,
+  RIGHT_RAIL_PREVIEW_TAB_ID
+} from '@/store/layout'
 import { $paneOpen } from '@/store/panes'
 import {
   $previewTarget,
@@ -101,6 +111,7 @@ describe('usePreviewRouting', () => {
     $previewTarget.set(null)
     window.localStorage.clear()
     clearSessionPreviewRegistry()
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -195,7 +206,18 @@ describe('usePreviewRouting', () => {
 
     act(() =>
       handleEvent({
-        payload: { action: 'act', domAction: { index: 3, kind: 'type', text: 'hello' }, requestId: 'act-1' },
+        payload: {
+          action: 'act',
+          domAction: {
+            actionId: 'browser-action-1',
+            expectedUrl: 'https://live.douyin.com/123',
+            kind: 'type',
+            snapshotVersion: 'snapshot-1',
+            target: { hermesRef: 'snapshot-1:3', role: 'textbox', tag: 'div' },
+            text: 'hello'
+          },
+          requestId: 'act-1'
+        },
         session_id: 'session-1',
         type: 'browser.drive'
       })
@@ -203,14 +225,134 @@ describe('usePreviewRouting', () => {
 
     expect($browserDriveCommand.get()).toMatchObject({
       action: 'act',
-      domAction: { index: 3, kind: 'type', text: 'hello' },
+      domAction: {
+        actionId: 'browser-action-1',
+        expectedUrl: 'https://live.douyin.com/123',
+        kind: 'type',
+        snapshotVersion: 'snapshot-1',
+        target: { hermesRef: 'snapshot-1:3', role: 'textbox', tag: 'div' },
+        text: 'hello'
+      },
       requestId: 'act-1',
       sessionId: 'session-1'
     })
   })
 
+  it('preserves a dispatched action when the post-action snapshot times out', async () => {
+    vi.useFakeTimers()
+    const requestGateway = vi.fn().mockResolvedValue({})
+
+    const actionResult = {
+      action: 'click' as const,
+      actionId: 'browser-action-uncertain',
+      capturedAt: 456,
+      dispatched: true,
+      ok: true,
+      sessionId: 'session-1',
+      snapshotVersion: 'snapshot-1',
+      target: { hermesRef: 'snapshot-1:9', tag: 'button', text: '发送' },
+      url: 'https://live.douyin.com/123'
+    }
+
+    const browserSnapshot = vi.fn().mockRejectedValue(new Error('snapshot timed out'))
+    const browserAct = vi.fn().mockResolvedValue(actionResult)
+    window.hermesDesktop.browser = {
+      ...window.hermesDesktop.browser,
+      act: browserAct,
+      getState: vi.fn().mockResolvedValue({ loading: false }),
+      navigate: vi.fn().mockResolvedValue(undefined),
+      open: vi.fn().mockResolvedValue(undefined),
+      snapshot: browserSnapshot
+    }
+    render(
+      <PreviewRoutingHarness
+        onEvent={handler => {
+          handleEvent = handler
+        }}
+        requestGateway={requestGateway}
+      />
+    )
+    await act(async () => undefined)
+
+    act(() =>
+      handleEvent({
+        payload: {
+          operation: 'action',
+          payload: {
+            action: {
+              actionId: 'browser-action-uncertain',
+              expectedUrl: 'https://live.douyin.com/123',
+              kind: 'click',
+              snapshotVersion: 'snapshot-1',
+              target: { hermesRef: 'snapshot-1:9', tag: 'button', text: '发送' }
+            }
+          },
+          request_id: 'browser-action-1'
+        },
+        session_id: 'session-1',
+        type: 'browser.request'
+      })
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_000)
+    })
+
+    expect(browserAct).toHaveBeenCalledTimes(1)
+    expect(browserSnapshot).toHaveBeenCalledTimes(40)
+    const response = JSON.parse(requestGateway.mock.calls.at(-1)?.[1].text)
+    expect(response).toMatchObject({
+      action: actionResult,
+      dispatched: true,
+      ok: true,
+      verificationRequired: true
+    })
+    expect(response.snapshot).toBeUndefined()
+    expect(response.snapshotError).toContain('snapshot timed out')
+  })
+
+  it('rejects unknown browser request fields before invoking the webview', async () => {
+    const requestGateway = vi.fn().mockResolvedValue({})
+    const browserAct = vi.fn()
+    window.hermesDesktop.browser = {
+      ...window.hermesDesktop.browser,
+      act: browserAct,
+      navigate: vi.fn().mockResolvedValue(undefined),
+      open: vi.fn().mockResolvedValue(undefined)
+    }
+    render(
+      <PreviewRoutingHarness
+        onEvent={handler => {
+          handleEvent = handler
+        }}
+        requestGateway={requestGateway}
+      />
+    )
+
+    act(() =>
+      handleEvent({
+        payload: {
+          operation: 'action',
+          payload: {
+            action: { kind: 'click' },
+            unexpected: 'must-not-be-ignored'
+          },
+          request_id: 'browser-action-unknown'
+        },
+        session_id: 'session-1',
+        type: 'browser.request'
+      })
+    )
+
+    await waitFor(() => expect(requestGateway).toHaveBeenCalled())
+    expect(browserAct).not.toHaveBeenCalled()
+    const response = JSON.parse(requestGateway.mock.calls[0][1].text)
+    expect(response.ok).toBe(false)
+    expect(response.error).toContain('unknown fields')
+  })
+
   it('answers active browser snapshot requests with the live Electron webview result', async () => {
     const requestGateway = vi.fn().mockResolvedValue({})
+
     const snapshot = {
       capturedAt: 123,
       elements: [],
@@ -222,6 +364,7 @@ describe('usePreviewRouting', () => {
       title: '抖音',
       url: 'https://www.douyin.com/'
     }
+
     window.hermesDesktop.browser = {
       ...window.hermesDesktop.browser,
       navigate: vi.fn().mockResolvedValue(undefined),
@@ -254,6 +397,7 @@ describe('usePreviewRouting', () => {
 
   it('routes live watch requests through the active webview and returns a fresh snapshot', async () => {
     const requestGateway = vi.fn().mockResolvedValue({})
+
     const watchResult = {
       dropped: 0,
       events: [],
@@ -262,6 +406,7 @@ describe('usePreviewRouting', () => {
       status: 'watching',
       url: 'https://live.douyin.com/123'
     }
+
     const snapshot = {
       capturedAt: 123,
       elements: [],
@@ -273,6 +418,7 @@ describe('usePreviewRouting', () => {
       title: '抖音直播',
       url: 'https://live.douyin.com/123'
     }
+
     const watch = vi.fn().mockResolvedValue(watchResult)
     window.hermesDesktop.browser = {
       ...window.hermesDesktop.browser,
@@ -343,6 +489,7 @@ describe('usePreviewRouting', () => {
 
   it('does not answer navigation with a snapshot from the previous URL', async () => {
     const requestGateway = vi.fn().mockResolvedValue({})
+
     const oldSnapshot = {
       capturedAt: 123,
       elements: [],
@@ -354,6 +501,7 @@ describe('usePreviewRouting', () => {
       title: 'Old',
       url: 'https://old.example/'
     }
+
     const newSnapshot = {
       ...oldSnapshot,
       capturedAt: 456,
@@ -361,6 +509,7 @@ describe('usePreviewRouting', () => {
       title: 'New',
       url: 'https://new.example/'
     }
+
     const snapshot = vi.fn().mockResolvedValueOnce(oldSnapshot).mockResolvedValue(newSnapshot)
     window.hermesDesktop.browser = {
       ...window.hermesDesktop.browser,

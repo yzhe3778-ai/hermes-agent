@@ -3757,6 +3757,58 @@ def _get_desktop_browser_write_guard():
     return _desktop_browser_write_guard
 
 
+def _desktop_browser_verification_result(
+    action: dict[str, Any],
+    snapshot_state: dict[str, Any],
+    action_result: dict[str, Any] | None = None,
+    error: object = None,
+) -> dict[str, Any]:
+    """Return non-retriable evidence for a dispatched action awaiting a snapshot."""
+    renderer_action = action_result if isinstance(action_result, dict) else {}
+    target = renderer_action.get("target") or action.get("target")
+    result: dict[str, Any] = {
+        "success": True,
+        "desktop_browser": True,
+        "url": str(snapshot_state.get("url") or action.get("expectedUrl") or ""),
+        "title": str(snapshot_state.get("title") or ""),
+        "action": {
+            "kind": action.get("kind"),
+            "actionId": action.get("actionId"),
+            "snapshotVersion": action.get("snapshotVersion"),
+            "dispatched": True,
+            "verificationRequired": True,
+            **({"target": target} if isinstance(target, dict) else {}),
+        },
+        "warning": (
+            "The browser action was dispatched but the updated page snapshot could not be verified. "
+            "Do not retry this action; take a new browser_snapshot to verify the page first."
+        ),
+    }
+    if error:
+        result["verificationError"] = str(error)[:2_000]
+    return result
+
+
+def _store_desktop_browser_pending_verification(
+    sid: str,
+    snapshot_state: dict[str, Any],
+    action: dict[str, Any],
+    result: dict[str, Any],
+) -> None:
+    pending_state = dict(snapshot_state)
+    pending_state.update(
+        {
+            "verificationRequired": True,
+            "pendingActionId": action.get("actionId"),
+            "pendingResult": result,
+        }
+    )
+    with _sessions_lock:
+        session = _sessions.get(sid)
+        if session is not None:
+            session["desktop_browser_snapshot"] = pending_state
+
+
 def _desktop_browser_agent_callback(
     sid: str,
     function_name: str,
@@ -3776,6 +3828,12 @@ def _desktop_browser_agent_callback(
 
     args = function_args or {}
     live_result: dict[str, Any] | None = None
+    action: dict[str, Any] | None = None
+    action_result: dict[str, Any] | None = None
+    snapshot_state: dict[str, Any] | None = None
+    action_was_dispatched = False
+    write_guard = None
+    browser_session_key = ""
     try:
         if function_name == "browser_navigate":
             url, error = validate_desktop_browser_navigation(args.get("url"))
@@ -3810,7 +3868,34 @@ def _desktop_browser_agent_callback(
                 args,
                 snapshot_state,
             )
-            if reason := desktop_browser_approval_reason(action):
+            if snapshot_state and snapshot_state.get("verificationRequired"):
+                if snapshot_state.get("pendingActionId") == action.get("actionId"):
+                    cached = snapshot_state.get("pendingResult")
+                    if isinstance(cached, dict):
+                        return dict(cached)
+                    result = _desktop_browser_verification_result(action, snapshot_state)
+                    _store_desktop_browser_pending_verification(sid, snapshot_state, action, result)
+                    return result
+                raise DesktopBrowserProtocolError(
+                    "A previous Desktop browser write is still awaiting verification. "
+                    "Take a new browser_snapshot before starting another action."
+                )
+
+            reason = desktop_browser_approval_reason(action)
+            write_guard = _get_desktop_browser_write_guard()
+            if reason and getattr(write_guard, "is_dispatched", lambda *_args: False)(
+                action, browser_session_key
+            ):
+                result = _desktop_browser_verification_result(
+                    action,
+                    snapshot_state or {},
+                    error="action ID was already dispatched",
+                )
+                _store_desktop_browser_pending_verification(
+                    sid, snapshot_state or {}, action, result
+                )
+                return result
+            if reason:
                 if not _request_desktop_browser_approval(sid, action, reason):
                     return {
                         "success": False,
@@ -3819,7 +3904,6 @@ def _desktop_browser_agent_callback(
                             "Do not retry or use another tool to bypass this decision."
                         ),
                     }
-            write_guard = _get_desktop_browser_write_guard()
             write_guard.check(action, browser_session_key)
             try:
                 response = _desktop_browser_request(sid, "action", {"action": action})
@@ -3827,7 +3911,31 @@ def _desktop_browser_agent_callback(
                 write_guard.record_failure(action, browser_session_key, exc)
                 raise
             action_result = response.get("action")
+            action_was_dispatched = bool(
+                response.get("dispatched") is True
+                or (
+                    isinstance(action_result, dict)
+                    and action_result.get("dispatched") is True
+                )
+            )
             if not isinstance(action_result, dict) or action_result.get("ok") is not True:
+                if action_was_dispatched and reason:
+                    write_guard.mark_dispatched(action, browser_session_key)
+                    result = _desktop_browser_verification_result(
+                        action,
+                        snapshot_state or {},
+                        action_result if isinstance(action_result, dict) else None,
+                        response.get("snapshotError")
+                        or (
+                            action_result.get("error")
+                            if isinstance(action_result, dict)
+                            else "renderer returned no action result"
+                        ),
+                    )
+                    _store_desktop_browser_pending_verification(
+                        sid, snapshot_state or {}, action, result
+                    )
+                    return result
                 action_error = DesktopBrowserProtocolError(
                     str(action_result.get("error") or "Desktop browser action failed")
                     if isinstance(action_result, dict)
@@ -3835,16 +3943,45 @@ def _desktop_browser_agent_callback(
                 )
                 write_guard.record_failure(action, browser_session_key, action_error)
                 raise action_error
-            write_guard.record_success(action, browser_session_key)
+            # Older Desktop builds did not include this field; an acknowledged
+            # successful action still means the side effect may have happened.
+            action_was_dispatched = action_was_dispatched or action_result.get("dispatched") is not False
+            if action_was_dispatched and reason:
+                write_guard.mark_dispatched(action, browser_session_key)
+            if response.get("verificationRequired") is True:
+                result = _desktop_browser_verification_result(
+                    action,
+                    snapshot_state or {},
+                    action_result,
+                    response.get("snapshotError"),
+                )
+                _store_desktop_browser_pending_verification(
+                    sid, snapshot_state or {}, action, result
+                )
+                return result
 
-        result, state = normalize_desktop_browser_snapshot(
-            response.get("snapshot"),
-            max_chars=(
-                200_000
-                if function_name == "browser_snapshot" and bool(args.get("full"))
-                else 8_000
-            ),
-        )
+        try:
+            result, state = normalize_desktop_browser_snapshot(
+                response.get("snapshot"),
+                max_chars=(
+                    200_000
+                    if function_name == "browser_snapshot" and bool(args.get("full"))
+                    else 8_000
+                ),
+            )
+        except DesktopBrowserProtocolError as exc:
+            if action is not None and action_was_dispatched and desktop_browser_approval_reason(action):
+                pending = _desktop_browser_verification_result(
+                    action,
+                    snapshot_state or {},
+                    action_result,
+                    exc,
+                )
+                _store_desktop_browser_pending_verification(
+                    sid, snapshot_state or {}, action, pending
+                )
+                return pending
+            raise
         with _sessions_lock:
             session = _sessions.get(sid)
             if session is not None:
@@ -3855,12 +3992,18 @@ def _desktop_browser_agent_callback(
         if function_name not in {"browser_back", "browser_navigate", "browser_snapshot"}:
             result["action"] = {
                 "kind": action.get("kind"),
+                "actionId": action.get("actionId"),
+                "snapshotVersion": action.get("snapshotVersion"),
+                "dispatched": action_was_dispatched,
+                "verificationRequired": False,
                 **(
-                    {"target": response["action"].get("target")}
-                    if response["action"].get("target")
+                    {"target": action_result.get("target")}
+                    if action_result and action_result.get("target")
                     else {}
                 ),
             }
+            if write_guard is not None:
+                write_guard.record_success(action, browser_session_key)
         return result
     except (DesktopBrowserProtocolError, DesktopBrowserSafetyError) as exc:
         return {"success": False, "error": str(exc), "desktop_browser": True}

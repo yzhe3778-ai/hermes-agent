@@ -410,10 +410,26 @@ describe('BrowserPane', () => {
       url: 'https://fxg.jinritemai.com/im'
     })
 
-    act(() => driveBrowser({ action: 'act', domAction: { index: 0, kind: 'type', text: 'hello' }, requestId: 'act-1' }))
+    act(() =>
+      driveBrowser({
+        action: 'act',
+        domAction: {
+          actionId: 'browser-action-type-1',
+          expectedUrl: 'https://fxg.jinritemai.com/im',
+          kind: 'type',
+          snapshotVersion: 'snapshot-1',
+          target: { hermesRef: 'snapshot-1:0', tag: 'textarea' },
+          text: 'hello'
+        },
+        requestId: 'act-1'
+      })
+    )
 
     await waitFor(() => expect(completeAction).toHaveBeenCalled())
-    expect(webview.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('const action = {"index":0'), true)
+    expect(webview.executeJavaScript).toHaveBeenCalledWith(
+      expect.stringContaining('"actionId":"browser-action-type-1"'),
+      true
+    )
     expect(completeAction).toHaveBeenCalledWith({
       requestId: 'act-1',
       result: expect.objectContaining({
@@ -462,9 +478,11 @@ describe('BrowserPane', () => {
       driveBrowser({
         action: 'act',
         domAction: {
+          actionId: 'browser-action-enter-1',
           expectedUrl: 'https://live.douyin.com/462180317154',
           key: 'Enter',
           kind: 'press',
+          snapshotVersion: 'snapshot-1',
           target: { hermesRef: 'snapshot-1:20', role: 'textbox', tag: 'div' }
         },
         requestId: 'press-1'
@@ -479,9 +497,122 @@ describe('BrowserPane', () => {
     ])
     expect(completeAction).toHaveBeenCalledWith({
       requestId: 'press-1',
-      result: expect.objectContaining({ action: 'press', ok: true, sessionId: 'session-1' }),
+      result: expect.objectContaining({
+        action: 'press',
+        actionId: 'browser-action-enter-1',
+        dispatched: true,
+        ok: true,
+        sessionId: 'session-1',
+        snapshotVersion: 'snapshot-1'
+      }),
       sessionId: 'session-1'
     })
+  })
+
+  it('rejects Enter when it is not bound to a target from the current snapshot', async () => {
+    const completeAction = vi.fn().mockResolvedValue({ ok: true })
+
+    window.hermesDesktop = {
+      ...window.hermesDesktop,
+      browser: {
+        ...window.hermesDesktop?.browser,
+        completeAction,
+        navigate: vi.fn().mockResolvedValue(undefined),
+        open: vi.fn().mockResolvedValue(undefined),
+        updateState: vi.fn()
+      }
+    }
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    const webview = document.querySelector('webview') as HTMLElement & {
+      executeJavaScript?: ReturnType<typeof vi.fn>
+      sendInputEvent?: ReturnType<typeof vi.fn>
+    }
+
+    webview.executeJavaScript = vi.fn()
+    webview.sendInputEvent = vi.fn()
+
+    act(() =>
+      driveBrowser({
+        action: 'act',
+        domAction: {
+          actionId: 'browser-action-enter-unbound',
+          expectedUrl: 'https://live.douyin.com/123',
+          key: 'Enter',
+          kind: 'press',
+          snapshotVersion: 'snapshot-1'
+        },
+        requestId: 'press-unbound'
+      })
+    )
+
+    await waitFor(() => expect(completeAction).toHaveBeenCalled())
+    expect(webview.executeJavaScript).not.toHaveBeenCalled()
+    expect(webview.sendInputEvent).not.toHaveBeenCalled()
+    expect(completeAction).toHaveBeenCalledWith({
+      requestId: 'press-unbound',
+      result: expect.objectContaining({
+        dispatched: false,
+        ok: false,
+        error: expect.stringContaining('current snapshot')
+      }),
+      sessionId: 'session-1'
+    })
+  })
+
+  it('reads local files only for a separately approved upload action and hides the full path from guest JavaScript', async () => {
+    const completeAction = vi.fn().mockResolvedValue({ ok: true })
+    const readFileDataUrl = vi.fn().mockResolvedValue('data:text/plain;base64,aGVsbG8=')
+
+    window.hermesDesktop = {
+      ...window.hermesDesktop,
+      readFileDataUrl,
+      browser: {
+        ...window.hermesDesktop?.browser,
+        completeAction,
+        navigate: vi.fn().mockResolvedValue(undefined),
+        open: vi.fn().mockResolvedValue(undefined),
+        updateState: vi.fn()
+      }
+    }
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    const webview = document.querySelector('webview') as HTMLElement & {
+      executeJavaScript?: ReturnType<typeof vi.fn>
+    }
+
+    webview.executeJavaScript = vi.fn().mockResolvedValue({
+      action: 'upload',
+      actionId: 'browser-action-upload-1',
+      capturedAt: 456,
+      dispatched: true,
+      ok: true,
+      snapshotVersion: 'snapshot-1',
+      target: { hermesRef: 'snapshot-1:7', tag: 'button', text: '上传' },
+      url: 'https://example.com/upload'
+    })
+
+    act(() =>
+      driveBrowser({
+        action: 'act',
+        domAction: {
+          actionId: 'browser-action-upload-1',
+          expectedUrl: 'https://example.com/upload',
+          kind: 'upload',
+          snapshotVersion: 'snapshot-1',
+          target: { hermesRef: 'snapshot-1:7', tag: 'button', text: '上传' },
+          text: '/Users/ruoyu/Documents/private/customer-list.txt',
+          upload: { mime: 'text/plain', name: 'customer-list.txt', size: 5 }
+        },
+        requestId: 'upload-1'
+      })
+    )
+
+    await waitFor(() => expect(completeAction).toHaveBeenCalled())
+    expect(readFileDataUrl).toHaveBeenCalledWith('/Users/ruoyu/Documents/private/customer-list.txt')
+    const script = String(webview.executeJavaScript.mock.calls[0][0])
+    expect(script).toContain('customer-list.txt')
+    expect(script).not.toContain('/Users/ruoyu/Documents/private/customer-list.txt')
   })
 
   it('uses native WebView text insertion for contenteditable composers', async () => {
@@ -519,8 +650,10 @@ describe('BrowserPane', () => {
       driveBrowser({
         action: 'act',
         domAction: {
+          actionId: 'browser-action-type-native-1',
           expectedUrl: 'https://live.douyin.com/938640470165',
           kind: 'type',
+          snapshotVersion: 'snapshot-1',
           target: { hermesRef: 'snapshot-1:20', role: 'textbox', tag: 'div' },
           text: '晕车太难受了，先闭眼歇会儿～'
         },
@@ -632,6 +765,7 @@ describe('BrowserPane', () => {
       elements: Array<{ ariaLabel?: string; hermesRef?: string; role?: string; tag: string }>
       url: string
     }
+
     const sendButton = snapshot.elements.find(element => element.ariaLabel === '发送')
 
     expect(sendButton).toMatchObject({
@@ -659,6 +793,7 @@ describe('BrowserPane', () => {
     document.body.innerHTML = '<div data-hermes-browser-ref="send-control"><svg></svg></div>'
     const control = document.querySelector('div') as HTMLDivElement
     const events: string[] = []
+
     for (const eventName of ['mousedown', 'mouseup', 'click']) {
       control.addEventListener(eventName, () => events.push(eventName))
     }

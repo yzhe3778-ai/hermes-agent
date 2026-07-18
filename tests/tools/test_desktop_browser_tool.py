@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -40,6 +41,7 @@ def _snapshot():
         ],
         "headings": [{"level": 1, "text": "商家后台"}],
         "ok": True,
+        "snapshotVersion": "snapshot-1",
         "tables": [{"caption": "线索", "headers": ["姓名", "状态"], "rows": [["张三", "待回复"]]}],
         "text": "订单\n客户消息",
         "title": "抖音商家后台",
@@ -163,6 +165,7 @@ def test_snapshot_uses_stable_refs_and_drops_form_values():
         "tag": "button",
         "text": "发布",
     }
+    assert state["snapshotVersion"] == "snapshot-1"
 
 
 def test_action_resolves_ref_to_fingerprint_and_snapshot_url():
@@ -170,17 +173,19 @@ def test_action_resolves_ref_to_fingerprint_and_snapshot_url():
 
     action = build_desktop_browser_action("browser_click", {"ref": "@e0"}, state)
 
-    assert action == {
-        "expectedUrl": "https://fxg.jinritemai.com/im",
-        "kind": "click",
-        "target": {
+    assert action["expectedUrl"] == "https://fxg.jinritemai.com/im"
+    assert action["kind"] == "click"
+    assert action["snapshotVersion"] == "snapshot-1"
+    assert re.fullmatch(r"browser-action-[0-9a-f]{24}", action["actionId"])
+    assert action["target"] == {
             "ariaLabel": "发布评论",
             "hermesRef": "snapshot-1:47",
             "role": "button",
             "tag": "button",
             "text": "发布",
-        },
     }
+
+    assert build_desktop_browser_action("browser_click", {"ref": "@e0"}, state)["actionId"] == action["actionId"]
 
 
 def test_action_rejects_unknown_or_missing_snapshot_ref():
@@ -199,7 +204,7 @@ def test_douyin_mutations_and_enter_require_approval_but_navigation_links_do_not
 
     assert "发布" in desktop_browser_approval_reason(publish)
     assert "Enter" in desktop_browser_approval_reason(
-        build_desktop_browser_action("browser_press", {"key": "Enter"}, state)
+        build_desktop_browser_action("browser_press", {"key": "Enter", "ref": "@e0"}, state)
     )
     assert (
         desktop_browser_approval_reason(
@@ -221,6 +226,68 @@ def test_douyin_mutations_and_enter_require_approval_but_navigation_links_do_not
         )
         is None
     )
+
+
+def test_enter_requires_a_current_target_ref_but_escape_does_not():
+    _, state = normalize_desktop_browser_snapshot(_snapshot())
+
+    with pytest.raises(DesktopBrowserProtocolError, match="current snapshot"):
+        build_desktop_browser_action("browser_press", {"key": "Enter"}, state)
+
+    enter = build_desktop_browser_action(
+        "browser_press", {"key": "Enter", "ref": "@e0"}, state
+    )
+    assert enter["target"]["hermesRef"] == "snapshot-1:47"
+    assert enter["snapshotVersion"] == "snapshot-1"
+
+    escape = build_desktop_browser_action("browser_press", {"key": "Escape"}, state)
+    assert escape["key"] == "Escape"
+    assert "target" not in escape
+
+
+def test_browser_press_schema_exposes_optional_target_ref():
+    schema = next(item for item in BROWSER_TOOL_SCHEMAS if item["name"] == "browser_press")
+
+    assert schema["parameters"]["properties"]["ref"] == {
+        "type": "string",
+        "description": "Element reference from the latest snapshot. Required for Enter/Return in the Desktop browser.",
+    }
+    assert schema["parameters"]["required"] == ["key"]
+
+
+def test_upload_is_a_separate_approved_action_with_path_free_reason(tmp_path):
+    raw = _snapshot()
+    raw["elements"].append(
+        {
+            "ariaLabel": "上传文件",
+            "hermesRef": "snapshot-1:49",
+            "index": 49,
+            "role": "button",
+            "tag": "button",
+            "text": "上传",
+            "visible": True,
+        }
+    )
+    upload_path = tmp_path / "customer-list.csv"
+    upload_path.write_text("name\n张三\n", encoding="utf-8")
+    _, state = normalize_desktop_browser_snapshot(raw)
+
+    action = build_desktop_browser_action(
+        "browser_type", {"ref": "@e2", "text": str(upload_path)}, state
+    )
+    reason = desktop_browser_approval_reason(action)
+
+    assert action["kind"] == "upload"
+    assert action["text"] == str(upload_path)
+    assert action["upload"] == {
+        "mime": "text/csv",
+        "name": "customer-list.csv",
+        "size": upload_path.stat().st_size,
+    }
+    assert "fxg.jinritemai.com" in reason
+    assert "customer-list.csv" in reason
+    assert "text/csv" in reason
+    assert str(upload_path) not in reason
 
 
 def test_desktop_browser_approval_key_is_scoped_to_semantic_target():

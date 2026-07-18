@@ -87,6 +87,7 @@ interface BrowserSnapshot {
   headings: BrowserSnapshotHeading[]
   ok: boolean
   sessionId: string
+  snapshotVersion?: string
   tables: BrowserSnapshotTable[]
   text: string
   title: string
@@ -108,9 +109,12 @@ interface BrowserActionTarget {
 
 interface BrowserActionResult {
   action: BrowserDomActionPayload['kind']
+  actionId?: string
   capturedAt: number
+  dispatched: boolean
   ok: boolean
   sessionId: string
+  snapshotVersion?: string
   target?: BrowserActionTarget
   title?: string
   url?: string
@@ -314,6 +318,7 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
     elements,
     headings,
     ok: true,
+    snapshotVersion: snapshotId,
     tables,
     text: (document.body?.innerText || document.documentElement?.innerText || '').slice(0, MAX_TEXT),
     title: document.title || '',
@@ -593,17 +598,18 @@ export function browserActionScript(action: BrowserExecutableAction): string {
 
     return false
   }
-  const uploadLocalFile = async value => {
-    const fileInput = document.querySelector('input[type="file"]')
+  const uploadLocalFile = async (value, resolvedElement) => {
+    const fileInput = resolvedElement instanceof HTMLInputElement && resolvedElement.type === 'file'
+      ? resolvedElement
+      : document.querySelector('input[type="file"]')
     if (!(fileInput instanceof HTMLInputElement)) return { error: 'Page has no file input' }
     const source = String(value || '').trim()
-    const path = String(action.value || '').trim()
-    if (!source.startsWith('data:') || !path.startsWith('/')) return { error: 'Local upload payload is invalid' }
+    const name = String(action.upload?.name || '').trim()
+    if (!source.startsWith('data:') || !name || name.includes('/') || name.includes('\\\\')) return { error: 'Local upload payload is invalid' }
     const response = await fetch(source)
     if (!response.ok) return { error: 'Unable to decode local file' }
     const blob = await response.blob()
-    const mime = blob.type || 'application/octet-stream'
-    const name = path.split('/').filter(Boolean).pop() || 'upload'
+    const mime = String(action.upload?.mime || blob.type || 'application/octet-stream')
     const file = new File([blob], name, { type: mime })
     const transfer = new DataTransfer()
     transfer.items.add(file)
@@ -640,8 +646,11 @@ export function browserActionScript(action: BrowserExecutableAction): string {
   }
   const finish = (ok, target, extra = {}) => ({
     action: action.kind,
+    actionId: action.actionId,
     capturedAt: Date.now(),
+    dispatched: ok && !action.nativeKey && !action.nativeText,
     ok,
+    snapshotVersion: action.snapshotVersion,
     target,
     title: document.title || '',
     url: location.href,
@@ -650,6 +659,15 @@ export function browserActionScript(action: BrowserExecutableAction): string {
 
   if (typeof action.expectedUrl === 'string' && action.expectedUrl && location.href !== action.expectedUrl) {
     return finish(false, undefined, { error: 'Page URL changed after the snapshot; take a new browser_snapshot before acting' })
+  }
+
+  if (
+    typeof action.snapshotVersion === 'string' &&
+    action.snapshotVersion &&
+    action.target?.hermesRef &&
+    !String(action.target.hermesRef).startsWith(action.snapshotVersion + ':')
+  ) {
+    return finish(false, undefined, { error: 'Target does not belong to the current browser snapshot' })
   }
 
   const { element, error, index } = resolveTarget()
@@ -686,15 +704,16 @@ export function browserActionScript(action: BrowserExecutableAction): string {
       return finish(true, targetInfo(element, index))
     }
     if (!setTextValue(element, next)) {
-      const label = clean(elementText(element)).toLowerCase()
-      if (element instanceof HTMLButtonElement && (label.includes('上传') || label.includes('upload'))) {
-        const uploaded = await uploadLocalFile(next)
-        if (uploaded.error) return finish(false, target, { error: uploaded.error })
-        return finish(true, target)
-      }
       return finish(false, target, { error: 'Target is not editable' })
     }
     return finish(true, targetInfo(element, index))
+  }
+
+
+  if (action.kind === 'upload') {
+    const uploaded = await uploadLocalFile(String(action.text || ''), element)
+    if (uploaded.error) return finish(false, target, { error: uploaded.error })
+    return finish(true, target)
   }
 
   if (action.kind === 'select') {
@@ -791,6 +810,7 @@ function normalizeBrowserSnapshot(raw: unknown, sessionId: string): BrowserSnaps
     headings: Array.isArray(record.headings) ? record.headings : [],
     ok: record.ok !== false,
     sessionId,
+    ...(typeof record.snapshotVersion === 'string' ? { snapshotVersion: record.snapshotVersion } : {}),
     tables: Array.isArray(record.tables) ? record.tables : [],
     text: typeof record.text === 'string' ? record.text : '',
     title: typeof record.title === 'string' ? record.title : '',
@@ -806,10 +826,13 @@ function emptyBrowserActionResult(
 ): BrowserActionResult {
   return {
     action: action.kind,
+    ...(action.actionId ? { actionId: action.actionId } : {}),
     capturedAt: Date.now(),
+    dispatched: false,
     error,
     ok: false,
-    sessionId
+    sessionId,
+    ...(action.snapshotVersion ? { snapshotVersion: action.snapshotVersion } : {})
   }
 }
 
@@ -826,9 +849,12 @@ function normalizeBrowserActionResult(
 
   return {
     action: action.kind,
+    ...(action.actionId ? { actionId: action.actionId } : {}),
     capturedAt: typeof record.capturedAt === 'number' ? record.capturedAt : Date.now(),
+    dispatched: typeof record.dispatched === 'boolean' ? record.dispatched : record.ok === true,
     ok: record.ok === true,
     sessionId,
+    ...(action.snapshotVersion ? { snapshotVersion: action.snapshotVersion } : {}),
     ...(record.target && typeof record.target === 'object' ? { target: record.target } : {}),
     ...(typeof record.title === 'string' ? { title: record.title } : {}),
     ...(typeof record.url === 'string' ? { url: record.url } : {}),
@@ -920,7 +946,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     async (domAction: BrowserDomActionPayload | undefined, requestId?: string) => {
       const action = domAction?.kind ? domAction : ({ kind: 'click' } satisfies BrowserDomActionPayload)
       const webview = webviewRef.current
-      let result: BrowserActionResult
+      let result = emptyBrowserActionResult(action, sessionId, 'Browser action did not run')
 
       try {
         if (!domAction?.kind) {
@@ -928,30 +954,55 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
         } else if (!webview?.executeJavaScript) {
           result = emptyBrowserActionResult(action, sessionId, 'Browser webview action API is unavailable')
         } else {
+          const isSubmittingKey =
+            action.kind === 'press' && ['enter', 'return'].includes(String(action.key || '').toLowerCase())
+
+          const hasCurrentTarget = Boolean(
+            action.actionId &&
+            action.expectedUrl &&
+            action.snapshotVersion &&
+            action.target?.hermesRef &&
+            action.target.hermesRef.startsWith(`${action.snapshotVersion}:`)
+          )
+
+          const requiresCurrentTarget =
+            ['click', 'select', 'setValue', 'type', 'upload'].includes(action.kind) || isSubmittingKey
+
+          if (requiresCurrentTarget && !hasCurrentTarget) {
+            throw new Error('Browser write target is not bound to the current snapshot')
+          }
+
+          if (
+            action.kind === 'upload' &&
+            (!action.upload?.name || !action.upload.mime || !Number.isSafeInteger(action.upload.size))
+          ) {
+            throw new Error('Browser upload metadata is invalid')
+          }
+
           let executableAction: BrowserExecutableAction = action
           const useNativeKey = action.kind === 'press' && typeof webview.sendInputEvent === 'function'
+
           const useNativeText =
             action.kind === 'type' &&
             action.target?.role === 'textbox' &&
             action.target?.tag !== 'input' &&
             action.target?.tag !== 'textarea' &&
             typeof webview.insertText === 'function'
-          const uploadLabel = String(action.target?.text || action.target?.ariaLabel || '').toLowerCase()
+
           const localPath = String(action.text || '')
 
-          if (
-            action.kind === 'type' &&
-            action.target?.tag === 'button' &&
-            (uploadLabel.includes('上传') || uploadLabel.includes('upload')) &&
-            localPath.startsWith('/')
-          ) {
+          if (action.kind === 'upload') {
+            if (!localPath.startsWith('/')) {
+              throw new Error('Browser upload requires an absolute local file path')
+            }
+
             const dataUrl = await window.hermesDesktop?.readFileDataUrl?.(localPath)
 
             if (!dataUrl) {
               throw new Error('Unable to read local upload file')
             }
 
-            executableAction = { ...action, text: dataUrl, value: localPath }
+            executableAction = { ...action, text: dataUrl }
           }
 
           if (useNativeKey) {
@@ -971,15 +1022,20 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
           if (result.ok && useNativeKey) {
             const key = String(action.key || 'Enter')
             webview.sendInputEvent?.({ keyCode: key, type: 'keyDown' })
+            result = { ...result, dispatched: true }
             webview.sendInputEvent?.({ keyCode: key, type: 'keyUp' })
           }
 
           if (result.ok && useNativeText) {
+            result = { ...result, dispatched: true }
             await webview.insertText?.(String(action.text ?? action.value ?? ''))
           }
         }
       } catch (error) {
-        result = emptyBrowserActionResult(action, sessionId, error instanceof Error ? error.message : String(error))
+        result = {
+          ...emptyBrowserActionResult(action, sessionId, error instanceof Error ? error.message : String(error)),
+          dispatched: result.dispatched
+        }
       }
 
       void window.hermesDesktop?.browser?.completeAction?.({ requestId, result, sessionId })

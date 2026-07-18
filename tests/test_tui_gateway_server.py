@@ -530,6 +530,7 @@ def _desktop_snapshot(*, text="查看视频", tag="a", href="https://www.douyin.
         "capturedAt": 123,
         "elements": [
             {
+                "hermesRef": "snapshot-1:9",
                 "href": href,
                 "index": 9,
                 "role": "button" if tag == "button" else None,
@@ -540,6 +541,7 @@ def _desktop_snapshot(*, text="查看视频", tag="a", href="https://www.douyin.
         ],
         "headings": [],
         "ok": True,
+        "snapshotVersion": "snapshot-1",
         "tables": [],
         "text": "抖音页面",
         "title": "抖音",
@@ -639,14 +641,16 @@ def test_desktop_browser_callback_reads_and_acts_against_same_webview(monkeypatc
     assert snapshot_result["success"] is True
     assert action_result["success"] is True
     action_request = next(item for item in requests if item[2]["operation"] == "action")
-    assert action_request[2]["payload"]["action"] == {
-        "expectedUrl": "https://www.douyin.com/user/example",
-        "kind": "click",
-        "target": {
+    action = action_request[2]["payload"]["action"]
+    assert action["expectedUrl"] == "https://www.douyin.com/user/example"
+    assert action["kind"] == "click"
+    assert action["snapshotVersion"] == "snapshot-1"
+    assert action["actionId"].startswith("browser-action-")
+    assert action["target"] == {
             "href": "https://www.douyin.com/video/1",
+            "hermesRef": "snapshot-1:9",
             "tag": "a",
             "text": "查看视频",
-        },
     }
 
 
@@ -751,6 +755,9 @@ def test_approved_desktop_browser_write_runs_guard_and_records_success(monkeypat
         def record_success(self, action, session_key):
             calls.append(("success", action["kind"], session_key))
 
+        def mark_dispatched(self, action, session_key):
+            calls.append(("dispatched", action["kind"], session_key))
+
     def fake_block(_event, _owner_sid, payload, timeout=300):
         if payload["operation"] == "snapshot":
             return json.dumps({"ok": True, "snapshot": _desktop_snapshot(text="发布", tag="button", href="")})
@@ -775,8 +782,77 @@ def test_approved_desktop_browser_write_runs_guard_and_records_success(monkeypat
     assert result["success"] is True
     assert calls == [
         ("check", "click", "desktop-key"),
+        ("dispatched", "click", "desktop-key"),
         ("success", "click", "desktop-key"),
     ]
+
+
+def test_dispatched_browser_write_with_snapshot_timeout_is_never_sent_twice(monkeypatch):
+    sid = "desktop-browser-uncertain-write-test"
+    monkeypatch.setitem(server._sessions, sid, {"session_key": "desktop-key", "source": "desktop"})
+    requests = []
+    dispatched = set()
+
+    class FakeGuard:
+        def check(self, action, session_key):
+            assert session_key == "desktop-key"
+
+        def is_dispatched(self, action, session_key):
+            return (session_key, action["actionId"]) in dispatched
+
+        def mark_dispatched(self, action, session_key):
+            dispatched.add((session_key, action["actionId"]))
+
+        def record_failure(self, *_args):
+            pytest.fail("a dispatched action with uncertain verification is not an execution failure")
+
+        def record_success(self, *_args):
+            pytest.fail("verification did not complete, so success must not be recorded")
+
+    def fake_block(_event, _owner_sid, payload, timeout=300):
+        requests.append(dict(payload))
+        if payload["operation"] == "snapshot":
+            return json.dumps(
+                {"ok": True, "snapshot": _desktop_snapshot(text="发布", tag="button", href="")}
+            )
+        if payload["operation"] == "action":
+            action = payload["payload"]["action"]
+            return json.dumps(
+                {
+                    "action": {
+                        "action": "click",
+                        "actionId": action["actionId"],
+                        "dispatched": True,
+                        "ok": True,
+                        "snapshotVersion": action["snapshotVersion"],
+                        "target": action["target"],
+                    },
+                    "dispatched": True,
+                    "ok": True,
+                    "snapshotError": "snapshot timed out",
+                    "verificationRequired": True,
+                }
+            )
+        raise AssertionError(payload)
+
+    monkeypatch.setattr(server, "_block", fake_block)
+    monkeypatch.setattr(server, "_request_desktop_browser_approval", lambda *_args: True)
+    monkeypatch.setattr(server, "_desktop_browser_write_guard", FakeGuard())
+    callback = server._agent_cbs(sid)["desktop_browser_callback"]
+
+    assert callback("browser_snapshot", {})["success"] is True
+    first = callback("browser_click", {"ref": "@e0"})
+    retry = callback("browser_click", {"ref": "@e0"})
+    different = callback("browser_type", {"ref": "@e0", "text": "另一条操作"})
+
+    assert first["success"] is True
+    assert first["action"]["dispatched"] is True
+    assert first["action"]["verificationRequired"] is True
+    assert "do not retry" in first["warning"].lower()
+    assert retry == first
+    assert different["success"] is False
+    assert "browser_snapshot" in different["error"]
+    assert [request["operation"] for request in requests] == ["snapshot", "action"]
 
 
 def test_non_desktop_tui_callbacks_do_not_hijack_browser_tools(monkeypatch):
