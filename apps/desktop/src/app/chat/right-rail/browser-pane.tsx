@@ -5,6 +5,7 @@ import type { SetTitlebarToolGroup, TitlebarTool } from '@/app/shell/titlebar-co
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { Bug } from '@/lib/icons'
+import { persistStringRecord, storedStringRecord } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import {
   $browserCurrentState,
@@ -14,6 +15,7 @@ import {
   normalizeBrowserUrl,
   setBrowserSessionState
 } from '@/store/browser'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 
 import { compactUrl } from './preview-console'
 import { PreviewEmptyState } from './preview-file'
@@ -38,11 +40,18 @@ type BrowserWebview = HTMLElement & {
   getURL?: () => string
   goBack?: () => void
   goForward?: () => void
+  insertText?: (text: string) => Promise<void> | void
   isDevToolsOpened?: () => boolean
   loadURL?: (url: string) => void
   openDevTools?: () => void
   reload?: () => void
+  sendInputEvent?: (event: { keyCode: string; type: 'keyDown' | 'keyUp' }) => void
   stop?: () => void
+}
+
+interface BrowserExecutableAction extends BrowserDomActionPayload {
+  nativeKey?: boolean
+  nativeText?: boolean
 }
 
 interface BrowserSnapshotElement {
@@ -136,33 +145,100 @@ interface BrowserLoadErrorState {
 
 const TITLEBAR_GROUP_ID = 'browser'
 const BROWSER_PARTITION_PREFIX = 'persist:hermes-browser'
+const BROWSER_PARTITION_PROFILE_SEEDS_STORAGE_KEY = 'hermes.desktop.browserPartitionProfileSeeds.v2'
+const LEGACY_BROWSER_PARTITION_SEED = '__legacy_global__'
 
-function browserPartition(sessionId: string): string {
-  return `${BROWSER_PARTITION_PREFIX}-${encodeURIComponent(sessionId)}`
+function browserPartition(profileId: string, sessionId: string): string {
+  const profileKey = normalizeProfileKey(profileId)
+  const seeds = storedStringRecord(BROWSER_PARTITION_PROFILE_SEEDS_STORAGE_KEY)
+  const existingSeed = seeds[profileKey]
+  const promoteDraftSeed = existingSeed === 'draft' && sessionId !== 'draft'
+  const legacyPartitionClaimed = Object.values(seeds).includes(LEGACY_BROWSER_PARTITION_SEED)
+
+  const seed = existingSeed
+    ? promoteDraftSeed
+      ? sessionId
+      : existingSeed
+    : legacyPartitionClaimed
+      ? sessionId
+      : LEGACY_BROWSER_PARTITION_SEED
+
+  if (!existingSeed || promoteDraftSeed) {
+    persistStringRecord(BROWSER_PARTITION_PROFILE_SEEDS_STORAGE_KEY, { ...seeds, [profileKey]: seed })
+  }
+
+  return seed === LEGACY_BROWSER_PARTITION_SEED
+    ? BROWSER_PARTITION_PREFIX
+    : `${BROWSER_PARTITION_PREFIX}-${encodeURIComponent(seed)}`
 }
 
 export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
   const MAX_TEXT = 200000
   const MAX_ELEMENTS = 500
+  const MAX_POINTER_SCAN = 1500
   const MAX_TABLES = 30
   const MAX_ROWS = 80
   const MAX_CELL_TEXT = 500
 
   const clean = value => String(value || '').replace(/\s+/g, ' ').trim()
   const clip = (value, max = 4000) => clean(value).slice(0, max)
+  const elementClass = element => {
+    const className = element.className
+    if (typeof className === 'string') return className
+    return typeof className?.baseVal === 'string' ? className.baseVal : ''
+  }
+  const controlIntent = element => {
+    const hint = clean([
+      element.id,
+      elementClass(element),
+      element.getAttribute('data-e2e'),
+      element.getAttribute('data-testid')
+    ].join(' ')).toLowerCase()
+    return /(^|[\s_-])(send|submit)[_-](btn|button)(?=$|[\s_-])/.test(hint) ? '发送' : ''
+  }
   const snapshotId = globalThis.crypto?.randomUUID?.() || (Date.now().toString(36) + Math.random().toString(36).slice(2))
+  const isContentEditable = element =>
+    element instanceof HTMLElement &&
+    element.hasAttribute('contenteditable') &&
+    element.getAttribute('contenteditable') !== 'false'
   const isVisible = element => {
     const style = window.getComputedStyle(element)
     const rect = element.getBoundingClientRect()
 
     return style.visibility !== 'hidden' && style.display !== 'none' && rect.width > 0 && rect.height > 0
   }
+  const elementPath = element => {
+    const parts = []
+    let current = element
+    while (current instanceof Element && current !== document.body && parts.length < 5) {
+      const parent = current.parentElement
+      const index = parent ? Array.prototype.indexOf.call(parent.children, current) + 1 : 1
+      parts.unshift(current.tagName.toLowerCase() + ':nth-child(' + index + ')')
+      current = parent
+    }
+    return parts.join('>')
+  }
+  const elementLabel = element =>
+    element.getAttribute('aria-label') ||
+    element.getAttribute('title') ||
+    element.getAttribute('data-e2e') ||
+    element.getAttribute('data-testid') ||
+    (isContentEditable(element) ? element.getAttribute('data-placeholder') : '') ||
+    element.querySelector('[aria-label]')?.getAttribute('aria-label') ||
+    controlIntent(element) ||
+    'dom:' + elementPath(element)
   const elementText = element => {
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
       return element.placeholder || element.getAttribute('aria-label') || ''
     }
 
-    return element.innerText || element.textContent || element.getAttribute('aria-label') || ''
+    return (
+      element.innerText ||
+      element.textContent ||
+      elementLabel(element) ||
+      element.getAttribute('data-placeholder') ||
+      ''
+    )
   }
 
   const headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6'))
@@ -175,10 +251,18 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
     .filter(item => item.text)
 
   const semanticElements = Array.from(
-    document.querySelectorAll('a,button,input,textarea,select,[role],[contenteditable="true"],summary,label,[tabindex],[data-e2e],[data-testid]')
+    document.querySelectorAll('a,button,input,textarea,select,[role],[contenteditable]:not([contenteditable="false"]),summary,label,[tabindex],[data-e2e],[data-testid],[class*="send-btn"],[class*="send-button"],[class*="submit-btn"],[class*="submit-button"]')
   )
-  const pointerElements = Array.from(document.querySelectorAll('div,span'))
-    .filter(element => window.getComputedStyle(element).cursor === 'pointer' && Boolean(clean(elementText(element))))
+  // Computed-style inspection forces layout and becomes prohibitively slow on
+  // DOM-heavy apps such as Douyin Live. Semantic controls are collected above;
+  // this bounded pass is only a fallback for pointer-driven cards.
+  const pointerElements = Array.from(document.querySelectorAll('div,span,svg'))
+    .slice(0, MAX_POINTER_SCAN)
+    .filter(element => {
+      const parentIsPointer = element.parentElement && window.getComputedStyle(element.parentElement).cursor === 'pointer'
+      if (window.getComputedStyle(element).cursor !== 'pointer' && !parentIsPointer) return false
+      return Boolean(clean(elementText(element))) || element instanceof SVGElement || Boolean(element.querySelector('svg'))
+    })
   const elements = Array.from(new Set([...semanticElements, ...pointerElements]))
     .slice(0, MAX_ELEMENTS)
     .map((element, index) => {
@@ -186,14 +270,14 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
       element.setAttribute('data-hermes-browser-ref', hermesRef)
 
       return {
-        ariaLabel: clip(element.getAttribute('aria-label') || '', 1000) || undefined,
+        ariaLabel: clip(elementLabel(element), 1000) || undefined,
         hermesRef,
         href: element instanceof HTMLAnchorElement ? element.href || undefined : undefined,
         id: element.id || undefined,
         index,
         name: element.getAttribute('name') || undefined,
-        placeholder: element.getAttribute('placeholder') || undefined,
-        role: element.getAttribute('role') || undefined,
+        placeholder: element.getAttribute('placeholder') || element.getAttribute('data-placeholder') || undefined,
+        role: element.getAttribute('role') || (controlIntent(element) ? 'button' : isContentEditable(element) ? 'textbox' : undefined),
         tag: element.tagName.toLowerCase(),
         text: clip(elementText(element), 2000) || undefined,
         type: element.getAttribute('type') || undefined,
@@ -392,28 +476,72 @@ export function browserLiveWatchScript(request: { live: 'poll' | 'start' | 'stop
 })()`
 }
 
-export function browserActionScript(action: BrowserDomActionPayload): string {
+export function browserActionScript(action: BrowserExecutableAction): string {
   return `(async () => {
   const action = ${JSON.stringify(action)}
-  const TARGET_SELECTOR = '[data-hermes-browser-ref],a,button,input,textarea,select,[role],[contenteditable="true"],summary,label,[tabindex],[data-e2e],[data-testid]'
+  const TARGET_SELECTOR = '[data-hermes-browser-ref],a,button,input,textarea,select,[role],[contenteditable]:not([contenteditable="false"]),summary,label,[tabindex],[data-e2e],[data-testid],[class*="send-btn"],[class*="send-button"],[class*="submit-btn"],[class*="submit-button"]'
   const clean = value => String(value || '').replace(/\\s+/g, ' ').trim()
   const clip = (value, max = 2000) => clean(value).slice(0, max)
+  const elementClass = element => {
+    const className = element.className
+    if (typeof className === 'string') return className
+    return typeof className?.baseVal === 'string' ? className.baseVal : ''
+  }
+  const controlIntent = element => {
+    const hint = clean([
+      element.id,
+      elementClass(element),
+      element.getAttribute('data-e2e'),
+      element.getAttribute('data-testid')
+    ].join(' ')).toLowerCase()
+    return /(^|[\\s_-])(send|submit)[_-](btn|button)(?=$|[\\s_-])/.test(hint) ? '发送' : ''
+  }
+  const isContentEditable = element =>
+    element instanceof HTMLElement &&
+    element.hasAttribute('contenteditable') &&
+    element.getAttribute('contenteditable') !== 'false'
+  const elementPath = element => {
+    const parts = []
+    let current = element
+    while (current instanceof Element && current !== document.body && parts.length < 5) {
+      const parent = current.parentElement
+      const index = parent ? Array.prototype.indexOf.call(parent.children, current) + 1 : 1
+      parts.unshift(current.tagName.toLowerCase() + ':nth-child(' + index + ')')
+      current = parent
+    }
+    return parts.join('>')
+  }
+  const elementLabel = element =>
+    element.getAttribute('aria-label') ||
+    element.getAttribute('title') ||
+    element.getAttribute('data-e2e') ||
+    element.getAttribute('data-testid') ||
+    (isContentEditable(element) ? element.getAttribute('data-placeholder') : '') ||
+    element.querySelector('[aria-label]')?.getAttribute('aria-label') ||
+    controlIntent(element) ||
+    'dom:' + elementPath(element)
   const elementText = element => {
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
       return element.placeholder || element.getAttribute('aria-label') || ''
     }
 
-    return element.innerText || element.textContent || element.getAttribute('aria-label') || ''
+    return (
+      element.innerText ||
+      element.textContent ||
+      elementLabel(element) ||
+      element.getAttribute('data-placeholder') ||
+      ''
+    )
   }
   const targetInfo = (element, index) => ({
-    ariaLabel: element.getAttribute('aria-label') || undefined,
+    ariaLabel: elementLabel(element) || undefined,
     hermesRef: element.getAttribute('data-hermes-browser-ref') || undefined,
     href: element instanceof HTMLAnchorElement ? element.href || undefined : undefined,
     id: element.id || undefined,
     index,
     name: element.getAttribute('name') || undefined,
-    placeholder: element.getAttribute('placeholder') || undefined,
-    role: element.getAttribute('role') || undefined,
+    placeholder: element.getAttribute('placeholder') || element.getAttribute('data-placeholder') || undefined,
+    role: element.getAttribute('role') || (controlIntent(element) ? 'button' : isContentEditable(element) ? 'textbox' : undefined),
     tag: element.tagName?.toLowerCase?.() || undefined,
     text: clip(elementText(element)),
     type: element.getAttribute('type') || undefined
@@ -457,7 +585,7 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
       return true
     }
 
-    if (element instanceof HTMLElement && element.isContentEditable) {
+    if (isContentEditable(element)) {
       element.textContent = value
       emitInput(element)
       return true
@@ -483,7 +611,33 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
     emitInput(fileInput)
     return {}
   }
-  const keyEvent = (type, key) => new KeyboardEvent(type, { bubbles: true, cancelable: true, key })
+  const keyEvent = (type, key) => {
+    const keyCode = key === 'Enter' ? 13 : key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0
+    return new KeyboardEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      code: key === 'Enter' ? 'Enter' : key,
+      key,
+      keyCode,
+      which: keyCode
+    })
+  }
+  const dispatchClick = element => {
+    const mouseOptions = { bubbles: true, button: 0, buttons: 1, cancelable: true }
+    if (typeof PointerEvent === 'function') {
+      element.dispatchEvent(new PointerEvent('pointerdown', mouseOptions))
+    }
+    element.dispatchEvent(new MouseEvent('mousedown', mouseOptions))
+    if (typeof PointerEvent === 'function') {
+      element.dispatchEvent(new PointerEvent('pointerup', { ...mouseOptions, buttons: 0 }))
+    }
+    element.dispatchEvent(new MouseEvent('mouseup', { ...mouseOptions, buttons: 0 }))
+    if (typeof element.click === 'function') {
+      element.click()
+    } else {
+      element.dispatchEvent(new MouseEvent('click', { ...mouseOptions, buttons: 0 }))
+    }
+  }
   const finish = (ok, target, extra = {}) => ({
     action: action.kind,
     capturedAt: Date.now(),
@@ -507,12 +661,23 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
   const target = targetInfo(element, index)
 
   if (action.kind === 'click') {
-    element.click?.()
+    dispatchClick(element)
     return finish(true, target)
   }
 
   if (action.kind === 'type' || action.kind === 'setValue') {
     const next = String(action.text ?? action.value ?? '')
+    if (action.nativeText) {
+      if (!isContentEditable(element)) {
+        return finish(false, target, { error: 'Native text target is not contenteditable' })
+      }
+      const selection = window.getSelection()
+      const range = document.createRange()
+      range.selectNodeContents(element)
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      return finish(true, target)
+    }
     if (element instanceof HTMLSelectElement) {
       const option = Array.from(element.options).find(item => item.value === next || clean(item.textContent) === clean(next))
       if (!option) return finish(false, target, { error: 'Select option was not found' })
@@ -541,9 +706,11 @@ export function browserActionScript(action: BrowserDomActionPayload): string {
 
   if (action.kind === 'press') {
     const key = String(action.key || 'Enter')
-    element.dispatchEvent(keyEvent('keydown', key))
-    element.dispatchEvent(keyEvent('keyup', key))
-    if (key === 'Enter' && element instanceof HTMLInputElement) element.form?.requestSubmit?.()
+    if (!action.nativeKey) {
+      element.dispatchEvent(keyEvent('keydown', key))
+      element.dispatchEvent(keyEvent('keyup', key))
+      if (key === 'Enter' && element instanceof HTMLInputElement) element.form?.requestSubmit?.()
+    }
     return finish(true, target)
   }
 
@@ -632,7 +799,11 @@ function normalizeBrowserSnapshot(raw: unknown, sessionId: string): BrowserSnaps
   }
 }
 
-function emptyBrowserActionResult(action: BrowserDomActionPayload, sessionId: string, error: string): BrowserActionResult {
+function emptyBrowserActionResult(
+  action: BrowserDomActionPayload,
+  sessionId: string,
+  error: string
+): BrowserActionResult {
   return {
     action: action.kind,
     capturedAt: Date.now(),
@@ -667,6 +838,7 @@ function normalizeBrowserActionResult(
 
 export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
   const sessionId = useStore($browserSessionId)
+  const activeGatewayProfile = useStore($activeGatewayProfile)
   const browserState = useStore($browserCurrentState)
   const driveCommand = useStore($browserDriveCommand)
   const webviewRef = useRef<BrowserWebview | null>(null)
@@ -682,13 +854,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
   const [loadError, setLoadError] = useState<BrowserLoadErrorState | null>(null)
 
   const publishBrowserState = useCallback(
-    (patch: {
-      canGoBack?: boolean
-      canGoForward?: boolean
-      loading?: boolean
-      title?: string
-      url?: string
-    }) => {
+    (patch: { canGoBack?: boolean; canGoForward?: boolean; loading?: boolean; title?: string; url?: string }) => {
       void window.hermesDesktop?.browser?.updateState?.({ ...patch, sessionId })
     },
     [sessionId]
@@ -736,7 +902,10 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
         if (!webview?.executeJavaScript) {
           snapshot = emptyBrowserSnapshot(sessionId, 'Browser webview snapshot API is unavailable')
         } else {
-          snapshot = normalizeBrowserSnapshot(await webview.executeJavaScript(BROWSER_SNAPSHOT_SCRIPT, false), sessionId)
+          snapshot = normalizeBrowserSnapshot(
+            await webview.executeJavaScript(BROWSER_SNAPSHOT_SCRIPT, false),
+            sessionId
+          )
         }
       } catch (error) {
         snapshot = emptyBrowserSnapshot(sessionId, error instanceof Error ? error.message : String(error))
@@ -759,7 +928,14 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
         } else if (!webview?.executeJavaScript) {
           result = emptyBrowserActionResult(action, sessionId, 'Browser webview action API is unavailable')
         } else {
-          let executableAction = action
+          let executableAction: BrowserExecutableAction = action
+          const useNativeKey = action.kind === 'press' && typeof webview.sendInputEvent === 'function'
+          const useNativeText =
+            action.kind === 'type' &&
+            action.target?.role === 'textbox' &&
+            action.target?.tag !== 'input' &&
+            action.target?.tag !== 'textarea' &&
+            typeof webview.insertText === 'function'
           const uploadLabel = String(action.target?.text || action.target?.ariaLabel || '').toLowerCase()
           const localPath = String(action.text || '')
 
@@ -778,11 +954,29 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
             executableAction = { ...action, text: dataUrl, value: localPath }
           }
 
+          if (useNativeKey) {
+            executableAction = { ...executableAction, nativeKey: true }
+          }
+
+          if (useNativeText) {
+            executableAction = { ...executableAction, nativeText: true }
+          }
+
           result = normalizeBrowserActionResult(
             await webview.executeJavaScript(browserActionScript(executableAction), true),
             action,
             sessionId
           )
+
+          if (result.ok && useNativeKey) {
+            const key = String(action.key || 'Enter')
+            webview.sendInputEvent?.({ keyCode: key, type: 'keyDown' })
+            webview.sendInputEvent?.({ keyCode: key, type: 'keyUp' })
+          }
+
+          if (result.ok && useNativeText) {
+            await webview.insertText?.(String(action.text ?? action.value ?? ''))
+          }
         }
       } catch (error) {
         result = emptyBrowserActionResult(action, sessionId, error instanceof Error ? error.message : String(error))
@@ -893,7 +1087,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     const initialUrl = $browserCurrentState.get().url
     const webview = document.createElement('webview') as BrowserWebview
     webview.className = 'flex h-full w-full flex-1 bg-white dark:bg-black'
-    webview.setAttribute('partition', browserPartition(sessionId))
+    webview.setAttribute('partition', browserPartition(activeGatewayProfile, sessionId))
     webview.setAttribute('src', initialUrl)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
 
@@ -952,7 +1146,12 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     const onStop = () => {
       setLoading(false)
       const navState = updateNavigationState()
-      publishBrowserState({ ...navState, loading: false, title: webview.getTitle?.() || undefined, url: webview.getURL?.() })
+      publishBrowserState({
+        ...navState,
+        loading: false,
+        title: webview.getTitle?.() || undefined,
+        url: webview.getURL?.()
+      })
     }
 
     webview.addEventListener('did-fail-load', onFail)
@@ -974,7 +1173,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
       webview.remove()
       webviewRef.current = null
     }
-  }, [publishBrowserState, sessionId, updateNavigationState])
+  }, [activeGatewayProfile, publishBrowserState, sessionId, updateNavigationState])
 
   // Listen for drive commands from the store. open/navigate are primarily
   // handled by the persisted URL state; reload/back/forward must touch the

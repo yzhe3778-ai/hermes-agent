@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 import urllib.parse
 from typing import Any, Callable
 
@@ -342,6 +343,34 @@ def desktop_browser_approval_reason(action: dict[str, Any]) -> str | None:
         return f"点击“{target.get('text') or target.get('ariaLabel') or matched_word}”可能触发外部写操作"
 
     return None
+
+
+def desktop_browser_approval_keys(action: dict[str, Any]) -> tuple[str, str]:
+    """Return exact and legacy-broad approval keys for one browser action.
+
+    The exact key includes the semantic target label so approving ``发送`` does
+    not silently approve unrelated writes such as ``关注`` on the same host.
+    The broad key is returned only for backwards-compatible config matching.
+    """
+    try:
+        host = urllib.parse.urlsplit(str(action.get("expectedUrl") or "")).hostname or "page"
+    except ValueError:
+        host = "page"
+
+    kind = _clean(action.get("kind"), 100).lower() or "action"
+    target = action.get("target") if isinstance(action.get("target"), dict) else {}
+    label = _clean(
+        target.get("ariaLabel")
+        or target.get("text")
+        or action.get("key")
+        or kind,
+        100,
+    )
+    normalized_label = unicodedata.normalize("NFKC", label).lower()
+    normalized_label = re.sub(r"\s+", "-", normalized_label)
+    normalized_label = re.sub(r"[:/\\]+", "-", normalized_label).strip("-") or kind
+    broad_key = f"desktop-browser:{host}:{kind}"
+    return f"{broad_key}:{normalized_label}", broad_key
 
 
 def validate_desktop_browser_navigation(url: object) -> tuple[str, str | None]:

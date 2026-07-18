@@ -831,6 +831,7 @@ const POOL_IDLE_MS = Math.max(60_000, Number(process.env.HERMES_DESKTOP_POOL_IDL
 // killing one to honor the soft cap would abort a running agent.
 const POOL_KEEPALIVE_FRESH_MS = 90_000
 let poolIdleReaper = null
+let poolIdleReapInFlight = false
 // Auto-reload budget for renderer crashes. A deterministic startup crash would
 // otherwise loop forever (reload → crash → reload), pinning CPU and spamming
 // logs. Allow a few reloads per rolling window, then stop and leave the dead
@@ -5289,21 +5290,66 @@ function evictLruPoolBackends(keep) {
   }
 }
 
-function startPoolIdleReaper() {
-  if (poolIdleReaper) return
-  poolIdleReaper = setInterval(() => {
+async function reapIdlePoolBackends() {
+  if (poolIdleReapInFlight) return
+  poolIdleReapInFlight = true
+
+  try {
     const now = Date.now()
     for (const [profile, entry] of [...backendPool.entries()]) {
-      if (now - (entry.lastActiveAt || 0) > POOL_IDLE_MS) {
-        rememberLog(`Reaping idle profile backend "${profile}" (idle > ${Math.round(POOL_IDLE_MS / 1000)}s)`)
-        stopPoolBackend(profile)
+      if (now - (entry.lastActiveAt || 0) <= POOL_IDLE_MS) continue
+
+      // A renderer keepalive can disappear while a long agent turn is still
+      // running (for example when a busy profile backend stalls its WebSocket
+      // long enough for the session watchdog to clear the UI's working flag).
+      // Never SIGTERM a LOCAL pooled backend solely because that renderer-side
+      // signal went stale: ask the backend's public status endpoint first.
+      //
+      // Fail open on a probe timeout. An overloaded event loop is precisely the
+      // case where killing the process would destroy live workers/sub-agents;
+      // the next 60s reaper tick will retry and an actually idle backend will
+      // then be collected normally.
+      if (entry.process && entry.port && entry.process.exitCode === null && !entry.process.killed) {
+        let status = null
+        try {
+          status = await fetchPublicJson(`http://127.0.0.1:${entry.port}/api/status`, { timeoutMs: 2_500 })
+        } catch {
+          if (backendPool.get(profile) === entry) {
+            rememberLog(`Keeping profile backend "${profile}" after idle-status probe timed out`)
+          }
+          continue
+        }
+
+        if (backendPool.get(profile) !== entry) continue
+
+        const hasLiveWork =
+          Number(status?.active_sessions || 0) > 0 ||
+          Number(status?.active_agents || 0) > 0 ||
+          status?.gateway_busy === true
+
+        if (hasLiveWork) {
+          rememberLog(`Keeping profile backend "${profile}" alive while Agent sessions are active`)
+          continue
+        }
       }
+
+      if (backendPool.get(profile) !== entry) continue
+      rememberLog(`Reaping idle profile backend "${profile}" (idle > ${Math.round(POOL_IDLE_MS / 1000)}s)`)
+      stopPoolBackend(profile)
     }
+  } finally {
+    poolIdleReapInFlight = false
+
     if (backendPool.size === 0 && poolIdleReaper) {
       clearInterval(poolIdleReaper)
       poolIdleReaper = null
     }
-  }, 60_000)
+  }
+}
+
+function startPoolIdleReaper() {
+  if (poolIdleReaper) return
+  poolIdleReaper = setInterval(() => void reapIdlePoolBackends(), 60_000)
   if (typeof poolIdleReaper.unref === 'function') poolIdleReaper.unref()
 }
 

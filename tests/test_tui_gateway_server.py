@@ -676,6 +676,66 @@ def test_desktop_browser_callback_requires_approval_before_douyin_button_click(m
     assert [request["operation"] for request in requests] == ["snapshot"]
 
 
+def test_desktop_browser_allow_session_applies_to_the_same_semantic_action(monkeypatch):
+    import tools.approval as approval
+
+    sid = "desktop-browser-session-approval-test"
+    session_key = "desktop-session-approval-key"
+    action = {
+        "expectedUrl": "https://live.douyin.com/123",
+        "kind": "click",
+        "target": {"ariaLabel": "发送", "role": "button", "tag": "svg"},
+    }
+    decisions = []
+
+    def allow_session(*_args, **_kwargs):
+        decisions.append("asked")
+        return {"resolved": True, "choice": "session"}
+
+    approval.clear_session(session_key)
+    monkeypatch.setitem(server._sessions, sid, {"session_key": session_key, "source": "desktop"})
+    monkeypatch.setattr(server, "_load_cfg", lambda: {})
+    monkeypatch.setattr(approval, "_await_gateway_decision", allow_session)
+
+    try:
+        assert server._request_desktop_browser_approval(sid, action, "点击发送") is True
+        assert decisions == ["asked"]
+        assert approval.is_approved(
+            session_key,
+            "desktop-browser:live.douyin.com:click:发送",
+        )
+
+        assert server._request_desktop_browser_approval(sid, action, "点击发送") is True
+        assert decisions == ["asked"]
+    finally:
+        approval.clear_session(session_key)
+
+
+def test_desktop_browser_exact_config_allowlist_skips_prompt(monkeypatch):
+    import tools.approval as approval
+
+    sid = "desktop-browser-config-approval-test"
+    action = {
+        "expectedUrl": "https://live.douyin.com/123",
+        "kind": "click",
+        "target": {"ariaLabel": "发送", "role": "button", "tag": "svg"},
+    }
+
+    monkeypatch.setitem(server._sessions, sid, {"session_key": "desktop-config-key", "source": "desktop"})
+    monkeypatch.setattr(
+        server,
+        "_load_cfg",
+        lambda: {"command_allowlist": ["desktop-browser:live.douyin.com:click:发送"]},
+    )
+    monkeypatch.setattr(
+        approval,
+        "_await_gateway_decision",
+        lambda *_args, **_kwargs: pytest.fail("configured exact approval must not prompt"),
+    )
+
+    assert server._request_desktop_browser_approval(sid, action, "点击发送") is True
+
+
 def test_approved_desktop_browser_write_runs_guard_and_records_success(monkeypatch):
     sid = "desktop-browser-write-guard-test"
     monkeypatch.setitem(server._sessions, sid, {"session_key": "desktop-key", "source": "desktop"})

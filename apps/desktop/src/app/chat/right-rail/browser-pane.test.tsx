@@ -1,7 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $browserCurrentState, driveBrowser, resetBrowserRegistryForTests, setBrowserSessionState } from '@/store/browser'
+import {
+  $browserCurrentState,
+  driveBrowser,
+  resetBrowserRegistryForTests,
+  setBrowserSessionState
+} from '@/store/browser'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
 import { BROWSER_SNAPSHOT_SCRIPT, browserActionScript, browserLiveWatchScript, BrowserPane } from './browser-pane'
@@ -23,7 +29,9 @@ async function flushMutations() {
 
 describe('BrowserPane', () => {
   beforeEach(() => {
+    window.localStorage.clear()
     resetBrowserRegistryForTests()
+    $activeGatewayProfile.set('browser-controller')
     $activeSessionId.set('session-1')
     $selectedStoredSessionId.set(null)
   })
@@ -33,13 +41,13 @@ describe('BrowserPane', () => {
     vi.unstubAllGlobals()
   })
 
-  it('renders a persistent browser webview isolated by session', () => {
+  it('reuses one persistent browser partition across sessions in the same profile', () => {
     render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
 
     const firstWebview = document.querySelector('webview')
 
     expect(firstWebview).toBeInstanceOf(HTMLElement)
-    expect(firstWebview?.getAttribute('partition')).toBe('persist:hermes-browser-session-1')
+    expect(firstWebview?.getAttribute('partition')).toBe('persist:hermes-browser')
     expect(firstWebview?.getAttribute('webpreferences')).toContain('nodeIntegration=no')
     expect(firstWebview?.getAttribute('src')).toBe('about:blank')
 
@@ -48,7 +56,34 @@ describe('BrowserPane', () => {
     const secondWebview = document.querySelector('webview')
 
     expect(secondWebview).not.toBe(firstWebview)
-    expect(secondWebview?.getAttribute('partition')).toBe('persist:hermes-browser-session%20%2F%20%E4%BA%8C')
+    expect(secondWebview?.getAttribute('partition')).toBe('persist:hermes-browser')
+
+    act(() => $activeGatewayProfile.set('review-agent'))
+
+    const otherProfileWebview = document.querySelector('webview')
+
+    expect(otherProfileWebview).not.toBe(secondWebview)
+    expect(otherProfileWebview?.getAttribute('partition')).toBe('persist:hermes-browser-session%20%2F%20%E4%BA%8C')
+  })
+
+  it('promotes a provisional draft partition to the first real profile session', () => {
+    window.localStorage.setItem(
+      'hermes.desktop.browserPartitionProfileSeeds.v2',
+      JSON.stringify({ 'legacy-owner': '__legacy_global__' })
+    )
+    $activeGatewayProfile.set('review-agent')
+    $activeSessionId.set(null)
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    expect(document.querySelector('webview')?.getAttribute('partition')).toBe('persist:hermes-browser-draft')
+
+    act(() => $activeSessionId.set('real-session'))
+
+    expect(document.querySelector('webview')?.getAttribute('partition')).toBe('persist:hermes-browser-real-session')
+
+    act(() => $activeSessionId.set('next-session'))
+
+    expect(document.querySelector('webview')?.getAttribute('partition')).toBe('persist:hermes-browser-real-session')
   })
 
   it('normalizes address submissions and persists the session URL', () => {
@@ -392,16 +427,127 @@ describe('BrowserPane', () => {
     })
   })
 
+  it('focuses the approved target before sending a native Enter key to the webview', async () => {
+    const completeAction = vi.fn().mockResolvedValue({ ok: true })
+
+    window.hermesDesktop = {
+      ...window.hermesDesktop,
+      browser: {
+        ...window.hermesDesktop?.browser,
+        completeAction,
+        navigate: vi.fn().mockResolvedValue(undefined),
+        open: vi.fn().mockResolvedValue(undefined),
+        updateState: vi.fn()
+      }
+    }
+
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    const webview = document.querySelector('webview') as HTMLElement & {
+      executeJavaScript?: ReturnType<typeof vi.fn>
+      sendInputEvent?: ReturnType<typeof vi.fn>
+    }
+
+    webview.executeJavaScript = vi.fn().mockResolvedValue({
+      action: 'press',
+      capturedAt: 456,
+      ok: true,
+      target: { hermesRef: 'snapshot-1:20', role: 'textbox', tag: 'div' },
+      title: '开开的抖音直播间',
+      url: 'https://live.douyin.com/462180317154'
+    })
+    webview.sendInputEvent = vi.fn()
+
+    act(() =>
+      driveBrowser({
+        action: 'act',
+        domAction: {
+          expectedUrl: 'https://live.douyin.com/462180317154',
+          key: 'Enter',
+          kind: 'press',
+          target: { hermesRef: 'snapshot-1:20', role: 'textbox', tag: 'div' }
+        },
+        requestId: 'press-1'
+      })
+    )
+
+    await waitFor(() => expect(completeAction).toHaveBeenCalled())
+    expect(webview.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('"nativeKey":true'), true)
+    expect(webview.sendInputEvent.mock.calls).toEqual([
+      [{ keyCode: 'Enter', type: 'keyDown' }],
+      [{ keyCode: 'Enter', type: 'keyUp' }]
+    ])
+    expect(completeAction).toHaveBeenCalledWith({
+      requestId: 'press-1',
+      result: expect.objectContaining({ action: 'press', ok: true, sessionId: 'session-1' }),
+      sessionId: 'session-1'
+    })
+  })
+
+  it('uses native WebView text insertion for contenteditable composers', async () => {
+    const completeAction = vi.fn().mockResolvedValue({ ok: true })
+
+    window.hermesDesktop = {
+      ...window.hermesDesktop,
+      browser: {
+        ...window.hermesDesktop?.browser,
+        completeAction,
+        navigate: vi.fn().mockResolvedValue(undefined),
+        open: vi.fn().mockResolvedValue(undefined),
+        updateState: vi.fn()
+      }
+    }
+
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    const webview = document.querySelector('webview') as HTMLElement & {
+      executeJavaScript?: ReturnType<typeof vi.fn>
+      insertText?: ReturnType<typeof vi.fn>
+    }
+
+    webview.executeJavaScript = vi.fn().mockResolvedValue({
+      action: 'type',
+      capturedAt: 456,
+      ok: true,
+      target: { hermesRef: 'snapshot-1:20', role: 'textbox', tag: 'div' },
+      title: '许小贝！的抖音直播间',
+      url: 'https://live.douyin.com/938640470165'
+    })
+    webview.insertText = vi.fn().mockResolvedValue(undefined)
+
+    act(() =>
+      driveBrowser({
+        action: 'act',
+        domAction: {
+          expectedUrl: 'https://live.douyin.com/938640470165',
+          kind: 'type',
+          target: { hermesRef: 'snapshot-1:20', role: 'textbox', tag: 'div' },
+          text: '晕车太难受了，先闭眼歇会儿～'
+        },
+        requestId: 'type-native-1'
+      })
+    )
+
+    await waitFor(() => expect(completeAction).toHaveBeenCalled())
+    expect(webview.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('"nativeText":true'), true)
+    expect(webview.insertText).toHaveBeenCalledWith('晕车太难受了，先闭眼歇会儿～')
+    expect(completeAction).toHaveBeenCalledWith({
+      requestId: 'type-native-1',
+      result: expect.objectContaining({ action: 'type', ok: true, sessionId: 'session-1' }),
+      sessionId: 'session-1'
+    })
+  })
+
   it('rejects a fingerprint action when the page URL changed after the snapshot', async () => {
     document.body.innerHTML = '<button>发布</button>'
 
-    const result = await window.eval(
+    const result = (await window.eval(
       browserActionScript({
         expectedUrl: `${window.location.href}#stale`,
         kind: 'click',
         target: { tag: 'button', text: '发布' }
       })
-    ) as { error?: string; ok: boolean }
+    )) as { error?: string; ok: boolean }
 
     expect(result.ok).toBe(false)
     expect(result.error).toContain('Page URL changed')
@@ -410,13 +556,13 @@ describe('BrowserPane', () => {
   it('rejects an ambiguous fingerprint instead of clicking an arbitrary matching button', async () => {
     document.body.innerHTML = '<button>发布</button><button>发布</button>'
 
-    const result = await window.eval(
+    const result = (await window.eval(
       browserActionScript({
         expectedUrl: window.location.href,
         kind: 'click',
         target: { tag: 'button', text: '发布' }
       })
-    ) as { error?: string; ok: boolean }
+    )) as { error?: string; ok: boolean }
 
     expect(result.ok).toBe(false)
     expect(result.error).toContain('ambiguous')
@@ -433,13 +579,13 @@ describe('BrowserPane', () => {
     buttons[0].addEventListener('click', firstClick)
     buttons[1].addEventListener('click', secondClick)
 
-    const result = await window.eval(
+    const result = (await window.eval(
       browserActionScript({
         expectedUrl: window.location.href,
         kind: 'click',
         target: { hermesRef: 'snapshot-1:0', tag: 'button', text: '发布' }
       })
-    ) as { error?: string; ok: boolean }
+    )) as { error?: string; ok: boolean }
 
     expect(result.ok).toBe(true)
     expect(firstClick).toHaveBeenCalledOnce()
@@ -460,5 +606,115 @@ describe('BrowserPane', () => {
         text: '印度第一大城市孟买'
       })
     )
+  })
+
+  it('snapshots an unlabeled SVG inside a pointer-driven send control', () => {
+    document.body.innerHTML = '<div style="cursor:pointer"><svg><path></path></svg></div>'
+
+    const snapshot = window.eval(BROWSER_SNAPSHOT_SCRIPT) as {
+      elements: Array<{ ariaLabel?: string; hermesRef?: string; tag: string }>
+    }
+
+    expect(snapshot.elements).toContainEqual(
+      expect.objectContaining({
+        ariaLabel: expect.stringContaining('dom:'),
+        hermesRef: expect.any(String),
+        tag: 'svg'
+      })
+    )
+  })
+
+  it('labels a dynamic SVG send button as a semantic control', async () => {
+    document.body.innerHTML =
+      '<div class="webcast-chatroom___input-container"><svg class="webcast-chatroom___send-btn btn-icon"><path></path></svg></div>'
+
+    const snapshot = window.eval(BROWSER_SNAPSHOT_SCRIPT) as {
+      elements: Array<{ ariaLabel?: string; hermesRef?: string; role?: string; tag: string }>
+      url: string
+    }
+    const sendButton = snapshot.elements.find(element => element.ariaLabel === '发送')
+
+    expect(sendButton).toMatchObject({
+      ariaLabel: '发送',
+      hermesRef: expect.any(String),
+      role: 'button',
+      tag: 'svg'
+    })
+
+    const result = (await window.eval(
+      browserActionScript({
+        expectedUrl: snapshot.url,
+        kind: 'click',
+        target: sendButton
+      })
+    )) as { ok: boolean; target?: { ariaLabel?: string; role?: string } }
+
+    expect(result).toMatchObject({
+      ok: true,
+      target: { ariaLabel: '发送', role: 'button' }
+    })
+  })
+
+  it('dispatches a complete mouse sequence for pointer-driven controls', async () => {
+    document.body.innerHTML = '<div data-hermes-browser-ref="send-control"><svg></svg></div>'
+    const control = document.querySelector('div') as HTMLDivElement
+    const events: string[] = []
+    for (const eventName of ['mousedown', 'mouseup', 'click']) {
+      control.addEventListener(eventName, () => events.push(eventName))
+    }
+
+    const result = (await window.eval(
+      browserActionScript({ kind: 'click', target: { hermesRef: 'send-control' } })
+    )) as { ok: boolean }
+
+    expect(result.ok).toBe(true)
+    expect(events).toEqual(['mousedown', 'mouseup', 'click'])
+  })
+
+  it('bounds computed-style scanning on DOM-heavy pages', () => {
+    document.body.innerHTML = Array.from({ length: 5000 }, (_, index) => `<div>item ${index}</div>`).join('')
+    const getComputedStyle = vi.spyOn(window, 'getComputedStyle')
+
+    window.eval(BROWSER_SNAPSHOT_SCRIPT)
+
+    expect(getComputedStyle.mock.calls.length).toBeLessThanOrEqual(3000)
+  })
+
+  it('snapshots and edits plaintext-only contenteditable composers as textboxes', async () => {
+    document.body.innerHTML = '<div contenteditable="plaintext-only" data-placeholder="与大家互动一下..."></div>'
+
+    const snapshot = window.eval(BROWSER_SNAPSHOT_SCRIPT) as {
+      elements: Array<{ hermesRef?: string; placeholder?: string; role?: string; tag: string }>
+      url: string
+    }
+
+    const composer = snapshot.elements.find(element => element.role === 'textbox')
+
+    expect(composer).toEqual(
+      expect.objectContaining({
+        hermesRef: expect.any(String),
+        placeholder: '与大家互动一下...',
+        role: 'textbox',
+        tag: 'div'
+      })
+    )
+
+    const result = (await window.eval(
+      browserActionScript({
+        expectedUrl: snapshot.url,
+        kind: 'type',
+        target: {
+          hermesRef: composer?.hermesRef,
+          placeholder: composer?.placeholder,
+          role: composer?.role,
+          tag: composer?.tag
+        },
+        text: '测试回复'
+      })
+    )) as { ok: boolean; target?: { role?: string; text?: string } }
+
+    expect(result.ok).toBe(true)
+    expect(result.target).toEqual(expect.objectContaining({ role: 'textbox', text: '测试回复' }))
+    expect(document.querySelector('[contenteditable]')?.textContent).toBe('测试回复')
   })
 })

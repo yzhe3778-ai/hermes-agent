@@ -7,6 +7,7 @@ from tools.browser_tool import BROWSER_TOOL_SCHEMAS, browser_snapshot
 from tools.desktop_browser_tool import (
     DesktopBrowserProtocolError,
     build_desktop_browser_action,
+    desktop_browser_approval_keys,
     desktop_browser_approval_reason,
     execute_desktop_browser_tool,
     normalize_desktop_browser_snapshot,
@@ -220,6 +221,25 @@ def test_douyin_mutations_and_enter_require_approval_but_navigation_links_do_not
         )
         is None
     )
+
+
+def test_desktop_browser_approval_key_is_scoped_to_semantic_target():
+    send = {
+        "expectedUrl": "https://live.douyin.com/123",
+        "kind": "click",
+        "target": {"ariaLabel": "发送", "role": "button", "tag": "svg"},
+    }
+    follow = {
+        "expectedUrl": "https://live.douyin.com/123",
+        "kind": "click",
+        "target": {"text": "关注", "role": "button", "tag": "button"},
+    }
+
+    assert desktop_browser_approval_keys(send) == (
+        "desktop-browser:live.douyin.com:click:发送",
+        "desktop-browser:live.douyin.com:click",
+    )
+    assert desktop_browser_approval_keys(follow)[0] == "desktop-browser:live.douyin.com:click:关注"
 
 
 def test_navigation_preflight_normalizes_public_urls_and_blocks_secret_or_metadata_urls():

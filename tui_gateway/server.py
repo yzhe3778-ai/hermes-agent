@@ -3690,14 +3690,41 @@ def _request_desktop_browser_approval(
         or action.get("kind")
         or "browser action"
     )
-    from urllib.parse import urlsplit
+    from tools.desktop_browser_tool import desktop_browser_approval_keys
 
     try:
+        from urllib.parse import urlsplit
+
         host = urlsplit(str(action.get("expectedUrl") or "")).hostname or "page"
     except ValueError:
         host = "page"
 
-    from tools.approval import _await_gateway_decision
+    exact_key, broad_key = desktop_browser_approval_keys(action)
+
+    from tools.approval import (
+        _YOLO_MODE_FROZEN,
+        _await_gateway_decision,
+        _get_approval_mode,
+        approve_session,
+        is_approved,
+        is_session_yolo_enabled,
+    )
+
+    if (
+        bool(_YOLO_MODE_FROZEN)
+        or is_session_yolo_enabled(session_key)
+        or _get_approval_mode() == "off"
+    ):
+        return True
+
+    configured_allowlist = set(_load_cfg().get("command_allowlist", []) or [])
+    if (
+        exact_key in configured_allowlist
+        or broad_key in configured_allowlist
+        or is_approved(session_key, exact_key)
+        or is_approved(session_key, broad_key)
+    ):
+        return True
 
     decision = _await_gateway_decision(
         session_key,
@@ -3706,16 +3733,19 @@ def _request_desktop_browser_approval(
             "allow_permanent": False,
             "command": f"Desktop browser {action.get('kind')}: {label} ({host})",
             "description": reason,
-            "pattern_key": f"desktop-browser:{host}:{action.get('kind')}",
-            "pattern_keys": [f"desktop-browser:{host}:{action.get('kind')}"],
+            "pattern_key": exact_key,
+            "pattern_keys": [exact_key],
         },
         surface="desktop_browser",
     )
-    return bool(
+    resolved = bool(
         decision.get("resolved")
         and decision.get("choice")
         and decision.get("choice") != "deny"
     )
+    if resolved and decision.get("choice") in {"session", "always"}:
+        approve_session(session_key, exact_key)
+    return resolved
 
 
 def _get_desktop_browser_write_guard():

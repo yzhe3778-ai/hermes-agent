@@ -1,0 +1,73 @@
+<h2>抖音获客功能，应该放在哪里？</h2>
+<p class="subtitle">下面不是视觉皮肤，而是三种产品结构。点击你更接近的方向；我推荐 B。</p>
+
+<div class="cards">
+  <div class="card" data-choice="a" onclick="toggleSelect(this)">
+    <div class="card-image" style="padding:14px;min-height:260px">
+      <div class="mock-nav">Hermes　企业获客</div>
+      <div style="display:flex;gap:6px;margin:12px 0">
+        <button class="mock-button">企业名单</button>
+        <button class="mock-button">抖音获客</button>
+      </div>
+      <div class="placeholder" style="height:42px">一句话创建任务</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+        <div class="placeholder" style="height:70px">企业搜索任务</div>
+        <div class="placeholder" style="height:70px">抖音评论任务</div>
+      </div>
+      <div class="placeholder" style="height:82px;margin-top:8px">共用审核队列</div>
+    </div>
+    <div class="card-body">
+      <h3>A　塞进现有“企业获客”页</h3>
+      <p>少一个菜单入口，但企业邮件和抖音评论的数据、状态与操作差异很大，页面会迅速变复杂。</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="b" onclick="toggleSelect(this)" style="border-color:#3b82f6">
+    <div class="card-image" style="padding:14px;min-height:260px">
+      <div class="mock-nav">Hermes　抖音获客工作台　<span style="float:right;color:#3b82f6">推荐</span></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;margin:12px 0">
+        <div class="placeholder" style="height:54px">账号已登录</div>
+        <div class="placeholder" style="height:54px">采集器就绪</div>
+        <div class="placeholder" style="height:54px">知识库就绪</div>
+      </div>
+      <div style="display:grid;grid-template-columns:1.15fr .85fr;gap:8px">
+        <div>
+          <div class="placeholder" style="height:54px">关键词与筛选条件</div>
+          <div class="placeholder" style="height:92px;margin-top:8px">评论／直播间候选列表</div>
+        </div>
+        <div>
+          <div class="placeholder" style="height:72px">Hermes Agent</div>
+          <div class="placeholder" style="height:74px;margin-top:8px">回复审核队列</div>
+        </div>
+      </div>
+      <div class="placeholder" style="height:42px;margin-top:8px">内置浏览器：打开目标并核对后执行</div>
+    </div>
+    <div class="card-body">
+      <h3>B　新建“抖音获客”一级页面</h3>
+      <p>界面独立，但复用现有 Lead Agent 的任务、知识库、审批、审计和 Profile 基础设施。采集和发送职责清楚。</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="c" onclick="toggleSelect(this)">
+    <div class="card-image" style="padding:14px;min-height:260px">
+      <div class="mock-nav">Hermes　MediaCrawler</div>
+      <div style="display:grid;grid-template-columns:1fr .55fr;gap:8px;margin-top:12px">
+        <div class="placeholder" style="height:178px">直接嵌入 MediaCrawler WebUI</div>
+        <div>
+          <div class="placeholder" style="height:82px">Agent 对话</div>
+          <div class="placeholder" style="height:88px;margin-top:8px">运行日志</div>
+        </div>
+      </div>
+      <div class="placeholder" style="height:42px;margin-top:8px">导出后再进入浏览器回复</div>
+    </div>
+    <div class="card-body">
+      <h3>C　直接嵌入它已有的 WebUI</h3>
+      <p>原型最快，但体验割裂、状态难统一，而且开源版许可证不允许直接用于商业获客产品。</p>
+    </div>
+  </div>
+</div>
+
+<div class="section" style="margin-top:22px">
+  <div class="label">我目前的判断</div>
+  <p><strong>应该开新页面，但不是重做一套系统。</strong>前端新建“抖音获客”，后端复用现有 Lead Agent 框架；MediaCrawler 只作为可替换的采集适配器，内置浏览器继续负责真实登录与回复。</p>
+</div>
