@@ -84,6 +84,19 @@ MediaCrawler 单独安装、单独启动，Hermes 不复制它的 Cookie，也�
 - 保存格式为小样本 JSON，不能改成无界抓取；
 - Hermes 工作台的采集器 origin 只包含 loopback/HTTPS origin，不含凭据、query 或 fragment。
 
+审核 commit 的抖音搜索实现会把小于 10 的作品上限自动提高到一整页。
+非商业 3 × 20 POC 必须先在独立 checkout 中应用 Hermes 审核过的硬截断补丁：
+
+```bash
+git -C "$MEDIACRAWLER_CHECKOUT" apply --check \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-poc-cap-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-poc-cap-v1.patch
+```
+
+适配器会验证补丁标记与关键截断逻辑；缺失时返回
+`COLLECTOR_VERSION_MISMATCH` 并拒绝启动。即使上游未来异常返回更多数据，导入层仍会再次限制为任务声明的作品数和每作品评论数。
+
 在“抖音获客”工作台创建任务时固定使用：
 
 ```text

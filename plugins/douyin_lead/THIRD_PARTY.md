@@ -8,9 +8,13 @@
 - Contract review date: 2026-07-18
 - License: [NON-COMMERCIAL LEARNING LICENSE 1.1](https://github.com/NanmiCoder/MediaCrawler/blob/0625e01a6bc717a3fc9c96d3dac7fb8957043838/LICENSE)
 
-Hermes does not vendor, modify, link, or redistribute MediaCrawler source. The
+Hermes does not vendor, link, or redistribute MediaCrawler source. The
 `mediacrawler.py` adapter sends bounded requests to a separately installed
-sidecar and converts its public output into Hermes-owned domain records.
+sidecar and converts its public output into Hermes-owned domain records. For
+the non-commercial 3 × 20 POC only, Hermes ships a small reviewed source patch
+at [`patches/mediacrawler-poc-cap-v1.patch`](./patches/mediacrawler-poc-cap-v1.patch).
+The upstream Douyin search implementation otherwise raises every limit below
+10 to a full search page and can persist more works than the requested POC.
 
 ### Reviewed WebUI API contract
 
@@ -50,6 +54,10 @@ Used endpoints:
    checkout sets it to `False` and retains a platform-specific `USER_DATA_DIR`.
 6. The Douyin store emits anonymized creator hashes and masked nicknames. Hermes
    preserves those privacy properties and does not attempt to recover raw IDs.
+7. The reviewed upstream search loop forces `CRAWLER_MAX_NOTES_COUNT` to at
+   least 10. An unlicensed Hermes adapter therefore refuses to start unless the
+   reviewed POC cap patch is present. The adapter independently truncates
+   imported works and comments as a second boundary.
 
 ### Commercial gate
 

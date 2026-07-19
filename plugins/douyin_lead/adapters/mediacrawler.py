@@ -11,6 +11,7 @@ import ipaddress
 import re
 import subprocess
 import uuid
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -27,6 +28,7 @@ from .collector import (
     ExternalRun,
     ExternalRunStatus,
     LogPage,
+    RawComment,
     RawRecord,
     raw_record_from_mapping,
 )
@@ -34,6 +36,7 @@ from .collector import (
 
 TESTED_MEDIACRAWLER_COMMIT = "0625e01a6bc717a3fc9c96d3dac7fb8957043838"
 MAX_UPSTREAM_RECORDS = 10_000
+POC_CAP_PATCH_MARKER = "HERMES_POC_CAP_PATCH_V1"
 
 
 def _now() -> str:
@@ -47,6 +50,7 @@ class CheckoutVerification:
     message: str
     profile_dir: str | None
     error_code: str | None = None
+    poc_cap_enforced: bool = False
 
 
 def _git_head(checkout: Path) -> str | None:
@@ -147,11 +151,32 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
             None,
             "COLLECTOR_PROFILE_NOT_ISOLATED",
         )
+
+    poc_cap_enforced = False
+    try:
+        core_path = (root / "media_platform" / "douyin" / "core.py").resolve(strict=True)
+        core_path.relative_to(root)
+        if core_path.stat().st_size > 2_000_000:
+            raise ValueError("Douyin crawler source is unexpectedly large")
+        core_source = core_path.read_text(encoding="utf-8")
+        poc_cap_enforced = all(
+            marker in core_source
+            for marker in (
+                POC_CAP_PATCH_MARKER,
+                "remaining_notes = config.CRAWLER_MAX_NOTES_COUNT",
+                "while remaining_notes > 0:",
+                'for post_item in posts_res.get("data")[:remaining_notes]:',
+            )
+        )
+    except (OSError, UnicodeError, ValueError):
+        poc_cap_enforced = False
+
     return CheckoutVerification(
         True,
         commit,
         "Reviewed commit and dedicated crawler profile are configured",
         f"browser_data/cdp_{profile_name}",
+        poc_cap_enforced=poc_cap_enforced,
     )
 
 
@@ -249,6 +274,14 @@ class MediaCrawlerAdapter:
             if raise_on_error:
                 raise error
             return CollectorHealth(False, str(error), verification.commit)
+        if not self.commercial_use_authorized and not verification.poc_cap_enforced:
+            error = MediaCrawlerAdapterError(
+                "COLLECTOR_VERSION_MISMATCH",
+                "MediaCrawler checkout is missing the reviewed Hermes POC cap patch",
+            )
+            if raise_on_error:
+                raise error
+            return CollectorHealth(False, str(error), verification.commit)
         try:
             payload = self._request_json("GET", "/api/health")
             if payload.get("status") != "ok":
@@ -266,6 +299,11 @@ class MediaCrawlerAdapter:
             raise MediaCrawlerAdapterError(
                 verification.error_code or "COLLECTOR_PROFILE_NOT_ISOLATED",
                 verification.message,
+            )
+        if not self.commercial_use_authorized and not verification.poc_cap_enforced:
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_VERSION_MISMATCH",
+                "MediaCrawler checkout is missing the reviewed Hermes POC cap patch",
             )
         if self._active_run_id:
             active = self._runs[self._active_run_id]
@@ -381,6 +419,9 @@ class MediaCrawlerAdapter:
         run = self._run(external_run_id)
         if self.status(run.id).state != "completed":
             raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler run is not complete")
+        allowed_work_ids: set[str] = set()
+        seen_comment_ids: set[str] = set()
+        comments_per_work: dict[str, int] = defaultdict(int)
         current_files = self._list_data_files()
         ordered = sorted(
             current_files,
@@ -414,11 +455,30 @@ class MediaCrawlerAdapter:
                 candidate = dict(raw)
                 candidate["record_type"] = record_type
                 try:
-                    yield raw_record_from_mapping(candidate)
+                    record = raw_record_from_mapping(candidate)
                 except ValueError as exc:
                     raise MediaCrawlerAdapterError(
                         "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler emitted an invalid Douyin record"
                     ) from exc
+                if record_type == "content":
+                    if record.platform_item_id in allowed_work_ids:
+                        continue
+                    if len(allowed_work_ids) >= run.spec.works_limit:
+                        continue
+                    allowed_work_ids.add(record.platform_item_id)
+                    yield record
+                    continue
+
+                comment = cast(RawComment, record)
+                if comment.platform_item_id not in allowed_work_ids:
+                    continue
+                if comment.platform_comment_id in seen_comment_ids:
+                    continue
+                if comments_per_work[comment.platform_item_id] >= run.spec.comments_per_work:
+                    continue
+                seen_comment_ids.add(comment.platform_comment_id)
+                comments_per_work[comment.platform_item_id] += 1
+                yield comment
 
     def _list_data_files(self) -> list[_DataFile]:
         payload = self._request_json(

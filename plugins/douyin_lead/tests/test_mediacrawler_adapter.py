@@ -25,6 +25,7 @@ def _verified_checkout() -> CheckoutVerification:
         commit=TESTED_COMMIT,
         message="isolated profile verified",
         profile_dir="browser_data/cdp_dy_user_data_dir",
+        poc_cap_enforced=True,
     )
 
 
@@ -34,6 +35,36 @@ class FakeMediaCrawlerServer:
         self.start_payload: dict[str, Any] | None = None
         self.stop_calls = 0
         self.data_list_calls = 0
+        self.content_records: list[dict[str, Any]] = [
+            {"aweme_id": "old-work", "aweme_url": "https://www.douyin.com/video/old-work"},
+            {
+                "aweme_id": "work-1",
+                "aweme_url": "https://www.douyin.com/video/work-1",
+                "title": "木门怎么选",
+                "creator_hash": "creator-hash",
+                "nickname": "创***者",
+                "create_time": 1752796800,
+            },
+        ]
+        self.comment_records: list[dict[str, Any]] = [
+            {"comment_id": "old-comment", "aweme_id": "old-work", "content": "old"},
+            {
+                "comment_id": "comment-1",
+                "aweme_id": "work-1",
+                "content": "想了解环保等级",
+                "creator_hash": "viewer-hash-1",
+                "nickname": "用***户",
+                "create_time": 1752796810,
+            },
+            {
+                "comment_id": "comment-2",
+                "aweme_id": "work-1",
+                "content": "可以做全屋方案吗",
+                "creator_hash": "viewer-hash-2",
+                "nickname": "另***人",
+                "create_time": 1752796820,
+            },
+        ]
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -80,14 +111,14 @@ class FakeMediaCrawlerServer:
                             "path": "douyin/json/search_contents_2026-07-18.json",
                             "size": 100,
                             "modified_at": 1,
-                            "record_count": 2 if after_run else 1,
+                            "record_count": len(self.content_records) if after_run else 1,
                         },
                         {
                             "name": "search_comments_2026-07-18.json",
                             "path": "douyin/json/search_comments_2026-07-18.json",
                             "size": 200,
                             "modified_at": 1,
-                            "record_count": 3 if after_run else 1,
+                            "record_count": len(self.comment_records) if after_run else 1,
                         },
                     ]
                 },
@@ -96,44 +127,16 @@ class FakeMediaCrawlerServer:
             return httpx.Response(
                 200,
                 json={
-                    "data": [
-                        {"aweme_id": "old-work", "aweme_url": "https://www.douyin.com/video/old-work"},
-                        {
-                            "aweme_id": "work-1",
-                            "aweme_url": "https://www.douyin.com/video/work-1",
-                            "title": "木门怎么选",
-                            "creator_hash": "creator-hash",
-                            "nickname": "创***者",
-                            "create_time": 1752796800,
-                        },
-                    ],
-                    "total": 2,
+                    "data": self.content_records,
+                    "total": len(self.content_records),
                 },
             )
         if path.endswith("search_comments_2026-07-18.json"):
             return httpx.Response(
                 200,
                 json={
-                    "data": [
-                        {"comment_id": "old-comment", "aweme_id": "old-work", "content": "old"},
-                        {
-                            "comment_id": "comment-1",
-                            "aweme_id": "work-1",
-                            "content": "想了解环保等级",
-                            "creator_hash": "viewer-hash-1",
-                            "nickname": "用***户",
-                            "create_time": 1752796810,
-                        },
-                        {
-                            "comment_id": "comment-2",
-                            "aweme_id": "work-1",
-                            "content": "可以做全屋方案吗",
-                            "creator_hash": "viewer-hash-2",
-                            "nickname": "另***人",
-                            "create_time": 1752796820,
-                        },
-                    ],
-                    "total": 3,
+                    "data": self.comment_records,
+                    "total": len(self.comment_records),
                 },
             )
         return httpx.Response(404, json={"detail": "missing"})
@@ -227,6 +230,71 @@ def test_unlicensed_adapter_enforces_poc_cap(adapter: MediaCrawlerAdapter) -> No
     with pytest.raises(MediaCrawlerAdapterError) as too_large:
         adapter.start(CollectionSpec(keywords=("测试",), works_limit=4, comments_per_work=20, poc=True))
     assert too_large.value.code == "LICENSE_NOT_AUTHORIZED"
+
+
+def test_unlicensed_adapter_requires_reviewed_poc_cap_patch(fake_server: FakeMediaCrawlerServer) -> None:
+    client = httpx.Client(
+        base_url="http://127.0.0.1:8080",
+        transport=httpx.MockTransport(fake_server),
+    )
+    adapter = MediaCrawlerAdapter(
+        "http://127.0.0.1:8080",
+        client=client,
+        checkout_verifier=lambda: CheckoutVerification(
+            True,
+            TESTED_COMMIT,
+            "isolated but unpatched",
+            "browser_data/cdp_dy_user_data_dir",
+        ),
+    )
+
+    assert adapter.health().ready is False
+    with pytest.raises(MediaCrawlerAdapterError) as error:
+        adapter.start(_spec())
+
+    assert error.value.code == "COLLECTOR_VERSION_MISMATCH"
+    assert fake_server.start_payload is None
+
+
+def test_iter_records_hard_caps_oversized_upstream_output(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    fake_server.content_records = [
+        {"aweme_id": "old-work", "aweme_url": "https://www.douyin.com/video/old-work"},
+        *[
+            {
+                "aweme_id": f"work-{work_index}",
+                "aweme_url": f"https://www.douyin.com/video/work-{work_index}",
+            }
+            for work_index in range(1, 5)
+        ],
+    ]
+    fake_server.comment_records = [
+        {"comment_id": "old-comment", "aweme_id": "old-work", "content": "old"},
+        *[
+            {
+                "comment_id": f"comment-{work_index}-{comment_index}",
+                "aweme_id": f"work-{work_index}",
+                "content": f"comment {comment_index}",
+            }
+            for work_index in range(1, 5)
+            for comment_index in range(1, 26)
+        ],
+    ]
+
+    run = adapter.start(_spec())
+    fake_server.status = "idle"
+    records = list(adapter.iter_records(run.id))
+
+    contents = [record for record in records if isinstance(record, RawContentItem)]
+    comments = [record for record in records if isinstance(record, RawComment)]
+    assert [record.platform_item_id for record in contents] == ["work-1", "work-2", "work-3"]
+    assert len(comments) == 60
+    assert {record.platform_item_id for record in comments} == {"work-1", "work-2", "work-3"}
+    assert all(
+        sum(record.platform_item_id == work_id for record in comments) == 20
+        for work_id in {"work-1", "work-2", "work-3"}
+    )
 
 
 def test_unverified_checkout_blocks_start(fake_server: FakeMediaCrawlerServer) -> None:
@@ -355,6 +423,16 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
         'CDP_CONNECT_EXISTING = False\nUSER_DATA_DIR = "%s_user_data_dir"\n',
         encoding="utf-8",
     )
+    core_path = checkout / "media_platform" / "douyin" / "core.py"
+    core_path.parent.mkdir(parents=True)
+    core_path.write_text(
+        "# HERMES_POC_CAP_PATCH_V1\n"
+        "remaining_notes = config.CRAWLER_MAX_NOTES_COUNT\n"
+        "while remaining_notes > 0:\n"
+        '    for post_item in posts_res.get("data")[:remaining_notes]:\n'
+        "        pass\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(
         "plugins.douyin_lead.adapters.mediacrawler._git_head",
         lambda _checkout: TESTED_COMMIT,
@@ -363,6 +441,7 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
     verified = inspect_mediacrawler_checkout(checkout)
     assert verified.ready is True
     assert verified.profile_dir == "browser_data/cdp_dy_user_data_dir"
+    assert verified.poc_cap_enforced is True
 
     (config_dir / "base_config.py").write_text(
         'CDP_CONNECT_EXISTING = True\nUSER_DATA_DIR = "%s_user_data_dir"\n',
