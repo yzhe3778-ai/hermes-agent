@@ -279,6 +279,7 @@ describe('DouyinLeadAgentView', () => {
     expect(listReplyActions).toHaveBeenCalledWith({ limit: 50 })
     expect(startJob).not.toHaveBeenCalled()
     expect(ensureProfile).toHaveBeenCalledOnce()
+    expect(ensureProfile).toHaveBeenCalledWith()
     expect(onLaunchAgent).not.toHaveBeenCalled()
   })
 

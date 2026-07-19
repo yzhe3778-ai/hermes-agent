@@ -130,7 +130,7 @@ export function DouyinLeadAgentView({
   const [actionError, setActionError] = useState('')
 
   const profileQuery = useQuery({
-    queryFn: ensureProfile,
+    queryFn: () => ensureProfile(),
     queryKey: QUERY_KEYS.profile,
     staleTime: Number.POSITIVE_INFINITY
   })
