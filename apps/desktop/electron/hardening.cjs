@@ -67,20 +67,18 @@ function hardenWebviewAttachment(event, webPreferences = {}, params = {}) {
   delete webPreferences.preload
   delete webPreferences.preloadURL
   for (const key of Object.keys(params)) {
-    if (key.toLowerCase() === 'preload' || key.toLowerCase() === 'preloadurl') {
+    const normalizedKey = key.toLowerCase()
+    if (normalizedKey === 'preload' || normalizedKey === 'preloadurl' || normalizedKey === 'allowpopups') {
       delete params[key]
     }
   }
 
   const partition = typeof params.partition === 'string' ? params.partition : ''
   const src = typeof params.src === 'string' && params.src ? params.src : 'about:blank'
-  const hasAllowPopups = Object.keys(params).some(key => key.toLowerCase() === 'allowpopups')
 
   let reason = null
   if (!isHermesGuestPartition(partition)) {
     reason = 'partition-not-allowed'
-  } else if (hasAllowPopups) {
-    reason = 'popups-not-allowed'
   } else if (!isAllowedGuestNavigationUrl(src, partition)) {
     reason = 'navigation-not-allowed'
   }

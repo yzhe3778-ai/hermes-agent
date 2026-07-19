@@ -94,6 +94,7 @@ test('will-attach hardening forces sandbox isolation and rejects unsafe guest pa
     webviewTag: true
   }
   const safeParams = {
+    allowpopups: '',
     partition: 'persist:hermes-browser-douyin',
     preload: '/tmp/unknown-preload.cjs',
     preloadURL: 'file:///tmp/unknown-preload.cjs',
@@ -120,10 +121,10 @@ test('will-attach hardening forces sandbox isolation and rejects unsafe guest pa
   assert.equal('preloadURL' in safePreferences, false)
   assert.equal('preload' in safeParams, false)
   assert.equal('preloadURL' in safeParams, false)
+  assert.equal('allowpopups' in safeParams, false)
 
   for (const params of [
     { partition: 'persist:evil', src: 'https://www.douyin.com/' },
-    { allowpopups: '', partition: 'persist:hermes-browser', src: 'https://www.douyin.com/' },
     { partition: 'persist:hermes-browser', src: 'file:///tmp/secret' }
   ]) {
     let prevented = false

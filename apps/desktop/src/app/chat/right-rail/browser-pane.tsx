@@ -650,7 +650,6 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     const webview = document.createElement('webview') as BrowserWebview
     webview.className = 'flex h-full w-full flex-1 bg-white dark:bg-black'
     webview.setAttribute('partition', browserPartition(activeGatewayProfile, sessionId))
-    webview.setAttribute('src', initialUrl)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
 
     const onNavigate = (event: Event) => {
@@ -739,6 +738,9 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     webview.addEventListener('page-title-updated', onTitle)
     host.appendChild(webview)
     webviewRef.current = webview
+    // Electron upgrades <webview> into a guest only after it is connected.
+    // Assigning src before append can leave the guest parked at about:blank.
+    webview.setAttribute('src', initialUrl)
 
     return () => {
       webviewDomReadyRef.current = false

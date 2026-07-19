@@ -85,6 +85,26 @@ describe('BrowserPane', () => {
     expect(otherProfileWebview?.getAttribute('partition')).toBe('persist:hermes-browser-session%20%2F%20%E4%BA%8C')
   })
 
+  it('attaches the Electron webview before assigning its initial URL', () => {
+    const originalSetAttribute = HTMLElement.prototype.setAttribute
+    const srcAssignmentConnectionStates: boolean[] = []
+
+    const setAttributeSpy = vi
+      .spyOn(HTMLElement.prototype, 'setAttribute')
+      .mockImplementation(function (this: HTMLElement, name: string, value: string) {
+        if (this.tagName === 'WEBVIEW' && name === 'src') {
+          srcAssignmentConnectionStates.push(this.isConnected)
+        }
+
+        return originalSetAttribute.call(this, name, value)
+      })
+
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    setAttributeSpy.mockRestore()
+    expect(srcAssignmentConnectionStates).toEqual([true])
+  })
+
   it('promotes a provisional draft partition to the first real profile session', () => {
     window.localStorage.setItem(
       'hermes.desktop.browserPartitionProfileSeeds.v2',
