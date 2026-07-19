@@ -117,6 +117,51 @@ describe('BrowserPane', () => {
     expect(document.querySelector('webview')?.getAttribute('src')).toBe('https://example.com/')
   })
 
+  it('does not call Electron WebView methods before dom-ready', () => {
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    const webview = document.querySelector('webview') as HTMLElement & {
+      getURL?: ReturnType<typeof vi.fn>
+      loadURL?: ReturnType<typeof vi.fn>
+    }
+
+    const notReadyError = new Error(
+      'The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.'
+    )
+
+    let ready = false
+
+    webview.getURL = vi.fn(() => {
+      if (!ready) {
+        throw notReadyError
+      }
+
+      return webview.getAttribute('src') || ''
+    })
+    webview.loadURL = vi.fn((url: string) => {
+      if (!ready) {
+        throw notReadyError
+      }
+
+      webview.setAttribute('src', url)
+    })
+
+    const input = screen.getByLabelText('Browser address')
+
+    fireEvent.change(input, { target: { value: 'douyin.com' } })
+    expect(() => fireEvent.submit(input.closest('form')!)).not.toThrow()
+    expect(webview.loadURL).not.toHaveBeenCalled()
+    expect(webview.getURL).not.toHaveBeenCalled()
+    expect(webview.getAttribute('src')).toBe('https://douyin.com/')
+
+    ready = true
+    act(() => webview.dispatchEvent(new Event('dom-ready')))
+    fireEvent.change(input, { target: { value: 'live.douyin.com' } })
+    fireEvent.submit(input.closest('form')!)
+
+    expect(webview.loadURL).toHaveBeenCalledWith('https://live.douyin.com/')
+  })
+
   it('updates the address and store when the webview navigates', () => {
     setBrowserSessionState('session-1', { url: 'https://example.com' })
     render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
@@ -137,6 +182,7 @@ describe('BrowserPane', () => {
     const webview = document.querySelector('webview') as HTMLElement & { reload?: () => void }
     webview.reload = vi.fn()
 
+    act(() => webview.dispatchEvent(new Event('dom-ready')))
     act(() => driveBrowser({ action: 'reload' }))
 
     expect(webview.reload).toHaveBeenCalled()
@@ -480,6 +526,7 @@ describe('BrowserPane', () => {
     const webview = document.querySelector('webview') as HTMLElement & {
       executeJavaScript?: ReturnType<typeof vi.fn>
     }
+
     webview.executeJavaScript = vi.fn().mockResolvedValue({
       action: 'douyinReply',
       actionId: 'action-reply-1',

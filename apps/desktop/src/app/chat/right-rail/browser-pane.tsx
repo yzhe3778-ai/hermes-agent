@@ -218,12 +218,31 @@ function BrowserLoadError({ error, onRetry }: { error: BrowserLoadErrorState; on
   )
 }
 
-function navigateWebview(webview: BrowserWebview | null, url: string) {
+function webviewIsReady(
+  webview: BrowserWebview | null,
+  domReady: boolean,
+): webview is BrowserWebview {
+  return Boolean(webview?.isConnected && domReady)
+}
+
+function readWebviewUrl(webview: BrowserWebview | null, fallback: string, domReady: boolean) {
+  if (webviewIsReady(webview, domReady) && webview?.getURL) {
+    return webview.getURL() || fallback
+  }
+
+  return webview?.getAttribute('src') || fallback
+}
+
+function readWebviewTitle(webview: BrowserWebview | null, domReady: boolean) {
+  return webviewIsReady(webview, domReady) ? webview?.getTitle?.() || undefined : undefined
+}
+
+function navigateWebview(webview: BrowserWebview | null, url: string, domReady: boolean) {
   if (!webview) {
     return
   }
 
-  if (webview.loadURL) {
+  if (webviewIsReady(webview, domReady) && webview.loadURL) {
     webview.loadURL(url)
   } else {
     webview.setAttribute('src', url)
@@ -337,6 +356,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
   const browserState = useStore($browserCurrentState)
   const driveCommand = useStore($browserDriveCommand)
   const webviewRef = useRef<BrowserWebview | null>(null)
+  const webviewDomReadyRef = useRef(false)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const lastHandledDriveCommandIdRef = useRef(0)
   const lastRequestedUrlRef = useRef(browserState.url)
@@ -357,8 +377,9 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
 
   const updateNavigationState = useCallback(() => {
     const webview = webviewRef.current
-    const nextCanGoBack = Boolean(webview?.canGoBack?.())
-    const nextCanGoForward = Boolean(webview?.canGoForward?.())
+    const ready = webviewIsReady(webview, webviewDomReadyRef.current)
+    const nextCanGoBack = Boolean(ready && webview?.canGoBack?.())
+    const nextCanGoForward = Boolean(ready && webview?.canGoForward?.())
 
     setCanGoBack(nextCanGoBack)
     setCanGoForward(nextCanGoForward)
@@ -377,7 +398,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
       setLoadError(null)
       setBrowserSessionState(sessionId, { url })
       publishBrowserState({ loading: true, url })
-      navigateWebview(webviewRef.current, url)
+      navigateWebview(webviewRef.current, url, webviewDomReadyRef.current)
     },
     [publishBrowserState, sessionId]
   )
@@ -385,7 +406,11 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
   const reload = useCallback(() => {
     setLoadError(null)
     publishBrowserState({ loading: true })
-    webviewRef.current?.reload?.()
+    const webview = webviewRef.current
+
+    if (webviewIsReady(webview, webviewDomReadyRef.current)) {
+      webview?.reload?.()
+    }
   }, [publishBrowserState])
 
   const completeSnapshotRequest = useCallback(
@@ -551,7 +576,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
           ok: false,
           sessionId,
           status: 'error',
-          url: webview?.getURL?.() || currentUrl
+          url: readWebviewUrl(webview, currentUrl, webviewDomReadyRef.current)
         }
       }
 
@@ -563,7 +588,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
   const toggleDevTools = useCallback(() => {
     const webview = webviewRef.current
 
-    if (!webview?.openDevTools) {
+    if (!webviewIsReady(webview, webviewDomReadyRef.current) || !webview?.openDevTools) {
       return
     }
 
@@ -603,11 +628,12 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     setCurrentUrl(browserState.url)
     setLoadError(null)
 
-    const webviewUrl = webviewRef.current?.getURL?.()
+    const webview = webviewRef.current
+    const webviewUrl = readWebviewUrl(webview, browserState.url, webviewDomReadyRef.current)
 
     if (webviewUrl !== browserState.url && lastRequestedUrlRef.current !== browserState.url) {
       lastRequestedUrlRef.current = browserState.url
-      navigateWebview(webviewRef.current, browserState.url)
+      navigateWebview(webview, browserState.url, webviewDomReadyRef.current)
     }
   }, [browserState.url, sessionId])
 
@@ -619,6 +645,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     }
 
     host.replaceChildren()
+    webviewDomReadyRef.current = false
     const initialUrl = $browserCurrentState.get().url
     const webview = document.createElement('webview') as BrowserWebview
     webview.className = 'flex h-full w-full flex-1 bg-white dark:bg-black'
@@ -628,20 +655,25 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
 
     const onNavigate = (event: Event) => {
       const detail = event as Event & { url?: string }
-      const url = normalizeBrowserUrl(detail.url || webview.getURL?.() || initialUrl)
+
+      const url = normalizeBrowserUrl(
+        detail.url || readWebviewUrl(webview, initialUrl, webviewDomReadyRef.current)
+      )
+
+      const title = readWebviewTitle(webview, webviewDomReadyRef.current)
 
       lastRequestedUrlRef.current = url
       setLoadError(null)
       setCurrentUrl(url)
       setAddressValue(url)
-      setBrowserSessionState(sessionId, { title: webview.getTitle?.() || undefined, url })
+      setBrowserSessionState(sessionId, { title, url })
       const navState = updateNavigationState()
-      publishBrowserState({ ...navState, loading: false, title: webview.getTitle?.() || undefined, url })
+      publishBrowserState({ ...navState, loading: false, title, url })
     }
 
     const onTitle = (event: Event) => {
       const detail = event as Event & { title?: string }
-      const title = detail.title || webview.getTitle?.() || ''
+      const title = detail.title || readWebviewTitle(webview, webviewDomReadyRef.current) || ''
 
       if (title) {
         setBrowserSessionState(sessionId, { title })
@@ -660,7 +692,8 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
         return
       }
 
-      const url = detail.validatedURL || webview.getURL?.() || lastRequestedUrlRef.current
+      const url =
+        detail.validatedURL || readWebviewUrl(webview, lastRequestedUrlRef.current, webviewDomReadyRef.current)
 
       setLoadError({
         code: detail.errorCode,
@@ -675,7 +708,10 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     const onStart = () => {
       setLoading(true)
       setLoadError(null)
-      publishBrowserState({ loading: true, url: webview.getURL?.() || lastRequestedUrlRef.current })
+      publishBrowserState({
+        loading: true,
+        url: readWebviewUrl(webview, lastRequestedUrlRef.current, webviewDomReadyRef.current)
+      })
     }
 
     const onStop = () => {
@@ -684,11 +720,17 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
       publishBrowserState({
         ...navState,
         loading: false,
-        title: webview.getTitle?.() || undefined,
-        url: webview.getURL?.()
+        title: readWebviewTitle(webview, webviewDomReadyRef.current),
+        url: readWebviewUrl(webview, lastRequestedUrlRef.current, webviewDomReadyRef.current)
       })
     }
 
+    const onDomReady = () => {
+      webviewDomReadyRef.current = true
+      updateNavigationState()
+    }
+
+    webview.addEventListener('dom-ready', onDomReady)
     webview.addEventListener('did-fail-load', onFail)
     webview.addEventListener('did-navigate', onNavigate)
     webview.addEventListener('did-navigate-in-page', onNavigate)
@@ -699,6 +741,8 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     webviewRef.current = webview
 
     return () => {
+      webviewDomReadyRef.current = false
+      webview.removeEventListener('dom-ready', onDomReady)
       webview.removeEventListener('did-fail-load', onFail)
       webview.removeEventListener('did-navigate', onNavigate)
       webview.removeEventListener('did-navigate-in-page', onNavigate)
@@ -744,7 +788,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
 
     const webview = webviewRef.current
 
-    if (!webview) {
+    if (!webviewIsReady(webview, webviewDomReadyRef.current)) {
       return
     }
 
