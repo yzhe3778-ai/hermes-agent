@@ -196,6 +196,26 @@ describe('BrowserPane', () => {
     expect($browserCurrentState.get().url).toBe('https://nousresearch.com/')
   })
 
+  it('ignores in-page navigation from subframes', () => {
+    const gmailUrl = 'https://mail.google.com/mail/u/0/#inbox'
+    setBrowserSessionState('session-1', { url: gmailUrl })
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    const webview = document.querySelector('webview')!
+
+    act(() => {
+      webview.dispatchEvent(
+        Object.assign(new Event('did-navigate-in-page'), {
+          isMainFrame: false,
+          url: 'https://contacts.google.com/widget/hovercard/v/2'
+        })
+      )
+    })
+
+    expect((screen.getByLabelText('Browser address') as HTMLInputElement).value).toBe(gmailUrl)
+    expect($browserCurrentState.get().url).toBe(gmailUrl)
+  })
+
   it('applies drive commands to the live webview', () => {
     render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
 

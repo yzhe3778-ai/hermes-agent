@@ -653,7 +653,11 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
 
     const onNavigate = (event: Event) => {
-      const detail = event as Event & { url?: string }
+      const detail = event as Event & { isMainFrame?: boolean; url?: string }
+
+      if (detail.isMainFrame === false) {
+        return
+      }
 
       const url = normalizeBrowserUrl(
         detail.url || readWebviewUrl(webview, initialUrl, webviewDomReadyRef.current)
