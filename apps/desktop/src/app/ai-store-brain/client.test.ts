@@ -126,25 +126,9 @@ describe('DesktopStoreBrainClient', () => {
       expectedPlanFingerprint: 'fingerprint-3',
       note: '请保留现有草稿并修改'
     })
-    await client.executePlan('plan/a?')
     await client.getExecution('execution/a?')
-    await client.verifyExecution('execution/a?', {
-      authorizationToken: 'one-time-execution-grant',
-      result: {
-        baselineFingerprint: 'fingerprint-1',
-        executionId: 'execution/a?',
-        fieldResults: [{ errorCode: null, field: 'title', status: 'succeeded', verifiedAt: range.to }],
-        idempotencyKey: 'idempotency-1',
-        postWriteContent: snapshot.products[0].content,
-        preWriteContent: snapshot.products[0].content
-      }
-    })
     await client.createRollback('execution/a?')
     await client.retryExecution('execution/a?')
-    await client.verifyManualExecution('execution/a?', {
-      content: snapshot.products[0].content,
-      platformProductId: snapshot.products[0].platformProductId
-    })
     await client.getPatrolSchedule('store/a?')
     await client.updatePatrolSchedule('store/a?', {
       cronExpression: '0 9 * * *',
@@ -162,16 +146,14 @@ describe('DesktopStoreBrainClient', () => {
     await client.getOverview('store-1', range)
 
     const requests = api.mock.calls.map(([request]) => request)
-    expect(requests).toHaveLength(51)
+    expect(requests).toHaveLength(48)
 
     for (const request of requests) {
       expect(request.path.startsWith('/api/plugins/ai-store-brain/')).toBe(true)
       expect(request.profile).toBe('ai-store-brain')
       expect(JSON.stringify(request).toLowerCase()).not.toContain('cookie')
 
-      if (!request.path.includes('/verify')) {
-        expect(JSON.stringify(request).toLowerCase()).not.toContain('token')
-      }
+      expect(JSON.stringify(request).toLowerCase()).not.toContain('token')
     }
 
     expect(requests).toContainEqual({

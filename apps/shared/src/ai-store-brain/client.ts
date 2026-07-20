@@ -14,7 +14,6 @@ import type {
   ListAuditEventsInput,
   ListPeerSamplesInput,
   ListProductsInput,
-  ManualExecutionVerificationInput,
   OptimizationPlan,
   OwnedAsset,
   PatrolReport,
@@ -24,7 +23,6 @@ import type {
   PeerComparison,
   PeerSample,
   PlanExecution,
-  PreparedPlanExecution,
   ProductDiagnosis,
   ProductSummary,
   ProductVersion,
@@ -43,7 +41,6 @@ import type {
   TimeRange,
   UpdateOptimizationPlanInput,
   UpdatePatrolScheduleInput,
-  VerifyExecutionInput,
 } from "./types";
 
 export interface StoreBrainClient {
@@ -64,7 +61,6 @@ export interface StoreBrainClient {
   createPeerSample(input: CreatePeerSampleInput): Promise<PeerSample>;
   createRollback(executionId: EntityId): Promise<OptimizationPlan>;
   deletePatrolSchedule(storeId: EntityId): Promise<boolean>;
-  executePlan(planId: EntityId): Promise<PreparedPlanExecution>;
   getApproval(approvalId: EntityId): Promise<Approval>;
   getAssetTask(taskId: EntityId): Promise<GeneratedAssetTask>;
   getAssetOutput(
@@ -150,12 +146,4 @@ export interface StoreBrainClient {
     input: UpdatePatrolScheduleInput,
   ): Promise<PatrolSchedule>;
   validateOptimizationPlan(planId: EntityId): Promise<OptimizationPlan>;
-  verifyExecution(
-    executionId: EntityId,
-    input: VerifyExecutionInput,
-  ): Promise<PlanExecution>;
-  verifyManualExecution(
-    executionId: EntityId,
-    input: ManualExecutionVerificationInput,
-  ): Promise<PlanExecution>;
 }

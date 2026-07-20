@@ -592,35 +592,6 @@ export interface PlanExecution {
     | "verification_unknown";
 }
 
-export interface StoreBrainExecutionAuthorization {
-  approvalId: EntityId;
-  baseline: OptimizationBaseline;
-  changes: FieldChange[];
-  executionId: EntityId;
-  expiresAt: StoreBrainIsoDateTime;
-  idempotencyKey: string;
-  platformProductId: string;
-  token: string;
-}
-
-export interface PreparedPlanExecution extends PlanExecution {
-  authorization: StoreBrainExecutionAuthorization;
-}
-
-export interface StoreBrainPlatformExecutionResult {
-  baselineFingerprint: string;
-  executionId: EntityId;
-  fieldResults: FieldExecutionResult[];
-  idempotencyKey: string;
-  postWriteContent: ProductContent | null;
-  preWriteContent: ProductContent;
-}
-
-export interface VerifyExecutionInput {
-  authorizationToken: string;
-  result: StoreBrainPlatformExecutionResult;
-}
-
 export interface PatrolSchedule {
   cronExpression: string;
   cronJobId: null | string;
@@ -724,11 +695,6 @@ export interface StoreExperiment {
   };
 }
 
-export interface ManualExecutionVerificationInput {
-  content: ProductContent;
-  platformProductId: string;
-}
-
 export interface PendingReviewVerificationInput {
   executionId: EntityId;
   platformProductId: string;
@@ -770,9 +736,10 @@ export interface StoreBrainSessionBridge {
   cancelCookieImport(importId: string): Promise<boolean>;
   commitCookieImport(importId: string): Promise<StoreBrainConnectionStatus>;
   disconnect(): Promise<StoreBrainConnectionStatus>;
-  executeApprovedPlan(
-    authorization: StoreBrainExecutionAuthorization,
-  ): Promise<StoreBrainPlatformExecutionResult>;
+  executeApprovedPlan(planId: EntityId): Promise<PlanExecution>;
+  verifyManualHandling(
+    input: PendingReviewVerificationInput,
+  ): Promise<PlanExecution>;
   verifyPendingReview(
     input: PendingReviewVerificationInput,
   ): Promise<PlanExecution>;

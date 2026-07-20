@@ -377,6 +377,54 @@ function storeBrainError(code, message) {
   return error
 }
 
+const STORE_BRAIN_API_PREFIX = '/api/plugins/ai-store-brain'
+const STORE_BRAIN_RENDERER_BLOCKED_WRITES = [
+  /^\/api\/plugins\/ai-store-brain\/executions$/,
+  /^\/api\/plugins\/ai-store-brain\/executions\/[^/]+\/(?:authorize|manual-verify|review-verify|verify)$/,
+  /^\/api\/plugins\/ai-store-brain\/scheduled-executions\/claim$/,
+  /^\/api\/plugins\/ai-store-brain\/scheduled-executions\/[^/]+\/complete$/
+]
+
+function containsExecutionSecret(value, parentKey = '', seen = new WeakSet()) {
+  if (!value || typeof value !== 'object') return false
+  if (seen.has(value)) return false
+  seen.add(value)
+  for (const [key, nested] of Object.entries(value)) {
+    const normalizedKey = key.toLowerCase()
+    if (normalizedKey === 'authorizationtoken' || (normalizedKey === 'token' && parentKey === 'authorization')) {
+      return true
+    }
+    if (containsExecutionSecret(nested, normalizedKey, seen)) return true
+  }
+  return false
+}
+
+function storeBrainRendererRequestPath(request) {
+  const rawPath = String(request?.path || '')
+  return rawPath.split(/[?#]/, 1)[0]
+}
+
+function assertStoreBrainRendererApiRequestAllowed(request) {
+  const pathname = storeBrainRendererRequestPath(request)
+  if (!pathname.startsWith(`${STORE_BRAIN_API_PREFIX}/`)) return true
+  const method = String(request?.method || 'GET').toUpperCase()
+  if (
+    containsExecutionSecret(request?.body) ||
+    (method === 'POST' && STORE_BRAIN_RENDERER_BLOCKED_WRITES.some(pattern => pattern.test(pathname)))
+  ) {
+    throw storeBrainError('APPROVAL_REQUIRED', '执行授权与线上验真只允许由 Electron 主进程处理。')
+  }
+  return true
+}
+
+function assertStoreBrainRendererApiResponseAllowed(request, response) {
+  const pathname = storeBrainRendererRequestPath(request)
+  if (pathname.startsWith(`${STORE_BRAIN_API_PREFIX}/`) && containsExecutionSecret(response)) {
+    throw storeBrainError('APPROVAL_REQUIRED', 'AI 店脑服务返回了不应进入页面进程的执行授权。')
+  }
+  return response
+}
+
 function disconnectedStatus(message = '尚未连接抖音来客') {
   return {
     account: null,
@@ -1328,6 +1376,29 @@ async function executeAuthorizedPlan(manager, rawAuthorization, callbacks = {}) 
   return result
 }
 
+async function executeApprovedPlanById(manager, rawPlanId, callbacks = {}) {
+  const planId = String(rawPlanId || '')
+  if (!/^[A-Za-z0-9_-]{6,200}$/.test(planId)) {
+    throw storeBrainError('INVALID_REQUEST', '优化方案编号无效。')
+  }
+  if (typeof callbacks.prepare !== 'function' || typeof callbacks.get !== 'function') {
+    throw storeBrainError('APPROVAL_REQUIRED', '缺少主进程执行准备或结果读取回调。')
+  }
+  const prepared = await callbacks.prepare(planId)
+  if (!prepared?.authorization || typeof prepared.id !== 'string') {
+    throw storeBrainError('APPROVAL_REQUIRED', '后端没有返回可由主进程使用的一次性执行授权。')
+  }
+  if (prepared.authorization.executionId !== prepared.id) {
+    throw storeBrainError('INVALID_REQUEST', '执行授权与执行记录不匹配。')
+  }
+  await executeAuthorizedPlan(manager, prepared.authorization, callbacks)
+  const execution = await callbacks.get(prepared.id)
+  if (!execution || typeof execution !== 'object' || containsExecutionSecret(execution)) {
+    throw storeBrainError('APPROVAL_REQUIRED', '执行结果包含无效或敏感授权数据。')
+  }
+  return execution
+}
+
 async function verifyPendingReviewOnce(manager, rawInput, verifyReview) {
   if (
     !manager ||
@@ -1433,6 +1504,9 @@ module.exports = {
   COOKIE_FILE_MAX_BYTES,
   createAiStoreBrainSessionManager,
   contentFingerprint,
+  assertStoreBrainRendererApiRequestAllowed,
+  assertStoreBrainRendererApiResponseAllowed,
+  executeApprovedPlanById,
   executeAuthorizedPlan,
   isAllowedDouyinNavigation,
   parseCookieFile,

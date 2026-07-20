@@ -12,7 +12,6 @@ import {
   type ListAuditEventsInput,
   type ListPeerSamplesInput,
   type ListProductsInput,
-  type ManualExecutionVerificationInput,
   type OptimizationPlan,
   type OwnedAsset,
   type PatrolReport,
@@ -22,7 +21,6 @@ import {
   type PeerGroup,
   type PeerSample,
   type PlanExecution,
-  type PreparedPlanExecution,
   type ProductDiagnosis,
   type ProductSummary,
   type ProductVersion,
@@ -46,7 +44,6 @@ import {
   type TimeRange,
   type UpdateOptimizationPlanInput,
   type UpdatePatrolScheduleInput,
-  type VerifyExecutionInput
 } from '@hermes/shared'
 
 import { AI_STORE_BRAIN_PROFILE_ID } from './profile'
@@ -158,7 +155,6 @@ export type StoreBrainM0Client = Pick<
   | 'createAssetTask'
   | 'createOptimizationPlan'
   | 'createRollback'
-  | 'executePlan'
   | 'completeExperiment'
   | 'deletePatrolSchedule'
   | 'generatePeerComparison'
@@ -186,8 +182,6 @@ export type StoreBrainM0Client = Pick<
   | 'savePeerGroup'
   | 'updateOptimizationPlan'
   | 'validateOptimizationPlan'
-  | 'verifyExecution'
-  | 'verifyManualExecution'
   | 'updatePatrolSchedule'
 >
 
@@ -380,16 +374,8 @@ export class DesktopStoreBrainClient implements StoreBrainM0Client {
     })
   }
 
-  executePlan(planId: EntityId): Promise<PreparedPlanExecution> {
-    return this.request('/executions', 'POST', { planId })
-  }
-
   getExecution(executionId: EntityId): Promise<PlanExecution> {
     return this.request(`/executions/${resourceId(executionId)}`)
-  }
-
-  verifyExecution(executionId: EntityId, input: VerifyExecutionInput): Promise<PlanExecution> {
-    return this.request(`/executions/${resourceId(executionId)}/verify`, 'POST', input)
   }
 
   createRollback(executionId: EntityId): Promise<OptimizationPlan> {
@@ -398,10 +384,6 @@ export class DesktopStoreBrainClient implements StoreBrainM0Client {
 
   retryExecution(executionId: EntityId): Promise<OptimizationPlan> {
     return this.request(`/executions/${resourceId(executionId)}/retry`, 'POST')
-  }
-
-  verifyManualExecution(executionId: EntityId, input: ManualExecutionVerificationInput): Promise<PlanExecution> {
-    return this.request(`/executions/${resourceId(executionId)}/manual-verify`, 'POST', input)
   }
 
   getPatrolSchedule(storeId: EntityId): Promise<null | PatrolSchedule> {

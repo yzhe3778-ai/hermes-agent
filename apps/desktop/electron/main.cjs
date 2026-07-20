@@ -132,8 +132,10 @@ const {
 } = require('./hardening.cjs')
 const { installHermesGuestHardening, installSessionPermissionPolicy } = require('./browser-session-policy.cjs')
 const {
+  assertStoreBrainRendererApiRequestAllowed,
+  assertStoreBrainRendererApiResponseAllowed,
   createAiStoreBrainSessionManager,
-  executeAuthorizedPlan,
+  executeApprovedPlanById,
   runScheduledExecutionOnce,
   verifyPendingReviewOnce
 } = require('./ai-store-brain-session.cjs')
@@ -834,6 +836,14 @@ let aiStoreBrainScheduleRunning = false
 
 function aiStoreBrainExecutionCallbacks() {
   return {
+    prepare: planId =>
+      requestJsonForProfile('ai-store-brain', '/api/plugins/ai-store-brain/executions', 'POST', { planId }),
+    get: executionId =>
+      requestJsonForProfile(
+        'ai-store-brain',
+        `/api/plugins/ai-store-brain/executions/${encodeURIComponent(executionId)}`,
+        'GET'
+      ),
     authorize: grant =>
       requestJsonForProfile(
         'ai-store-brain',
@@ -6629,6 +6639,7 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles) {
 }
 
 ipcMain.handle('hermes:api', async (_event, request) => {
+  assertStoreBrainRendererApiRequestAllowed(request)
   // Remote-profile session requests would otherwise hit the local primary off
   // each profile's on-disk state.db — fine for local profiles, but a remote
   // profile's sessions live on its remote host, so the UI's IDs 404 (or mutations
@@ -6653,17 +6664,19 @@ ipcMain.handle('hermes:api', async (_event, request) => {
   // session so the cookie attaches automatically. Token/local modes keep using
   // the static session-token header.
   if (connection.authMode === 'oauth') {
-    return fetchJsonViaOauthSession(url, {
+    const response = await fetchJsonViaOauthSession(url, {
       method: request?.method,
       body: request?.body,
       timeoutMs
     })
+    return assertStoreBrainRendererApiResponseAllowed(request, response)
   }
-  return fetchJson(url, connection.token, {
+  const response = await fetchJson(url, connection.token, {
     method: request?.method,
     body: request?.body,
     timeoutMs
   })
+  return assertStoreBrainRendererApiResponseAllowed(request, response)
 })
 
 ipcMain.handle('hermes:notify', (_event, payload) => {
@@ -7129,8 +7142,8 @@ ipcMain.handle('hermes:store-brain:session:status', () => aiStoreBrainSessionMan
 ipcMain.handle('hermes:store-brain:session:open-login', () => aiStoreBrainSessionManager.openLogin())
 ipcMain.handle('hermes:store-brain:session:verify', () => aiStoreBrainSessionManager.verify())
 ipcMain.handle('hermes:store-brain:session:read-snapshot', (_event, input) => aiStoreBrainSessionManager.readSnapshot(input))
-ipcMain.handle('hermes:store-brain:adapter:execute', async (_event, authorization) => {
-  return executeAuthorizedPlan(aiStoreBrainSessionManager, authorization, {
+ipcMain.handle('hermes:store-brain:adapter:execute', async (_event, planId) => {
+  return executeApprovedPlanById(aiStoreBrainSessionManager, planId, {
     ...aiStoreBrainExecutionCallbacks(),
     confirmReviewSubmission: async details => {
       const result = await dialog.showMessageBox(mainWindow, {
@@ -7149,6 +7162,19 @@ ipcMain.handle('hermes:store-brain:adapter:execute', async (_event, authorizatio
       return result.response === 0
     }
   })
+})
+ipcMain.handle('hermes:store-brain:adapter:manual-verify', async (_event, input) => {
+  return verifyPendingReviewOnce(aiStoreBrainSessionManager, input, payload =>
+    requestJsonForProfile(
+      'ai-store-brain',
+      `/api/plugins/ai-store-brain/executions/${encodeURIComponent(payload.executionId)}/manual-verify`,
+      'POST',
+      {
+        content: payload.content,
+        platformProductId: payload.platformProductId
+      }
+    )
+  )
 })
 ipcMain.handle('hermes:store-brain:adapter:verify-review', async (_event, input) => {
   return verifyPendingReviewOnce(aiStoreBrainSessionManager, input, payload =>

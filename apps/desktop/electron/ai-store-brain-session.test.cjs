@@ -11,8 +11,11 @@ const {
   AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER,
   AI_STORE_BRAIN_PREPARE_TITLE_FORM_MARKER,
   AI_STORE_BRAIN_WRITE_TITLE_MARKER,
+  assertStoreBrainRendererApiRequestAllowed,
+  assertStoreBrainRendererApiResponseAllowed,
   contentFingerprint,
   createAiStoreBrainSessionManager,
+  executeApprovedPlanById,
   executeAuthorizedPlan,
   isAllowedDouyinNavigation,
   openTitleEditorScript,
@@ -478,6 +481,128 @@ test('approved title execution checks baseline, uses a one-time grant and re-rea
   assert.deepEqual(order, ['authorize', 'verify'])
   await assert.rejects(
     manager.executeApprovedPlan(authorization, async () => undefined),
+    error => error?.code === 'APPROVAL_REQUIRED'
+  )
+})
+
+test('main-owned execution prepares and consumes the grant without returning it to the renderer', async () => {
+  const authorization = {
+    approvalId: 'approval_main_1',
+    baseline: {
+      content: {
+        benefits: [],
+        coverImageUrl: null,
+        description: '下午茶',
+        priceFen: 8800,
+        tags: [],
+        title: '双人下午茶'
+      },
+      fingerprint: 'unused-by-mock',
+      productId: 'product-local-1'
+    },
+    changes: [{ field: 'title', proposedValue: '杭州双人功夫茶体验' }],
+    executionId: 'execution_main_1',
+    expiresAt: '2026-07-20T00:05:00Z',
+    idempotencyKey: 'a'.repeat(64),
+    platformProductId: 'platform-1',
+    token: 'main-process-secret-grant'.padEnd(48, 'x')
+  }
+  const platformResult = {
+    baselineFingerprint: 'fingerprint-1',
+    executionId: authorization.executionId,
+    fieldResults: [{ errorCode: null, field: 'title', status: 'succeeded', verifiedAt: '2026-07-20T00:00:00Z' }],
+    idempotencyKey: authorization.idempotencyKey,
+    postWriteContent: null,
+    preWriteContent: authorization.baseline.content
+  }
+  const execution = {
+    approvalId: authorization.approvalId,
+    baselineFingerprint: 'fingerprint-1',
+    completedAt: '2026-07-20T00:00:00Z',
+    createdAt: '2026-07-20T00:00:00Z',
+    fieldResults: platformResult.fieldResults,
+    id: authorization.executionId,
+    planId: 'plan-main-1',
+    rollbackOfExecutionId: null,
+    status: 'succeeded'
+  }
+  const order = []
+  const manager = {
+    executeApprovedPlan: async (grant, consume) => {
+      await consume(grant)
+      return platformResult
+    }
+  }
+
+  const returned = await executeApprovedPlanById(manager, execution.planId, {
+    authorize: async grant => {
+      order.push('authorize')
+      assert.equal(grant.token, authorization.token)
+    },
+    get: async executionId => {
+      order.push('get')
+      assert.equal(executionId, execution.id)
+      return execution
+    },
+    prepare: async planId => {
+      order.push('prepare')
+      assert.equal(planId, execution.planId)
+      return { ...execution, authorization, completedAt: null, status: 'queued' }
+    },
+    verify: async (grant, result) => {
+      order.push('verify')
+      assert.equal(grant.token, authorization.token)
+      assert.equal(result.executionId, execution.id)
+    }
+  })
+
+  assert.deepEqual(order, ['prepare', 'authorize', 'verify', 'get'])
+  assert.deepEqual(returned, execution)
+  assert.equal(JSON.stringify(returned).includes(authorization.token), false)
+})
+
+test('renderer API cannot issue, consume or receive an execution grant', () => {
+  const blocked = [
+    { method: 'POST', path: '/api/plugins/ai-store-brain/executions' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/executions/execution-1/authorize' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/executions/execution-1/verify' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/executions/execution-1/manual-verify' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/executions/execution-1/review-verify' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/scheduled-executions/claim' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/scheduled-executions/scheduled-1/complete' },
+    {
+      body: { authorizationToken: 'x'.repeat(48) },
+      method: 'POST',
+      path: '/api/plugins/ai-store-brain/other'
+    }
+  ]
+  for (const request of blocked) {
+    assert.throws(
+      () => assertStoreBrainRendererApiRequestAllowed(request),
+      error => error?.code === 'APPROVAL_REQUIRED'
+    )
+  }
+
+  assert.equal(
+    assertStoreBrainRendererApiRequestAllowed({
+      method: 'GET',
+      path: '/api/plugins/ai-store-brain/executions/execution-1'
+    }),
+    true
+  )
+  assert.equal(
+    assertStoreBrainRendererApiRequestAllowed({
+      method: 'POST',
+      path: '/api/plugins/ai-store-brain/executions/execution-1/rollback'
+    }),
+    true
+  )
+  assert.throws(
+    () =>
+      assertStoreBrainRendererApiResponseAllowed(
+        { method: 'GET', path: '/api/plugins/ai-store-brain/health' },
+        { authorization: { token: 'x'.repeat(48) } }
+      ),
     error => error?.code === 'APPROVAL_REQUIRED'
   )
 })

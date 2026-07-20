@@ -384,11 +384,9 @@ export function PatrolApprovalTab({
         expectedPlanFingerprint: plan.baseline.fingerprint,
         ...(notes[approval.id]?.trim() ? { note: notes[approval.id].trim() } : {})
       })
-      const prepared = await client.executePlan(plan.id)
-      // The main process consumes the grant before clicking the platform and
-      // verifies the result afterwards. The renderer never decides write authority.
-      await sessionBridge.executeApprovedPlan(prepared.authorization)
-      const verified = await client.getExecution(prepared.id)
+      // The main process prepares, consumes and verifies the one-time grant.
+      // The renderer supplies only the approved plan id and never receives a token.
+      const verified = await sessionBridge.executeApprovedPlan(plan.id)
 
       setExecutions(current => ({ ...current, [approval.id]: verified }))
       setApprovals(current => current.map(item => (item.id === approval.id ? { ...item, status: 'consumed' } : item)))
@@ -538,23 +536,9 @@ export function PatrolApprovalTab({
     setError(null)
 
     try {
-      const status = await sessionBridge.verify()
-
-      if (status.state !== 'connected') {
-        throw new Error(status.statusMessage)
-      }
-
-      const snapshot = await sessionBridge.readSnapshot()
-
-      const platformProduct = snapshot.products.find(item => item.platformProductId === product.platformProductId)
-
-      if (!platformProduct) {
-        throw new Error('当前门店重读结果中没有找到该商品。')
-      }
-
-      const verified = await client.verifyManualExecution(execution.id, {
-        content: platformProduct.content,
-        platformProductId: platformProduct.platformProductId
+      const verified = await sessionBridge.verifyManualHandling({
+        executionId: execution.id,
+        platformProductId: product.platformProductId
       })
 
       setExecutions(current => ({ ...current, [execution.approvalId]: verified }))

@@ -78,34 +78,14 @@ const approval: Approval = {
 
 describe('巡店与审批页', () => {
   it('必须明确确认后才用一次性授权执行，并能创建回滚审批', async () => {
-    const authorization = {
-      approvalId: approval.id,
-      baseline: plan.baseline,
-      changes: plan.changes,
-      executionId: 'execution-1',
-      expiresAt: '2026-07-20T00:05:00Z',
-      idempotencyKey: 'a'.repeat(64),
-      platformProductId: product.platformProductId,
-      token: 'one-time-secret-grant'.padEnd(48, 'x')
-    }
-
-    const platformResult = {
-      baselineFingerprint: plan.baseline.fingerprint,
-      executionId: 'execution-1',
-      fieldResults: [
-        { errorCode: null, field: 'title' as const, status: 'succeeded' as const, verifiedAt: capturedAt }
-      ],
-      idempotencyKey: authorization.idempotencyKey,
-      postWriteContent: { ...content, title: '杭州双人功夫茶体验' },
-      preWriteContent: content
-    }
-
     const execution = {
       approvalId: approval.id,
       baselineFingerprint: plan.baseline.fingerprint,
       completedAt: capturedAt,
       createdAt: capturedAt,
-      fieldResults: platformResult.fieldResults,
+      fieldResults: [
+        { errorCode: null, field: 'title' as const, status: 'succeeded' as const, verifiedAt: capturedAt }
+      ],
       id: 'execution-1',
       planId: plan.id,
       rollbackOfExecutionId: null,
@@ -115,14 +95,12 @@ describe('巡店与审批页', () => {
     const client = {
       approveApproval: vi.fn(async () => ({ ...approval, approvedAt: capturedAt, status: 'approved' as const })),
       createRollback: vi.fn(async () => ({ ...plan, id: 'rollback-plan-1', status: 'pending_approval' as const })),
-      executePlan: vi.fn(async () => ({ ...execution, authorization, completedAt: null, status: 'queued' as const })),
-      getExecution: vi.fn(async () => execution),
       getOptimizationPlan: vi.fn(async () => plan),
       listApprovals: vi.fn(async () => ({ items: [approval], nextCursor: null })),
       rejectApproval: vi.fn()
     }
 
-    const sessionBridge = { executeApprovedPlan: vi.fn(async () => platformResult) }
+    const sessionBridge = { executeApprovedPlan: vi.fn(async () => execution) }
 
     render(<PatrolApprovalTab client={client as never} products={[product]} sessionBridge={sessionBridge as never} />)
 
@@ -137,9 +115,8 @@ describe('巡店与审批页', () => {
       approval.id,
       expect.objectContaining({ confirmed: true, expectedPlanFingerprint: plan.baseline.fingerprint })
     )
-    expect(sessionBridge.executeApprovedPlan).toHaveBeenCalledWith(authorization)
-    expect(client.getExecution).toHaveBeenCalledWith('execution-1')
-    expect(screen.queryByText(authorization.token)).toBeNull()
+    expect(sessionBridge.executeApprovedPlan).toHaveBeenCalledWith(plan.id)
+    expect(JSON.stringify(sessionBridge.executeApprovedPlan.mock.calls)).not.toContain('token')
 
     fireEvent.click(screen.getByRole('button', { name: '创建回滚审批' }))
     await waitFor(() => expect(client.createRollback).toHaveBeenCalledWith('execution-1'))
@@ -192,17 +169,6 @@ describe('巡店与审批页', () => {
   })
 
   it('平台异步审核期间只允许重读，在线验真后才开放回滚', async () => {
-    const authorization = {
-      approvalId: approval.id,
-      baseline: plan.baseline,
-      changes: plan.changes,
-      executionId: 'execution-review-1',
-      expiresAt: '2026-07-20T00:05:00Z',
-      idempotencyKey: 'b'.repeat(64),
-      platformProductId: product.platformProductId,
-      token: 'review-secret-grant'.padEnd(48, 'x')
-    }
-
     const pendingExecution = {
       approvalId: approval.id,
       baselineFingerprint: plan.baseline.fingerprint,
@@ -211,7 +177,7 @@ describe('巡店与审批页', () => {
       fieldResults: [
         { errorCode: null, field: 'title' as const, status: 'pending_review' as const, verifiedAt: capturedAt }
       ],
-      id: authorization.executionId,
+      id: 'execution-review-1',
       planId: plan.id,
       rollbackOfExecutionId: null,
       status: 'running' as const
@@ -228,21 +194,12 @@ describe('巡店与审批页', () => {
 
     const client = {
       approveApproval: vi.fn(async () => ({ ...approval, approvedAt: capturedAt, status: 'approved' as const })),
-      executePlan: vi.fn(async () => ({ ...pendingExecution, authorization, status: 'queued' as const })),
-      getExecution: vi.fn(async () => pendingExecution),
       getOptimizationPlan: vi.fn(async () => plan),
       listApprovals: vi.fn(async () => ({ items: [approval], nextCursor: null }))
     }
 
     const sessionBridge = {
-      executeApprovedPlan: vi.fn(async () => ({
-        baselineFingerprint: plan.baseline.fingerprint,
-        executionId: authorization.executionId,
-        fieldResults: pendingExecution.fieldResults,
-        idempotencyKey: authorization.idempotencyKey,
-        postWriteContent: null,
-        preWriteContent: content
-      })),
+      executeApprovedPlan: vi.fn(async () => pendingExecution),
       verifyPendingReview: vi.fn(async () => succeededExecution)
     }
 
@@ -258,12 +215,64 @@ describe('巡店与审批页', () => {
 
     await waitFor(() =>
       expect(sessionBridge.verifyPendingReview).toHaveBeenCalledWith({
-        executionId: authorization.executionId,
+        executionId: pendingExecution.id,
         platformProductId: product.platformProductId
       })
     )
     expect(await screen.findByText(/title: succeeded/)).toBeTruthy()
     expect(screen.getByRole('button', { name: '创建回滚审批' })).toBeTruthy()
+  })
+
+  it('人工处理后的线上快照由主进程读取，Renderer 只传执行与商品编号', async () => {
+    const failedExecution = {
+      approvalId: approval.id,
+      baselineFingerprint: plan.baseline.fingerprint,
+      completedAt: capturedAt,
+      createdAt: capturedAt,
+      fieldResults: [
+        { errorCode: 'PLATFORM_WRITE_FAILED', field: 'title' as const, status: 'failed' as const, verifiedAt: capturedAt }
+      ],
+      id: 'execution-manual-1',
+      planId: plan.id,
+      rollbackOfExecutionId: null,
+      status: 'failed' as const
+    }
+
+    const succeededExecution = {
+      ...failedExecution,
+      fieldResults: [
+        { errorCode: null, field: 'title' as const, status: 'succeeded' as const, verifiedAt: capturedAt }
+      ],
+      status: 'succeeded' as const
+    }
+
+    const client = {
+      approveApproval: vi.fn(async () => ({ ...approval, approvedAt: capturedAt, status: 'approved' as const })),
+      getOptimizationPlan: vi.fn(async () => plan),
+      listApprovals: vi.fn(async () => ({ items: [approval], nextCursor: null }))
+    }
+
+    const sessionBridge = {
+      executeApprovedPlan: vi.fn(async () => failedExecution),
+      verifyManualHandling: vi.fn(async () => succeededExecution)
+    }
+
+    render(<PatrolApprovalTab client={client as never} products={[product]} sessionBridge={sessionBridge as never} />)
+
+    await screen.findByText('双人下午茶')
+    fireEvent.click(screen.getByRole('checkbox', { name: /我已核对字段 Diff/ }))
+    fireEvent.click(screen.getByRole('button', { name: '批准并执行' }))
+    expect(await screen.findByText(/title: failed/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '人工处理后重读' }))
+
+    await waitFor(() =>
+      expect(sessionBridge.verifyManualHandling).toHaveBeenCalledWith({
+        executionId: failedExecution.id,
+        platformProductId: product.platformProductId
+      })
+    )
+    expect(JSON.stringify(sessionBridge.verifyManualHandling.mock.calls)).not.toContain(content.title)
+    expect(await screen.findByText(/title: succeeded/)).toBeTruthy()
   })
 
   it('驳回和请求修改都要求原因，并把批注保存在审批结果中', async () => {
