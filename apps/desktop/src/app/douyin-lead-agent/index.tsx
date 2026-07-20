@@ -1,9 +1,10 @@
-import type {
-  CollectorServiceStatus,
-  CreateCollectionJobInput,
-  DouyinLeadClient,
-  DouyinLeadConfig,
-  DouyinLeadHealth
+import {
+  type CollectorServiceStatus,
+  type CreateCollectionJobInput,
+  type DouyinLeadClient,
+  type DouyinLeadConfig,
+  type DouyinLeadHealth,
+  type ReadinessCheck
 } from '@hermes/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type * as React from 'react'
@@ -24,7 +25,7 @@ import { cn } from '@/lib/utils'
 
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
-import { douyinLeadClient } from './client'
+import { douyinLeadClient, douyinLeadErrorState } from './client'
 import { CollectionResults, downloadCollectionExport } from './collection-results'
 import { type JobCommand, JobsTable } from './jobs-table'
 import { LeadTable } from './lead-table'
@@ -73,6 +74,11 @@ type ReplyActionCommand =
   | { draftId: string; kind: 'prepare' }
   | { actionId: string; kind: 'approve' | 'execute' | 'verify' }
 
+interface WorkspaceActionError {
+  code: string | null
+  message: string
+}
+
 export interface LaunchDouyinLeadAgentRequest {
   cwd: string
   profileId: string
@@ -102,8 +108,26 @@ const AGENT_START_PROMPT =
 const OPERATOR_BROWSER_PROMPT =
   '请打开 Hermes 内置浏览器访问 https://www.douyin.com/，仅用于我手动扫码登录和检查登录状态。不要采集，不要点击发布、发送、关注、点赞或其他外部写操作，打开后等待我确认。'
 
+const COLLECTOR_LOGIN_DATE_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric'
+})
+
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : '抖音获客服务暂时不可用。'
+  return douyinLeadErrorState(error, '抖音获客服务暂时不可用。').message
+}
+
+function workspaceActionError(error: unknown): WorkspaceActionError {
+  return douyinLeadErrorState(error, '抖音获客服务暂时不可用。')
+}
+
+function serviceErrorTitle(collectorBrowserBusy: boolean, actionError: WorkspaceActionError | null): string {
+  if (collectorBrowserBusy) {
+    return '请先退出采集登录浏览器'
+  }
+
+  return actionError ? '操作未完成' : '工作台数据加载失败'
 }
 
 function LicenseBanner({ config, loading }: { config: DouyinLeadConfig | null; loading: boolean }) {
@@ -169,7 +193,11 @@ function collectorStateLabel(status: CollectorServiceStatus | null): string {
 
 function collectorLoginLabel(status: CollectorServiceStatus | null): string {
   if (status?.loginState === 'verified_by_run') {
-    return '登录已验证'
+    return '登录可用（已验证）'
+  }
+
+  if (status?.loginState === 'saved') {
+    return '登录已保存'
   }
 
   if (status?.loginState === 'awaiting_user') {
@@ -183,6 +211,20 @@ function collectorLoginLabel(status: CollectorServiceStatus | null): string {
   return '尚未打开'
 }
 
+function collectorLoginExpiryLabel(expiresAt: string | null | undefined): string | null {
+  if (!expiresAt) {
+    return null
+  }
+
+  const value = new Date(expiresAt)
+
+  if (Number.isNaN(value.getTime())) {
+    return null
+  }
+
+  return COLLECTOR_LOGIN_DATE_FORMATTER.format(value)
+}
+
 function collectorStateVariant(
   status: CollectorServiceStatus | null,
   collectorIdle: boolean
@@ -192,6 +234,26 @@ function collectorStateVariant(
   }
 
   return collectorIdle ? 'default' : 'warn'
+}
+
+function operatorBrowserLabel(check: ReadinessCheck | null): string {
+  if (check?.state === 'ready') {
+    return '操作浏览器已连接'
+  }
+
+  if (check?.code === 'OPERATOR_BROWSER_LOGIN_REQUIRED') {
+    return '等待扫码登录'
+  }
+
+  if (check?.code === 'OPERATOR_BROWSER_NOT_DOUYIN') {
+    return '请打开抖音'
+  }
+
+  if (check?.code === 'OPERATOR_BROWSER_CHECK_INCOMPLETE') {
+    return '正在检查登录'
+  }
+
+  return '操作浏览器未连接'
 }
 
 function ModeOverview({
@@ -216,11 +278,13 @@ function ModeOverview({
   onStartCollector: () => void
 }) {
   const collectorIdle = collectorStatus?.serviceState === 'ready' && collectorStatus.crawlerState === 'idle'
+  const loginExpiresOn = collectorLoginExpiryLabel(collectorStatus?.loginExpiresAt)
 
   const collectorNeedsStart =
     !collectorStatus || ['stopped', 'error'].includes(collectorStatus.serviceState)
 
-  const operatorReady = health?.checks.operatorBrowser.state === 'ready'
+  const operatorCheck = health?.checks.operatorBrowser ?? null
+  const operatorReady = operatorCheck?.state === 'ready'
 
   return (
     <section aria-label="抖音获客两种工作模式" className="grid gap-3 lg:grid-cols-2">
@@ -253,7 +317,22 @@ function ModeOverview({
             <span>独立登录态</span>
             <span>{collectorLoginLabel(collectorStatus)}</span>
           </div>
+          {collectorStatus?.loginMessage && (
+            <p className="border-t border-(--ui-stroke-tertiary) pt-2 leading-5">
+              {collectorStatus.loginMessage}
+              {loginExpiresOn ? ` 当前凭据有效期参考：${loginExpiresOn}。` : ''}
+            </p>
+          )}
         </div>
+        {collectorStatus?.loginBrowserOpen && (
+          <div
+            className="grid gap-1 rounded-lg border border-primary/30 bg-[color-mix(in_srgb,var(--dt-card)_96%,var(--dt-primary)_4%)] px-3 py-2.5 text-xs leading-5 text-(--ui-text-secondary)"
+            role="status"
+          >
+            <strong className="text-(--ui-text-primary)">下一步：完全退出 Google Chrome for Testing</strong>
+            <span>只关闭标签页不够；登录态会保留。完全退出浏览器后，再点击“开始采集”。</span>
+          </div>
+        )}
         <div className="flex flex-wrap gap-2">
           {collectorNeedsStart && (
             <Button
@@ -272,8 +351,16 @@ function ModeOverview({
             size="sm"
           >
             <Codicon name={loginBusy ? 'loading' : 'device-camera'} spinning={loginBusy} />
-            打开采集登录页
+            {collectorStatus?.loginState === 'not_opened' || collectorStatus?.loginState === 'error'
+              ? '扫码登录并保存'
+              : '检查或更换登录'}
           </Button>
+          <p className="basis-full text-xs text-(--ui-text-tertiary)">
+            登录只需完成一次，以后会自动复用；如果登录窗口仍打开，需要先完全退出该浏览器，不能只关闭标签页。
+          </p>
+          <p className="basis-full text-xs text-(--ui-text-tertiary)">
+            本页不依赖“企业获客”的 Docker 服务；MediaCrawler 会由 Hermes 按需启动并连接本机采集端口。
+          </p>
         </div>
       </article>
 
@@ -290,7 +377,7 @@ function ModeOverview({
               </p>
             </div>
           </div>
-          <Badge variant={operatorReady ? 'default' : 'warn'}>{operatorReady ? '操作浏览器已连接' : '等待登录'}</Badge>
+          <Badge variant={operatorReady ? 'default' : 'warn'}>{operatorBrowserLabel(operatorCheck)}</Badge>
         </div>
         <div className="grid gap-1 rounded-lg bg-(--ui-bg-quaternary) px-3 py-2.5 text-xs text-(--ui-text-secondary)">
           <div className="flex items-center justify-between gap-3">
@@ -302,9 +389,18 @@ function ModeOverview({
             <span>草稿审核后逐次批准</span>
           </div>
         </div>
+        {!operatorReady && (
+          <div
+            className="grid gap-1 rounded-lg border border-primary/30 bg-[color-mix(in_srgb,var(--dt-card)_96%,var(--dt-primary)_4%)] px-3 py-2.5 text-xs leading-5 text-(--ui-text-secondary)"
+            role="status"
+          >
+            <strong className="text-(--ui-text-primary)">下一步：打开操作浏览器并停留在抖音页面</strong>
+            <span>{operatorCheck?.message || '登录一次后，Hermes 会继续复用同一份持久化登录态。'}</span>
+          </div>
+        )}
         <Button className="justify-self-start" disabled={operatorBusy} onClick={onOpenOperatorBrowser} size="sm">
           <Codicon name={operatorBusy ? 'loading' : 'browser'} spinning={operatorBusy} />
-          打开操作浏览器
+          {operatorReady ? '查看操作浏览器' : '打开操作浏览器'}
         </Button>
       </article>
     </section>
@@ -334,7 +430,7 @@ export function DouyinLeadAgentView({
 }: DouyinLeadAgentViewProps) {
   const queryClient = useQueryClient()
   const [launching, setLaunching] = useState<null | 'agent' | 'operator'>(null)
-  const [actionError, setActionError] = useState('')
+  const [actionError, setActionError] = useState<WorkspaceActionError | null>(null)
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
 
   const profileQuery = useQuery({
@@ -405,8 +501,8 @@ export function DouyinLeadAgentView({
 
   const createJobMutation = useMutation({
     mutationFn: (input: CreateCollectionJobInput) => client.createJob(input),
-    onError: error => setActionError(errorMessage(error)),
-    onMutate: () => setActionError(''),
+    onError: error => setActionError(workspaceActionError(error)),
+    onMutate: () => setActionError(null),
     onSuccess: invalidateWorkspace
   })
 
@@ -418,8 +514,8 @@ export function DouyinLeadAgentView({
 
       return command === 'start' ? client.startCollectorService() : client.stopCollectorService()
     },
-    onError: error => setActionError(errorMessage(error)),
-    onMutate: () => setActionError(''),
+    onError: error => setActionError(workspaceActionError(error)),
+    onMutate: () => setActionError(null),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.health })
     }
@@ -427,8 +523,8 @@ export function DouyinLeadAgentView({
 
   const collectorLoginMutation = useMutation({
     mutationFn: () => client.openCollectorLogin(),
-    onError: error => setActionError(errorMessage(error)),
-    onMutate: () => setActionError(''),
+    onError: error => setActionError(workspaceActionError(error)),
+    onMutate: () => setActionError(null),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.health })
   })
 
@@ -440,15 +536,15 @@ export function DouyinLeadAgentView({
 
       return command === 'pause' ? client.pauseJob(jobId) : client.cancelJob(jobId)
     },
-    onError: error => setActionError(errorMessage(error)),
-    onMutate: () => setActionError(''),
+    onError: error => setActionError(workspaceActionError(error)),
+    onMutate: () => setActionError(null),
     onSuccess: invalidateWorkspace
   })
 
   const exportJobMutation = useMutation({
     mutationFn: (jobId: string) => client.exportJobResults(jobId),
-    onError: error => setActionError(errorMessage(error)),
-    onMutate: () => setActionError(''),
+    onError: error => setActionError(workspaceActionError(error)),
+    onMutate: () => setActionError(null),
     onSuccess: downloadCollectionExport
   })
 
@@ -464,8 +560,8 @@ export function DouyinLeadAgentView({
 
       return client.rejectDraft(command.draftId)
     },
-    onError: error => setActionError(errorMessage(error)),
-    onMutate: () => setActionError(''),
+    onError: error => setActionError(workspaceActionError(error)),
+    onMutate: () => setActionError(null),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.leads })
   })
 
@@ -491,8 +587,8 @@ export function DouyinLeadAgentView({
 
       await client.verifyReplyAction(command.actionId)
     },
-    onError: error => setActionError(errorMessage(error)),
-    onMutate: () => setActionError(''),
+    onError: error => setActionError(workspaceActionError(error)),
+    onMutate: () => setActionError(null),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: QUERY_KEYS.health }),
@@ -502,7 +598,7 @@ export function DouyinLeadAgentView({
   })
 
   const refresh = async () => {
-    setActionError('')
+    setActionError(null)
 
     if (!profileQuery.data) {
       const profile = await profileQuery.refetch()
@@ -523,7 +619,7 @@ export function DouyinLeadAgentView({
 
   const launchAgent = async (kind: 'agent' | 'operator', prompt: string) => {
     setLaunching(kind)
-    setActionError('')
+    setActionError(null)
 
     try {
       const profile = profileQuery.data ?? (await profileQuery.refetch()).data
@@ -539,7 +635,7 @@ export function DouyinLeadAgentView({
         throw new Error('Hermes 未能打开抖音获客 Agent 会话。')
       }
     } catch (error) {
-      setActionError(errorMessage(error))
+      setActionError(workspaceActionError(error))
     } finally {
       setLaunching(null)
     }
@@ -556,7 +652,8 @@ export function DouyinLeadAgentView({
     leadsQuery.error ||
     replyActionsQuery.error
 
-  const serviceError = actionError || (queryError ? errorMessage(queryError) : '')
+  const serviceError = actionError?.message || (queryError ? errorMessage(queryError) : '')
+  const collectorBrowserBusy = actionError?.code === 'COLLECTOR_BROWSER_BUSY'
 
   const readinessLoading =
     profileQuery.isPending ||
@@ -665,11 +762,15 @@ export function DouyinLeadAgentView({
           {serviceError && (
             <Alert variant="destructive">
               <Codicon name="error" />
-              <AlertTitle>工作台数据加载失败</AlertTitle>
+              <AlertTitle>{serviceErrorTitle(collectorBrowserBusy, actionError)}</AlertTitle>
               <AlertDescription>
-                <p>{serviceError}</p>
+                <p>
+                  {collectorBrowserBusy
+                    ? '登录已经保存。请完全退出 Google Chrome for Testing（只关闭标签页不够），然后重新检查。'
+                    : serviceError}
+                </p>
                 <Button onClick={() => void refresh()} size="inline" variant="textStrong">
-                  重新检查
+                  {collectorBrowserBusy ? '我已退出，重新检查' : '重新检查'}
                 </Button>
               </AlertDescription>
             </Alert>
@@ -729,7 +830,12 @@ export function DouyinLeadAgentView({
           <LeadTable leads={leads} loading={leadsQuery.isPending} />
 
           <div className="grid gap-3 lg:grid-cols-12">
-            <LiveMonitor className="lg:col-span-5" client={client} />
+            <LiveMonitor
+              className="lg:col-span-5"
+              client={client}
+              onOpenOperatorBrowser={() => void openOperatorBrowser()}
+              operatorBrowserCheck={healthQuery.data?.checks.operatorBrowser ?? null}
+            />
             <ReplyReview
               actions={replyActions}
               busyActionKey={replyActionBusyKey ?? null}

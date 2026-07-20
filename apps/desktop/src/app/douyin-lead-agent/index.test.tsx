@@ -1,10 +1,11 @@
-import type {
-  CollectionJob,
-  CollectorServiceStatus,
-  DouyinLeadConfig,
-  DouyinLeadHealth,
-  LeadDetail,
-  ReplyActionResult
+import {
+  type CollectionJob,
+  type CollectorServiceStatus,
+  DouyinLeadApiError,
+  type DouyinLeadConfig,
+  type DouyinLeadHealth,
+  type LeadDetail,
+  type ReplyActionResult
 } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -45,6 +46,9 @@ const onLaunchAgent = vi.fn()
 
 const collectorService: CollectorServiceStatus = {
   crawlerState: 'unknown',
+  loginBrowserOpen: false,
+  loginExpiresAt: null,
+  loginMessage: '尚未保存采集登录。',
   loginState: 'not_opened',
   message: '采集服务未启动。',
   origin: 'http://127.0.0.1:18080',
@@ -344,13 +348,14 @@ describe('DouyinLeadAgentView', () => {
     expect(screen.getByText('批量线索采集')).toBeTruthy()
     expect(screen.getByText('实时互动与回复')).toBeTruthy()
     expectReadiness('MediaCrawler', '未连接')
-    expectReadiness('抖音登录态', '未登录')
+    expectReadiness('抖音登录态', '未连接')
     expectReadiness('回复知识库', '已就绪')
     expectReadiness('使用范围', '仅 POC')
     expect(screen.getByText(/最多 3 个作品，每个作品 20 条评论/)).toBeTruthy()
     expect(screen.getByText('还没有采集任务')).toBeTruthy()
     expect(screen.getByText('还没有候选线索')).toBeTruthy()
     expect(screen.getAllByText('未连接').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText('操作浏览器未连接')).toBeTruthy()
     expect(screen.getByRole('button', { name: '开始只读监听' })).toBeTruthy()
     expect(screen.getByText('没有待审核回复')).toBeTruthy()
 
@@ -389,6 +394,63 @@ describe('DouyinLeadAgentView', () => {
     expect(screen.getByText('外部运行')).toBeTruthy()
   })
 
+  it('shows that a saved collector login survives desktop restarts', async () => {
+    getHealth.mockResolvedValueOnce({
+      ...health,
+      collectorService: {
+        ...collectorService,
+        loginExpiresAt: '2026-09-18T04:22:50+00:00',
+        loginMessage: '登录档案已在 Hermes 中长期保存，关闭并重新打开后会继续复用。',
+        loginState: 'saved'
+      }
+    })
+
+    renderView()
+
+    expect(await screen.findByText('登录已保存')).toBeTruthy()
+    expect(screen.getByText(/关闭并重新打开后会继续复用/)).toBeTruthy()
+    expect(screen.getByText(/当前凭据有效期参考/)).toBeTruthy()
+  })
+
+  it('shows the exact next step while the dedicated login browser is still open', async () => {
+    getHealth.mockResolvedValueOnce({
+      ...health,
+      collectorService: {
+        ...collectorService,
+        loginBrowserOpen: true,
+        loginMessage: '登录档案已在 Hermes 中长期保存，关闭并重新打开后会继续复用。',
+        loginState: 'saved'
+      } as CollectorServiceStatus
+    })
+
+    renderView()
+
+    expect(await screen.findByText('下一步：完全退出 Google Chrome for Testing')).toBeTruthy()
+    expect(screen.getByText(/只关闭标签页不够.*登录态会保留.*再点击“开始采集”/)).toBeTruthy()
+  })
+
+  it('turns a busy collector browser failure into an actionable prompt', async () => {
+    listJobs.mockResolvedValueOnce({ items: [createdJob], nextCursor: null })
+    startJob.mockRejectedValueOnce(
+      new DouyinLeadApiError(
+        {
+          code: 'COLLECTOR_BROWSER_BUSY',
+          message: 'MediaCrawler 专用浏览器仍在运行；请先关闭该窗口，再开始采集。',
+          retryable: true
+        },
+        409
+      )
+    )
+
+    renderView()
+    fireEvent.click(await screen.findByRole('button', { name: '开始采集' }))
+
+    expect(await screen.findByText('请先退出采集登录浏览器')).toBeTruthy()
+    expect(screen.getByText(/完全退出 Google Chrome for Testing/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '我已退出，重新检查' })).toBeTruthy()
+    expect(screen.queryByText('工作台数据加载失败')).toBeNull()
+  })
+
   it('starts the sidecar and opens the collection login only after explicit clicks', async () => {
     getConfig.mockResolvedValue({ ...config, collectorConfigured: true })
     renderView()
@@ -399,11 +461,12 @@ describe('DouyinLeadAgentView', () => {
     await waitFor(() => expect(startCollectorService).toHaveBeenCalledOnce())
     expect(startJob).not.toHaveBeenCalled()
 
-    const loginButton = screen.getByRole('button', { name: '打开采集登录页' })
+    const loginButton = screen.getByRole('button', { name: '扫码登录并保存' })
     await waitFor(() => expect((loginButton as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(loginButton)
     await waitFor(() => expect(openCollectorLogin).toHaveBeenCalledOnce())
     expect(onLaunchAgent).not.toHaveBeenCalled()
+    expect(screen.getByText(/本页不依赖.*企业获客.*Docker/)).toBeTruthy()
   })
 
   it('opens the operator browser with a login-only prompt', async () => {

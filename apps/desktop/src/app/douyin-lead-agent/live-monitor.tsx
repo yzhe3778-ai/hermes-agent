@@ -1,4 +1,4 @@
-import type { DouyinLeadClient, LiveEvent, LiveSession } from '@hermes/shared'
+import type { DouyinLeadClient, LiveEvent, LiveSession, ReadinessCheck } from '@hermes/shared'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 
@@ -9,11 +9,15 @@ import { Codicon } from '@/components/ui/codicon'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
+import { type DouyinLeadErrorState, douyinLeadErrorState } from './client'
+
 export type LiveMonitorClient = Pick<DouyinLeadClient, 'createLiveSession' | 'listLiveEvents' | 'stopLiveSession'>
 
 interface LiveMonitorProps {
   className?: string
   client: LiveMonitorClient
+  onOpenOperatorBrowser?: () => void
+  operatorBrowserCheck?: ReadinessCheck | null
 }
 
 const DOUYIN_LIVE_ROOM = /^https:\/\/live\.douyin\.com\/[0-9]{1,32}\/?$/
@@ -30,10 +34,6 @@ function normalizedKeywords(value: string): string[] {
   }
 
   return [...unique.values()]
-}
-
-function safeError(error: unknown): string {
-  return error instanceof Error ? error.message : '直播监听暂时不可用。'
 }
 
 function connectionLabel(session: LiveSession | null): string {
@@ -78,13 +78,13 @@ function mergeEvents(current: LiveEvent[], incoming: LiveEvent[]): LiveEvent[] {
   return [...byId.values()].sort((left, right) => left.observedAt.localeCompare(right.observedAt)).slice(-100)
 }
 
-export function LiveMonitor({ className, client }: LiveMonitorProps) {
+export function LiveMonitor({ className, client, onOpenOperatorBrowser, operatorBrowserCheck }: LiveMonitorProps) {
   const [roomUrl, setRoomUrl] = useState('')
   const [keywordsText, setKeywordsText] = useState('')
   const [session, setSession] = useState<LiveSession | null>(null)
   const [events, setEvents] = useState<LiveEvent[]>([])
   const [cursor, setCursor] = useState<string | undefined>()
-  const [validationError, setValidationError] = useState('')
+  const [validationError, setValidationError] = useState<DouyinLeadErrorState | null>(null)
 
   const eventsQuery = useQuery({
     enabled: session?.status === 'watching',
@@ -126,8 +126,8 @@ export function LiveMonitor({ className, client }: LiveMonitorProps) {
 
       return client.createLiveSession({ keywords, roomUrl: normalizedUrl })
     },
-    onError: error => setValidationError(safeError(error)),
-    onMutate: () => setValidationError(''),
+    onError: error => setValidationError(douyinLeadErrorState(error, '直播监听暂时不可用。')),
+    onMutate: () => setValidationError(null),
     onSuccess: nextSession => {
       setCursor(undefined)
       setEvents([])
@@ -137,15 +137,21 @@ export function LiveMonitor({ className, client }: LiveMonitorProps) {
 
   const stopMutation = useMutation({
     mutationFn: (sessionId: string) => client.stopLiveSession(sessionId),
-    onError: error => setValidationError(safeError(error)),
-    onMutate: () => setValidationError(''),
+    onError: error => setValidationError(douyinLeadErrorState(error, '直播监听暂时不可用。')),
+    onMutate: () => setValidationError(null),
     onSuccess: setSession
   })
 
   const latestEvent = events.at(-1) ?? null
   const matchedKeywords = useMemo(() => session?.matchedKeywords ?? [], [session?.matchedKeywords])
-  const queryError = eventsQuery.error ? safeError(eventsQuery.error) : ''
+
+  const queryError = eventsQuery.error
+    ? douyinLeadErrorState(eventsQuery.error, '直播监听暂时不可用。')
+    : null
+
   const visibleError = validationError || queryError
+  const operatorBrowserReady = !operatorBrowserCheck || operatorBrowserCheck.state === 'ready'
+  const operatorBrowserUnavailable = visibleError?.code === 'OPERATOR_BROWSER_UNAVAILABLE'
 
   return (
     <section
@@ -194,11 +200,34 @@ export function LiveMonitor({ className, client }: LiveMonitorProps) {
           <p className="text-[0.68rem] text-(--ui-text-tertiary)">用于标记命中，不会据此自动回复。</p>
         </div>
 
+        {!operatorBrowserReady && (
+          <Alert variant="warning">
+            <Codicon name="browser" />
+            <AlertTitle>下一步：连接 Hermes 操作浏览器</AlertTitle>
+            <AlertDescription>
+              <p>{operatorBrowserCheck?.message || '操作浏览器尚未连接。'}</p>
+              <p>登录一次后会继续复用同一份抖音登录态；保持抖音页面打开，再回到这里开始监听。</p>
+              {onOpenOperatorBrowser && (
+                <Button onClick={onOpenOperatorBrowser} size="inline" variant="textStrong">
+                  立即打开并登录
+                </Button>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+
         {visibleError && (
           <Alert variant="destructive">
             <Codicon name="error" />
-            <AlertTitle>直播监听未继续</AlertTitle>
-            <AlertDescription>{visibleError}</AlertDescription>
+            <AlertTitle>{operatorBrowserUnavailable ? '操作浏览器连接已断开' : '直播监听未继续'}</AlertTitle>
+            <AlertDescription>
+              <p>{visibleError.message}</p>
+              {operatorBrowserUnavailable && onOpenOperatorBrowser && (
+                <Button onClick={onOpenOperatorBrowser} size="inline" variant="textStrong">
+                  重新打开操作浏览器
+                </Button>
+              )}
+            </AlertDescription>
           </Alert>
         )}
 
@@ -214,7 +243,11 @@ export function LiveMonitor({ className, client }: LiveMonitorProps) {
               停止监听
             </Button>
           ) : (
-            <Button disabled={startMutation.isPending} onClick={() => startMutation.mutate()} size="sm">
+            <Button
+              disabled={startMutation.isPending || !operatorBrowserReady}
+              onClick={() => startMutation.mutate()}
+              size="sm"
+            >
               <Codicon name={startMutation.isPending ? 'loading' : 'play'} spinning={startMutation.isPending} />
               开始只读监听
             </Button>

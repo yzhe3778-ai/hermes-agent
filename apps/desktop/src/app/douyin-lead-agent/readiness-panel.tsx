@@ -30,6 +30,18 @@ function valueFor(check: ReadinessCheck, values: { blocked: string; degraded: st
   return values[check.state]
 }
 
+function operatorBrowserValue(check: ReadinessCheck): string {
+  if (check.code === 'OPERATOR_BROWSER_UNAVAILABLE') {
+    return '未连接'
+  }
+
+  if (check.code === 'OPERATOR_BROWSER_LOGIN_REQUIRED') {
+    return '未登录'
+  }
+
+  return valueFor(check, { blocked: '不可用', degraded: '需检查', ready: '已登录' })
+}
+
 function ReadinessCard({ check, icon, label, value }: ReadinessItem) {
   return (
     <article className="grid min-w-0 gap-3 rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-card-background) p-4">
@@ -93,10 +105,7 @@ export function ReadinessPanel({ config, health, loading }: ReadinessPanelProps)
       check: checks.operatorBrowser,
       icon: 'globe',
       label: '抖音登录态',
-      value:
-        checks.operatorBrowser.code === 'OPERATOR_BROWSER_UNAVAILABLE'
-          ? '未登录'
-          : valueFor(checks.operatorBrowser, { blocked: '不可用', degraded: '需检查', ready: '已登录' })
+      value: operatorBrowserValue(checks.operatorBrowser)
     },
     {
       check: checks.knowledgeBase,

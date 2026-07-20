@@ -86,7 +86,7 @@ import { ChatView } from './chat'
 import { requestComposerFocus, requestComposerInsert } from './chat/composer/focus'
 import { useComposerActions } from './chat/hooks/use-composer-actions'
 import {
-  ChatPreviewRail,
+  PersistentChatPreviewRail,
   PREVIEW_RAIL_MAX_WIDTH,
   PREVIEW_RAIL_MIN_WIDTH,
   PREVIEW_RAIL_PANE_WIDTH
@@ -148,6 +148,7 @@ const LeadAgentView = lazy(async () => ({ default: (await import('./lead-agent')
 const DouyinLeadAgentView = lazy(async () => ({
   default: (await import('./douyin-lead-agent')).DouyinLeadAgentView
 }))
+
 const AiStoreBrainView = lazy(async () => ({
   default: (await import('./ai-store-brain')).AiStoreBrainView
 }))
@@ -1101,9 +1102,12 @@ export function DesktopController() {
       side={railSide}
       width={PREVIEW_RAIL_PANE_WIDTH}
     >
-      {chatOpen ? (
-        <ChatPreviewRail onRestartServer={restartPreviewServer} setTitlebarToolGroup={setTitlebarToolGroup} />
-      ) : null}
+      <PersistentChatPreviewRail
+        activeGatewayProfile={activeGatewayProfile}
+        chatOpen={chatOpen}
+        onRestartServer={restartPreviewServer}
+        setTitlebarToolGroup={setTitlebarToolGroup}
+      />
     </Pane>
   )
 

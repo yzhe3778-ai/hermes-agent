@@ -41,6 +41,18 @@ const API_PREFIX = '/api/plugins/douyin-lead'
 
 type QueryValue = boolean | number | string | null | undefined
 
+export interface DouyinLeadErrorState {
+  code: string | null
+  message: string
+}
+
+export function douyinLeadErrorState(error: unknown, fallbackMessage: string): DouyinLeadErrorState {
+  return {
+    code: error instanceof DouyinLeadApiError ? error.code : null,
+    message: error instanceof Error ? error.message : fallbackMessage
+  }
+}
+
 function resourceId(value: string): string {
   return encodeURIComponent(value)
 }
@@ -99,7 +111,12 @@ function normalizeApiError(error: unknown): DouyinLeadApiError {
   }
 
   const rawMessage = error instanceof Error ? error.message : ''
-  const match = rawMessage.match(/^(\d{3}):\s*([\s\S]*)$/)
+
+  const transportMessage =
+    rawMessage.match(/Error invoking remote method '[^']+': Error: ([\s\S]+)$/)?.[1] ?? rawMessage
+
+  const match = transportMessage.match(/^(\d{3}):\s*([\s\S]*)$/)
+
   const status = match ? Number(match[1]) : 0
 
   if (match) {

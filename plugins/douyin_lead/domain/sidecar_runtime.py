@@ -12,8 +12,10 @@ import atexit
 import json
 import os
 import re
+import signal
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -42,7 +44,29 @@ from utils import atomic_json_write
 ServiceState = Literal["stopped", "starting", "ready", "running", "stopping", "error"]
 CrawlerState = Literal["idle", "running", "stopping", "error", "unknown"]
 ServiceOwnership = Literal["none", "owned", "external"]
-LoginState = Literal["not_opened", "awaiting_user", "verified_by_run", "error"]
+LoginState = Literal["not_opened", "awaiting_user", "saved", "verified_by_run", "error"]
+StoredLoginState = Literal["not_opened", "awaiting_user", "verified_by_run", "error"]
+LoginEvidenceState = Literal["missing", "saved", "expired", "unavailable"]
+
+_PERSISTENT_PROFILE_DIRNAME = "browser-profile"
+_DOUYIN_AUTH_COOKIE_NAMES = ("sessionid", "sessionid_ss", "sid_tt")
+_CHROME_EPOCH_OFFSET_SECONDS = 11_644_473_600
+_PROFILE_COPY_IGNORES = {
+    "BrowserMetrics",
+    "Cache",
+    "Code Cache",
+    "Crashpad",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "DevToolsActivePort",
+    "GPUCache",
+    "GrShaderCache",
+    "GraphiteDawnCache",
+    "ShaderCache",
+    "SingletonCookie",
+    "SingletonLock",
+    "SingletonSocket",
+}
 
 
 def _now() -> str:
@@ -63,7 +87,10 @@ class SidecarStatus:
     pid: int | None
     origin: str | None
     login_state: LoginState
-    message: str
+    login_browser_open: bool = False
+    login_message: str = "尚未保存采集登录。"
+    login_expires_at: str | None = None
+    message: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -73,8 +100,17 @@ class SidecarStatus:
             "pid": self.pid,
             "origin": self.origin,
             "loginState": self.login_state,
+            "loginBrowserOpen": self.login_browser_open,
+            "loginMessage": self.login_message,
+            "loginExpiresAt": self.login_expires_at,
             "message": self.message,
         }
+
+
+@dataclass(frozen=True)
+class LoginEvidence:
+    state: LoginEvidenceState
+    expires_at: str | None = None
 
 
 class SidecarRuntimeError(RuntimeError):
@@ -108,6 +144,7 @@ class ManagedProcess(Protocol):
 ProcessLauncher = Callable[..., ManagedProcess]
 BrowserLauncher = Callable[..., object]
 ProfileBusyProbe = Callable[[Path], bool]
+CrawlerStopper = Callable[[str], bool]
 
 
 def _default_port_probe(host: str, port: int) -> bool:
@@ -161,6 +198,19 @@ def _default_probe(origin: str) -> SidecarProbe:
     return SidecarProbe(True, state)
 
 
+def _default_crawler_stopper(origin: str) -> bool:
+    try:
+        with httpx.Client(
+            base_url=origin,
+            timeout=httpx.Timeout(connect=1.0, read=20.0, write=2.0, pool=1.0),
+            follow_redirects=False,
+        ) as client:
+            response = client.post("/api/crawler/stop")
+            return response.status_code in {200, 400}
+    except httpx.HTTPError:
+        return False
+
+
 def _default_browser_resolver() -> Path | None:
     candidates: list[Path] = []
     if sys.platform == "darwin":
@@ -185,7 +235,7 @@ def _default_browser_resolver() -> Path | None:
     return next((candidate for candidate in candidates if candidate.is_file()), None)
 
 
-def _clean_sidecar_env(checkout: Path) -> dict[str, str]:
+def _clean_sidecar_env(checkout: Path, profile: Path) -> dict[str, str]:
     keep = (
         "HOME",
         "USER",
@@ -211,6 +261,7 @@ def _clean_sidecar_env(checkout: Path) -> dict[str, str]:
     env["PATH"] = os.pathsep.join([str(venv_bin), base_path])
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
+    env["HERMES_DOUYIN_PROFILE_DIR"] = str(profile)
     return env
 
 
@@ -227,6 +278,7 @@ class SidecarRuntime:
         browser_resolver: Callable[[], Path | None] = _default_browser_resolver,
         browser_launcher: BrowserLauncher = subprocess.Popen,
         profile_busy_probe: ProfileBusyProbe = _default_profile_busy_probe,
+        crawler_stopper: CrawlerStopper = _default_crawler_stopper,
         readiness_timeout_seconds: float = 15.0,
         shutdown_timeout_seconds: float = 5.0,
         poll_interval_seconds: float = 0.2,
@@ -240,6 +292,7 @@ class SidecarRuntime:
         self._browser_resolver = browser_resolver
         self._browser_launcher = browser_launcher
         self._profile_busy_probe = profile_busy_probe
+        self._crawler_stopper = crawler_stopper
         self._readiness_timeout_seconds = readiness_timeout_seconds
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._poll_interval_seconds = poll_interval_seconds
@@ -248,6 +301,10 @@ class SidecarRuntime:
         self._ownership_path = self.state_root / "sidecar-owner.json"
         self._login_path = self.state_root / "collector-login.json"
         self._log_handle: Any | None = None
+        self._verification_cache: tuple[tuple[tuple[str, int, int], ...], CheckoutVerification] | None = None
+        self._login_evidence_cache: tuple[
+            tuple[tuple[str, int, int], ...], LoginEvidence
+        ] | None = None
 
     def status(self) -> SidecarStatus:
         with self._lock:
@@ -265,6 +322,11 @@ class SidecarRuntime:
                 return self._status(
                     "error",
                     message="MediaCrawler 缺少经过审核的 Hermes 集成补丁。",
+                )
+            if not verification.persistent_profile_supported:
+                return self._status(
+                    "error",
+                    message="MediaCrawler 尚未启用 Hermes 持久登录档案补丁。",
                 )
 
             try:
@@ -346,6 +408,7 @@ class SidecarRuntime:
                 )
 
             checkout = self._checkout()
+            profile = self._prepare_profile(verification)
             python = self._checkout_python(checkout)
             command = [
                 str(python),
@@ -366,7 +429,7 @@ class SidecarRuntime:
                 self._process = self._process_launcher(
                     command,
                     cwd=checkout,
-                    env=_clean_sidecar_env(checkout),
+                    env=_clean_sidecar_env(checkout, profile),
                     stdin=subprocess.DEVNULL,
                     stdout=self._log_handle,
                     stderr=subprocess.STDOUT,
@@ -420,7 +483,7 @@ class SidecarRuntime:
         with self._lock:
             verification = self._verification()
             self._require_verified(verification)
-            profile = self._profile_path(verification)
+            profile = self._prepare_profile(verification)
             if self._profile_busy_probe(profile):
                 raise SidecarRuntimeError(
                     "COLLECTOR_BROWSER_BUSY",
@@ -440,6 +503,7 @@ class SidecarRuntime:
             if not self._owned_alive():
                 self._forget_owned()
                 return self._status("stopped", message="采集服务已停止。")
+            self._require_crawler_stopped(current)
             self._terminate_owned()
             return self._status("stopped", message="采集服务已停止。")
 
@@ -452,6 +516,7 @@ class SidecarRuntime:
                     "外部管理的 MediaCrawler Sidecar 不能由 Hermes 重启。",
                 )
             if self._owned_alive():
+                self._require_crawler_stopped(current)
                 self._terminate_owned()
             return self.start()
 
@@ -467,16 +532,21 @@ class SidecarRuntime:
                     retryable=True,
                 )
 
-            browser = self._browser_resolver()
+            checkout = self._checkout()
+            profile = self._prepare_profile(verification)
+            if self._profile_busy_probe(profile):
+                self._write_login_state("awaiting_user")
+                return {
+                    "loginState": "awaiting_user",
+                    "message": "采集登录浏览器已经打开；请在现有窗口完成扫码，登录态会自动保存，无需重复打开。",
+                }
+            browser = self._configured_browser() or self._browser_resolver()
             if browser is None or not browser.is_file():
                 raise SidecarRuntimeError(
                     "COLLECTOR_BROWSER_UNAVAILABLE",
                     "未找到支持的 Chrome 或 Chromium，无法打开采集登录页。",
                     retryable=True,
                 )
-            checkout = self._checkout()
-            profile = self._profile_path(verification)
-            profile.mkdir(parents=True, exist_ok=True)
             command = [
                 str(browser),
                 f"--user-data-dir={profile}",
@@ -514,10 +584,53 @@ class SidecarRuntime:
     def shutdown(self) -> None:
         with self._lock:
             if self._owned_alive():
+                self._stop_active_crawler(self.status())
                 self._terminate_owned()
 
+    def _stop_active_crawler(self, status: SidecarStatus) -> bool:
+        if status.crawler_state not in {"running", "stopping"}:
+            return True
+        return self._crawler_stopper(self._origin())
+
+    def _require_crawler_stopped(self, status: SidecarStatus) -> None:
+        if self._stop_active_crawler(status):
+            return
+        raise SidecarRuntimeError(
+            "CRAWLER_STOP_FAILED",
+            "采集任务未能安全停止；Hermes 已保留服务进程，请稍后重试。",
+            retryable=True,
+        )
+
     def _verification(self) -> CheckoutVerification:
-        return self._checkout_verifier(self.config.collector_checkout)
+        signature = self._verification_signature()
+        if self._verification_cache is not None and self._verification_cache[0] == signature:
+            return self._verification_cache[1]
+        verification = self._checkout_verifier(self.config.collector_checkout)
+        self._verification_cache = (signature, verification)
+        return verification
+
+    def _verification_signature(self) -> tuple[tuple[str, int, int], ...]:
+        checkout = self.config.collector_checkout
+        if checkout is None:
+            return ()
+        root = checkout.expanduser().resolve(strict=False)
+        paths = (
+            root / ".git" / "HEAD",
+            root / ".git" / "index",
+            root / "config" / "base_config.py",
+            root / "media_platform" / "douyin" / "client.py",
+            root / "media_platform" / "douyin" / "core.py",
+            root / "tools" / "cdp_browser.py",
+        )
+        signature: list[tuple[str, int, int]] = []
+        for path in paths:
+            try:
+                stat = path.stat()
+            except OSError:
+                signature.append((str(path), -1, -1))
+            else:
+                signature.append((str(path), stat.st_mtime_ns, stat.st_size))
+        return tuple(signature)
 
     def _require_verified(self, verification: CheckoutVerification) -> None:
         if not verification.ready:
@@ -529,6 +642,11 @@ class SidecarRuntime:
             raise SidecarRuntimeError(
                 "COLLECTOR_VERSION_MISMATCH",
                 "MediaCrawler 缺少经过审核的 Hermes 集成补丁。",
+            )
+        if not verification.persistent_profile_supported:
+            raise SidecarRuntimeError(
+                "COLLECTOR_VERSION_MISMATCH",
+                "MediaCrawler 尚未启用 Hermes 持久登录档案补丁。",
             )
 
     def _raise_verification_error(self) -> None:
@@ -555,21 +673,109 @@ class SidecarRuntime:
         return self.config.collector_checkout.resolve(strict=False)
 
     def _profile_path(self, verification: CheckoutVerification) -> Path:
-        checkout = self._checkout()
-        if verification.profile_dir is None:
+        del verification
+        root = self.state_root.expanduser().resolve(strict=False)
+        profile = (root / _PERSISTENT_PROFILE_DIRNAME).resolve(strict=False)
+        if not profile.is_relative_to(root):
             raise SidecarRuntimeError(
                 "COLLECTOR_PROFILE_NOT_ISOLATED",
-                "MediaCrawler 登录 profile 未通过审核。",
+                "MediaCrawler 持久登录档案路径不安全。",
             )
+        return profile
+
+    def _legacy_profile_path(self, verification: CheckoutVerification) -> Path | None:
+        if verification.profile_dir is None:
+            return None
+        checkout = self._checkout()
         profile = (checkout / verification.profile_dir).resolve(strict=False)
-        try:
-            profile.relative_to(checkout)
-        except ValueError as exc:
+        if not profile.is_relative_to(checkout):
             raise SidecarRuntimeError(
                 "COLLECTOR_PROFILE_NOT_ISOLATED",
-                "MediaCrawler 登录 profile 不在审核通过的 checkout 中。",
+                "MediaCrawler 旧登录档案路径不安全。",
+            )
+        return profile
+
+    def _prepare_profile(self, verification: CheckoutVerification) -> Path:
+        profile = self._profile_path(verification)
+        if profile.is_dir() and any(profile.iterdir()):
+            return profile
+        if profile.exists() and not profile.is_dir():
+            raise SidecarRuntimeError(
+                "COLLECTOR_PROFILE_NOT_ISOLATED",
+                "Hermes 持久登录档案位置被其他文件占用。",
+            )
+
+        legacy = self._legacy_profile_path(verification)
+        if legacy is None or not legacy.is_dir() or legacy == profile:
+            profile.mkdir(parents=True, mode=0o700, exist_ok=True)
+            return profile
+        if self._profile_busy_probe(legacy):
+            raise SidecarRuntimeError(
+                "COLLECTOR_BROWSER_BUSY",
+                "旧的 MediaCrawler 登录浏览器仍在运行；请先关闭窗口再迁移登录档案。",
+                retryable=True,
+            )
+
+        self.state_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        staging = self.state_root / f".{_PERSISTENT_PROFILE_DIRNAME}-migrating"
+        try:
+            if staging.exists():
+                shutil.rmtree(staging)
+            shutil.copytree(
+                legacy,
+                staging,
+                symlinks=True,
+                ignore=shutil.ignore_patterns(*_PROFILE_COPY_IGNORES),
+            )
+            if profile.exists():
+                profile.rmdir()
+            os.replace(staging, profile)
+            try:
+                profile.chmod(0o700)
+            except OSError:
+                pass
+        except OSError as exc:
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+            raise SidecarRuntimeError(
+                "COLLECTOR_PROFILE_NOT_ISOLATED",
+                "无法把旧登录状态迁移到 Hermes 持久档案。",
+                retryable=True,
             ) from exc
         return profile
+
+    def _configured_browser(self) -> Path | None:
+        if self.config.collector_browser_path is None:
+            return None
+        candidate = self.config.collector_browser_path.expanduser().resolve(strict=False)
+        if not self._is_allowed_browser_executable(candidate):
+            raise SidecarRuntimeError(
+                "COLLECTOR_BROWSER_UNAVAILABLE",
+                "配置的采集登录浏览器不是受支持的 Chrome 或 Chromium。",
+                retryable=True,
+            )
+        return candidate
+
+    @staticmethod
+    def _is_allowed_browser_executable(candidate: Path) -> bool:
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            return False
+        normalized = candidate.as_posix().casefold()
+        allowed_names = {
+            "chrome",
+            "chrome.exe",
+            "chromium",
+            "chromium-browser",
+            "google chrome",
+            "google chrome for testing",
+            "google-chrome",
+            "google-chrome-stable",
+        }
+        if candidate.name.casefold() not in allowed_names:
+            return False
+        if sys.platform == "darwin":
+            return ".app/contents/macos/" in normalized
+        return True
 
     @staticmethod
     def _checkout_python(checkout: Path) -> Path:
@@ -614,11 +820,25 @@ class SidecarRuntime:
         if process is None or process.poll() is not None:
             self._forget_owned()
             return
-        process.terminate()
+        used_process_group = False
+        if sys.platform != "win32" and isinstance(process, subprocess.Popen):
+            try:
+                os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+                used_process_group = True
+            except OSError:
+                pass
+        if not used_process_group:
+            process.terminate()
         try:
             process.wait(timeout=self._shutdown_timeout_seconds)
         except (subprocess.TimeoutExpired, TimeoutError):
-            process.kill()
+            if used_process_group:
+                try:
+                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                except OSError:
+                    process.kill()
+            else:
+                process.kill()
             try:
                 process.wait(timeout=2)
             except (subprocess.TimeoutExpired, TimeoutError):
@@ -647,32 +867,156 @@ class SidecarRuntime:
         pid: int | None = None,
         message: str,
     ) -> SidecarStatus:
+        login_state, login_message, login_expires_at = self._login_status()
+        profile = (self.state_root / _PERSISTENT_PROFILE_DIRNAME).resolve(strict=False)
+        login_browser_open = profile.is_dir() and self._profile_busy_probe(profile)
         return SidecarStatus(
             service_state=service_state,
             crawler_state=crawler_state,
             ownership=ownership,
             pid=pid,
             origin=self.config.collector_base_url,
-            login_state=self._read_login_state(),
+            login_state=login_state,
+            login_browser_open=login_browser_open,
+            login_message=login_message,
+            login_expires_at=login_expires_at,
             message=message,
         )
 
-    def _read_login_state(self) -> LoginState:
+    def _login_status(self) -> tuple[LoginState, str, str | None]:
+        stored = self._read_login_state()
+        evidence = self._saved_login_evidence()
+        if evidence.state == "saved":
+            state: LoginState = "verified_by_run" if stored == "verified_by_run" else "saved"
+            message = (
+                "登录已由真实采集验证，并在 Hermes 中长期保存。"
+                if state == "verified_by_run"
+                else "登录档案已在 Hermes 中长期保存，关闭并重新打开后会继续复用。"
+            )
+            return state, message, evidence.expires_at
+        if evidence.state == "expired":
+            return "error", "采集登录已过期，请重新扫码登录。", evidence.expires_at
+        if stored == "awaiting_user":
+            return stored, "请在已打开的专用浏览器中完成扫码，然后关闭窗口。", None
+        if stored == "verified_by_run":
+            return "error", "原登录档案已不可用，请重新扫码登录。", None
+        if stored == "error":
+            return stored, "采集登录需要重新检查。", None
+        return "not_opened", "尚未保存采集登录；首次扫码后将长期复用。", None
+
+    def _saved_login_evidence(self) -> LoginEvidence:
+        profile = (self.state_root / _PERSISTENT_PROFILE_DIRNAME).resolve(strict=False)
+        profile_roots = [profile]
+        if not profile.is_dir():
+            try:
+                legacy = self._legacy_profile_path(self._verification())
+            except SidecarRuntimeError:
+                legacy = None
+            if legacy is not None and legacy.is_dir():
+                profile_roots.append(legacy)
+        candidates: list[Path] = []
+        for profile_root in profile_roots:
+            candidates.extend(
+                [profile_root / "Cookies", profile_root / "Default" / "Cookies"]
+            )
+            candidates.extend(profile_root.glob("*/Cookies"))
+        cookie_databases = list(dict.fromkeys(path for path in candidates if path.is_file()))
+        if not cookie_databases:
+            self._login_evidence_cache = ((), LoginEvidence("missing"))
+            return LoginEvidence("missing")
+
+        signature: list[tuple[str, int, int]] = []
+        for database in cookie_databases:
+            for path in (database, Path(f"{database}-wal")):
+                try:
+                    stat = path.stat()
+                except OSError:
+                    signature.append((str(path), -1, -1))
+                else:
+                    signature.append((str(path), stat.st_mtime_ns, stat.st_size))
+        cache_key = tuple(signature)
+        if self._login_evidence_cache is not None and self._login_evidence_cache[0] == cache_key:
+            cached = self._login_evidence_cache[1]
+            if cached.expires_at is None:
+                return cached
+            try:
+                cached_expiry = datetime.fromisoformat(cached.expires_at)
+            except ValueError:
+                pass
+            else:
+                if cached_expiry > datetime.now(timezone.utc):
+                    return cached
+
+        saw_read_error = False
+        expired_at: datetime | None = None
+        now = datetime.now(timezone.utc)
+        placeholders = ",".join("?" for _name in _DOUYIN_AUTH_COOKIE_NAMES)
+        query = (
+            "SELECT expires_utc FROM cookies "
+            "WHERE (host_key = 'douyin.com' OR host_key LIKE '%.douyin.com') "
+            f"AND name IN ({placeholders}) "
+            "AND (length(value) > 0 OR length(encrypted_value) > 0)"
+        )
+        for database in cookie_databases:
+            try:
+                with sqlite3.connect(
+                    f"file:{database}?mode=ro",
+                    uri=True,
+                    timeout=0.2,
+                ) as connection:
+                    rows = connection.execute(query, _DOUYIN_AUTH_COOKIE_NAMES).fetchall()
+            except sqlite3.Error:
+                saw_read_error = True
+                continue
+            for row in rows:
+                try:
+                    chrome_timestamp = int(row[0] or 0)
+                except (TypeError, ValueError):
+                    continue
+                if chrome_timestamp == 0:
+                    evidence = LoginEvidence("saved")
+                    self._login_evidence_cache = (cache_key, evidence)
+                    return evidence
+                try:
+                    expires = datetime.fromtimestamp(
+                        chrome_timestamp / 1_000_000 - _CHROME_EPOCH_OFFSET_SECONDS,
+                        tz=timezone.utc,
+                    )
+                except (OverflowError, OSError, ValueError):
+                    continue
+                if expires > now:
+                    evidence = LoginEvidence("saved", expires.isoformat(timespec="seconds"))
+                    self._login_evidence_cache = (cache_key, evidence)
+                    return evidence
+                if expired_at is None or expires > expired_at:
+                    expired_at = expires
+        if expired_at is not None:
+            evidence = LoginEvidence("expired", expired_at.isoformat(timespec="seconds"))
+        else:
+            evidence = LoginEvidence("unavailable" if saw_read_error else "missing")
+        self._login_evidence_cache = (cache_key, evidence)
+        return evidence
+
+    def _read_login_state(self) -> StoredLoginState:
         try:
             payload = json.loads(self._login_path.read_text(encoding="utf-8"))
             state = payload.get("state")
         except (OSError, ValueError, TypeError):
             return "not_opened"
-        return cast(LoginState, state) if state in {"awaiting_user", "verified_by_run", "error"} else "not_opened"
+        return (
+            cast(StoredLoginState, state)
+            if state in {"awaiting_user", "verified_by_run", "error"}
+            else "not_opened"
+        )
 
-    def _write_login_state(self, state: LoginState) -> None:
+    def _write_login_state(self, state: StoredLoginState) -> None:
         self._write_json(self._login_path, {"state": state, "updatedAt": _now()})
 
     def _write_json(self, path: Path, payload: dict[str, Any]) -> None:
         atomic_json_write(path, payload, indent=None)
 
 
-_RUNTIMES: dict[tuple[str, str, str, bool], SidecarRuntime] = {}
+_RUNTIMES: dict[tuple[str, str, str, str, bool], SidecarRuntime] = {}
 _RUNTIMES_LOCK = threading.Lock()
 
 
@@ -682,6 +1026,7 @@ def get_sidecar_runtime() -> SidecarRuntime:
     key = (
         str(paths.root),
         config.collector_base_url or "",
+        str(config.collector_browser_path or ""),
         str(config.collector_checkout or ""),
         config.commercial_use_authorized,
     )

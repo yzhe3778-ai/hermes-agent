@@ -46,6 +46,9 @@ from plugins.douyin_lead.domain.xlsx_export import XLSX_MIME_TYPE
 
 router = APIRouter()
 
+_OPERATOR_HEALTH_TIMEOUT_SECONDS = 2.0
+_OPERATOR_REQUEST_TIMEOUT_SECONDS = 12.0
+
 
 def _to_camel(value: str) -> str:
     return re.sub(r"_([a-z])", lambda match: match.group(1).upper(), value)
@@ -142,6 +145,7 @@ class CreateJobRequest(ApiModel):
 
 class UpdateConfigRequest(ApiModel):
     collector_base_url: str | None = None
+    collector_browser_path: str | None = None
     collector_checkout: str | None = None
     collector_data_dir: str | None = None
     commercial_use_authorized: bool | None = None
@@ -202,11 +206,16 @@ def _reply_browser_adapter(operator_session_id: str):
     return DesktopBrowserReplyAdapter(callback) if callback is not None else None
 
 
-def _resolve_desktop_browser_callback(operator_session_id: str):
+def _resolve_desktop_browser_callback(
+    operator_session_id: str, *, request_timeout_seconds: float = 45.0
+):
     try:
         from tui_gateway.server import desktop_browser_callback_for_session
 
-        return desktop_browser_callback_for_session(operator_session_id)
+        return desktop_browser_callback_for_session(
+            operator_session_id,
+            request_timeout_seconds=request_timeout_seconds,
+        )
     except Exception:
         return None
 
@@ -215,15 +224,18 @@ def _operator_browser_check(operator_session_id: str | None) -> dict[str, str]:
     if not operator_session_id:
         return {
             "code": "OPERATOR_BROWSER_UNAVAILABLE",
-            "message": "请先打开抖音获客 Agent，并保持该 Desktop 会话处于活动状态。",
+            "message": "操作浏览器未连接。请点击“打开操作浏览器”，完成登录后回到本页。",
             "state": "degraded",
         }
 
-    callback = _resolve_desktop_browser_callback(operator_session_id)
+    callback = _resolve_desktop_browser_callback(
+        operator_session_id,
+        request_timeout_seconds=_OPERATOR_HEALTH_TIMEOUT_SECONDS,
+    )
     if callback is None:
         return {
             "code": "OPERATOR_BROWSER_UNAVAILABLE",
-            "message": "等待 Hermes 内置浏览器附加 douyin-operator 登录态。",
+            "message": "操作浏览器未连接。请点击“打开操作浏览器”，完成登录后回到本页。",
             "state": "degraded",
         }
 
@@ -235,7 +247,7 @@ def _operator_browser_check(operator_session_id: str | None) -> dict[str, str]:
     if not isinstance(snapshot, dict) or snapshot.get("success") is not True:
         return {
             "code": "OPERATOR_BROWSER_UNAVAILABLE",
-            "message": "内置浏览器暂未响应登录状态检查，请保持抖音获客 Agent 会话和浏览器打开。",
+            "message": "操作浏览器未连接。请点击“打开操作浏览器”，保持抖音页面打开后重试。",
             "state": "degraded",
         }
 
@@ -812,7 +824,10 @@ def create_live_session(
         # Validate before resolving a renderer callback so malformed URLs never
         # cause browser activity or hide behind a connection error.
         room_url = canonical_live_room_url(body.room_url)
-        callback = _resolve_desktop_browser_callback(body.operator_session_id)
+        callback = _resolve_desktop_browser_callback(
+            body.operator_session_id,
+            request_timeout_seconds=_OPERATOR_REQUEST_TIMEOUT_SECONDS,
+        )
         if callback is None:
             raise LiveMonitorError(
                 "OPERATOR_BROWSER_UNAVAILABLE",
@@ -866,7 +881,10 @@ def list_live_events(
             live_session_id=live_session_id,
         )
         if session.status == "watching":
-            callback = _resolve_desktop_browser_callback(operator_session_id or "")
+            callback = _resolve_desktop_browser_callback(
+                operator_session_id or "",
+                request_timeout_seconds=_OPERATOR_REQUEST_TIMEOUT_SECONDS,
+            )
             if callback is None:
                 raise LiveMonitorError(
                     "OPERATOR_BROWSER_UNAVAILABLE",
@@ -905,7 +923,10 @@ def stop_live_session(
         default=None, alias="operatorSessionId", max_length=500
     ),
 ) -> dict[str, Any] | JSONResponse:
-    callback = _resolve_desktop_browser_callback(operator_session_id or "")
+    callback = _resolve_desktop_browser_callback(
+        operator_session_id or "",
+        request_timeout_seconds=_OPERATOR_REQUEST_TIMEOUT_SECONDS,
+    )
     adapter = DesktopBrowserLiveAdapter(callback) if callback is not None else None
     try:
         session = _live_monitor().stop(

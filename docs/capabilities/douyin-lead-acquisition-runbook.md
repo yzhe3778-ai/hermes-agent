@@ -77,6 +77,8 @@ HERMES_DESKTOP_USER_DATA_DIR="$POC_ROOT/electron-user-data" \
 
 MediaCrawler 仍然单独安装，但 Hermes 工作台可以管理审核通过的本地 Sidecar 进程。Hermes 不复制它的 Cookie，也不把 Cookie 写入配置或业务数据库。
 
+这里不依赖 `/Users/ruoyu/Documents/获客遇见之网` 中的 `lead-agent` Docker 服务（`127.0.0.1:17680`）。那个服务属于“企业获客”页面，负责企业官网研究、知识库、Excel 和飞书同步；抖音采集使用的是独立的 MediaCrawler Sidecar（`127.0.0.1:18080`）。
+
 工作台行为：
 
 - 打开“抖音获客”页面只读取状态，不启动 Sidecar、不打开抖音、不开始采集；
@@ -88,9 +90,11 @@ MediaCrawler 仍然单独安装，但 Hermes 工作台可以管理审核通过�
 
 两套登录态互相隔离：
 
-1. “打开采集登录页”使用 MediaCrawler 审核通过的 `browser_data/cdp_<profile>` 目录，扫码后由该 profile 自己保存会话。
+1. “打开采集登录页”使用当前 Hermes profile 下固定的 `douyin-lead/browser-profile` 目录，扫码后由该 profile 自己保存会话；MediaCrawler 重装或路径变化不会清除它。
+   首次扫码完成后关闭登录窗口即可；以后重新打开 Hermes 会从这个 profile 读取登录状态，不需要再次扫码。登录窗口已经打开时，重复点击不会再启动第二个窗口，而是提示继续使用当前窗口。
+   开始采集前请关闭登录窗口，避免 Chrome profile 被占用；已保存登录态时，任务“开始采集”会自动启动本机 Sidecar。
 2. “打开操作浏览器”使用 Hermes 内置浏览器的持久化 partition，用于直播监听和审批后的回复。
-3. 页面只显示 `尚未打开`、`待扫码确认`、`已通过采集验证` 等非敏感状态；不读取、导出或同步 Cookie。
+3. 页面只显示 `尚未打开`、`待扫码确认`、`登录已保存`、`已通过采集验证` 等非敏感状态；只读取 Cookie 数据库的域名、过期时间和是否存在有效登录，不读取、导出或同步 Cookie 值。
 
 开始前检查：
 
@@ -100,6 +104,7 @@ MediaCrawler 仍然单独安装，但 Hermes 工作台可以管理审核通过�
 - 没有正在运行的另一个全局 crawler 进程；
 - 保存格式为小样本 JSON，不能改成无界抓取；
 - Hermes 工作台的采集器 origin 只包含 loopback/HTTPS origin，不含凭据、query 或 fragment。
+- `collector_browser_path` 由 Hermes 配置显式管理，并只接受本机可执行的 Chrome/Chromium；不要从第三方源码动态读取并执行浏览器路径。
 
 审核 commit 的抖音搜索实现会把小于 10 的作品上限自动提高到一整页。
 非商业 3 × 20 POC 必须先在独立 checkout 中应用 Hermes 审核过的硬截断补丁：
@@ -117,12 +122,27 @@ git -C "$MEDIACRAWLER_CHECKOUT" apply --check --unidiff-zero \
   /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-search-stream-v1.patch
 git -C "$MEDIACRAWLER_CHECKOUT" apply --unidiff-zero \
   /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-search-stream-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply --check \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-persistent-profile-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-persistent-profile-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply --check --unidiff-zero \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-navigation-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply --unidiff-zero \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-navigation-v1.patch
 ```
 
 适配器会验证补丁标记与关键截断逻辑；缺失时返回
 `COLLECTOR_VERSION_MISMATCH` 并拒绝启动。即使上游未来异常返回更多数据，导入层仍会再次限制为任务声明的作品数和每作品评论数。
 进程状态补丁会保留非零退出码的 `error` 状态；Hermes 适配器同时兼容尚未升级的 Sidecar 日志，避免再次把失败任务显示为完成。
 搜索流补丁让专用登录浏览器调用抖音当前的 `search/stream` 接口，并解析其分块 JSON；缺少该补丁时会拒绝启动。即使上游进程正常退出，只要没有可导入的作品或评论，任务也会显示明确的“未采集到公开内容”，不再显示“采集完成 0”。
+持久登录补丁让扫码页和采集进程都使用当前 Hermes profile 下的
+`douyin-lead/browser-profile`。首次使用新版本时，旧 checkout 内的登录
+状态会自动复制到这里；以后重装或更换 MediaCrawler checkout 也不会
+丢失登录。工作台只显示是否已保存及有效期，不返回 Cookie 名称或值。
+导航补丁在抖音首页主文档收到 HTTP 响应后继续执行，不再等待可能长期
+不结束的 `load` 或 `domcontentloaded`，避免出现“登录有效、页面已返回
+200，但 30 秒后仍超时”的假失败。
 
 在“抖音获客”工作台创建任务时固定使用：
 

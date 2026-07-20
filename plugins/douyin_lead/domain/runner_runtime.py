@@ -92,6 +92,7 @@ def get_collection_runner_coordinator() -> CollectionRunnerCoordinator | None:
             return existing
         database = DouyinLeadDatabase(paths.database)
         database.initialize()
+        sidecar = get_sidecar_runtime()
         adapter = MediaCrawlerAdapter(
             config.collector_base_url,
             checkout=config.collector_checkout,
@@ -102,7 +103,8 @@ def get_collection_runner_coordinator() -> CollectionRunnerCoordinator | None:
             collector=adapter,
             evidence=RawEvidenceStore(paths.raw_root),
             owner_id=f"desktop-{os.getpid()}-{uuid.uuid4().hex}",
-            on_collection_completed=get_sidecar_runtime().mark_login_verified,
+            on_collection_completed=sidecar.mark_login_verified,
+            ensure_collector_ready=sidecar.ensure_collection_ready,
         )
         coordinator = CollectionRunnerCoordinator(runner)
         _COORDINATORS[key] = coordinator

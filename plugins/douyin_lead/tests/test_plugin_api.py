@@ -101,7 +101,7 @@ def test_health_reports_attached_douyin_operator_browser_without_leaking_snapsho
     monkeypatch.setattr(
         plugin_api,
         "_resolve_desktop_browser_callback",
-        lambda session_id: callback if session_id == "desktop-session-1" else None,
+        lambda session_id, **_kwargs: callback if session_id == "desktop-session-1" else None,
     )
 
     response = client.get(
@@ -127,7 +127,7 @@ def test_health_keeps_explicit_douyin_login_prompt_degraded(
     monkeypatch.setattr(
         plugin_api,
         "_resolve_desktop_browser_callback",
-        lambda _session_id: lambda _tool_name, _args: {
+        lambda _session_id, **_kwargs: lambda _tool_name, _args: {
             "desktop_browser": True,
             "element_count": 3,
             "snapshot": 'Title: 抖音\nURL: https://www.douyin.com/\n@e0 button text="登录"',
@@ -150,13 +150,48 @@ def test_health_keeps_explicit_douyin_login_prompt_degraded(
     }
 
 
+def test_health_uses_a_short_operator_browser_probe_timeout(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, float]] = []
+
+    def resolve_callback(
+        session_id: str, *, request_timeout_seconds: float
+    ):
+        calls.append((session_id, request_timeout_seconds))
+        return lambda _tool_name, _args: {
+            "desktop_browser": True,
+            "error": "Desktop browser did not respond",
+            "success": False,
+        }
+
+    monkeypatch.setattr(
+        plugin_api,
+        "_resolve_desktop_browser_callback",
+        resolve_callback,
+    )
+
+    response = client.get(
+        "/api/plugins/douyin-lead/health",
+        params={"operatorSessionId": "desktop-session-1"},
+    )
+
+    assert response.status_code == 200
+    assert calls == [("desktop-session-1", 2.0)]
+    assert response.json()["checks"]["operatorBrowser"] == {
+        "code": "OPERATOR_BROWSER_UNAVAILABLE",
+        "message": "操作浏览器未连接。请点击“打开操作浏览器”，保持抖音页面打开后重试。",
+        "state": "degraded",
+    }
+
+
 def test_health_rejects_an_attached_non_douyin_page_as_operator_ready(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
         plugin_api,
         "_resolve_desktop_browser_callback",
-        lambda _session_id: lambda _tool_name, _args: {
+        lambda _session_id, **_kwargs: lambda _tool_name, _args: {
             "desktop_browser": True,
             "element_count": 20,
             "snapshot": "Title: Inbox",

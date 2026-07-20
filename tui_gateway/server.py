@@ -3643,6 +3643,8 @@ def _desktop_browser_request(
     sid: str,
     operation: str,
     payload: dict[str, Any] | None = None,
+    *,
+    timeout: float = 45,
 ) -> dict[str, Any]:
     """Send one blocking browser request to the active Desktop renderer."""
     from tools.desktop_browser_tool import DesktopBrowserProtocolError
@@ -3651,7 +3653,7 @@ def _desktop_browser_request(
         "browser.request",
         sid,
         {"operation": operation, "payload": payload or {}},
-        timeout=45,
+        timeout=timeout,
     )
     if not answer:
         raise DesktopBrowserProtocolError(
@@ -3813,6 +3815,8 @@ def _desktop_browser_agent_callback(
     sid: str,
     function_name: str,
     function_args: dict[str, Any] | None,
+    *,
+    request_timeout_seconds: float = 45,
 ) -> dict[str, Any]:
     """Execute existing ``browser_*`` tools against this session's webview."""
     from tools.desktop_browser_tool import (
@@ -3839,9 +3843,16 @@ def _desktop_browser_agent_callback(
             url, error = validate_desktop_browser_navigation(args.get("url"))
             if error:
                 raise DesktopBrowserProtocolError(error)
-            response = _desktop_browser_request(sid, "navigate", {"url": url})
+            response = _desktop_browser_request(
+                sid,
+                "navigate",
+                {"url": url},
+                timeout=request_timeout_seconds,
+            )
         elif function_name == "browser_back":
-            response = _desktop_browser_request(sid, "back")
+            response = _desktop_browser_request(
+                sid, "back", timeout=request_timeout_seconds
+            )
         elif function_name == "browser_snapshot":
             if "live" in args:
                 live, max_events = validate_desktop_browser_live_request(
@@ -3851,13 +3862,16 @@ def _desktop_browser_agent_callback(
                     sid,
                     "watch",
                     {"live": live, "maxEvents": max_events},
+                    timeout=request_timeout_seconds,
                 )
                 live_result = normalize_desktop_browser_live_result(
                     response.get("watch"),
                     max_events=max_events,
                 )
             else:
-                response = _desktop_browser_request(sid, "snapshot")
+                response = _desktop_browser_request(
+                    sid, "snapshot", timeout=request_timeout_seconds
+                )
         else:
             with _sessions_lock:
                 session = _sessions.get(sid) or {}
@@ -3906,7 +3920,12 @@ def _desktop_browser_agent_callback(
                     }
             write_guard.check(action, browser_session_key)
             try:
-                response = _desktop_browser_request(sid, "action", {"action": action})
+                response = _desktop_browser_request(
+                    sid,
+                    "action",
+                    {"action": action},
+                    timeout=request_timeout_seconds,
+                )
             except Exception as exc:
                 write_guard.record_failure(action, browser_session_key, exc)
                 raise
@@ -4009,7 +4028,9 @@ def _desktop_browser_agent_callback(
         return {"success": False, "error": str(exc), "desktop_browser": True}
 
 
-def desktop_browser_callback_for_session(session_id: str):
+def desktop_browser_callback_for_session(
+    session_id: str, *, request_timeout_seconds: float = 45
+):
     """Return a read/write browser callback only for a live Desktop session.
 
     Plugins that need the operator's authenticated embedded browser can use
@@ -4035,7 +4056,13 @@ def desktop_browser_callback_for_session(session_id: str):
                 sid, session = found
         if session is None or _session_source(session) != "desktop":
             return None
-    return lambda name, args: _desktop_browser_agent_callback(sid, name, args)
+    bounded_timeout = min(45.0, max(0.25, float(request_timeout_seconds)))
+    return lambda name, args: _desktop_browser_agent_callback(
+        sid,
+        name,
+        args,
+        request_timeout_seconds=bounded_timeout,
+    )
 
 
 def desktop_browser_action_callback_for_session(session_id: str):

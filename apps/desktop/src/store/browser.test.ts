@@ -7,6 +7,7 @@ import {
   $browserSessionRegistry,
   closeCurrentBrowserSession,
   driveBrowser,
+  ensureDouyinOperatorBrowserSession,
   normalizeBrowserUrl,
   openBrowserRail,
   resetBrowserRegistryForTests,
@@ -228,6 +229,20 @@ describe('browser rail store', () => {
     expect($browserCurrentSessionHasBrowser.get()).toBe(false)
     expect($browserCurrentState.get()).toMatchObject({ url: 'about:blank' })
     expect($browserSessionRegistry.get()['session-2']).toBeUndefined()
+  })
+
+  it('restores the latest supported Douyin page when a new live session takes over the operator profile', () => {
+    setBrowserSessionState('old-session', { url: 'https://live.douyin.com/410422114701' })
+    vi.setSystemTime(new Date('2026-07-05T00:01:00Z'))
+    setBrowserSessionState('unrelated-session', { url: 'https://life.douyin.com/p/login' })
+
+    const restored = ensureDouyinOperatorBrowserSession('new-session')
+
+    expect(restored.url).toBe('https://live.douyin.com/410422114701')
+    expect($browserSessionRegistry.get()['new-session']).toMatchObject({
+      partitionScope: 'profile',
+      url: 'https://live.douyin.com/410422114701'
+    })
   })
 
   it('removes the current session browser when its browser tab closes', () => {

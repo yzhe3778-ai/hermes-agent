@@ -54,11 +54,15 @@ export type CollectorServiceOwnership = "none" | "owned" | "external";
 export type CollectorLoginState =
   | "not_opened"
   | "awaiting_user"
+  | "saved"
   | "verified_by_run"
   | "error";
 
 export interface CollectorServiceStatus {
   crawlerState: CollectorCrawlerState;
+  loginBrowserOpen: boolean;
+  loginExpiresAt: IsoDateTime | null;
+  loginMessage: string;
   loginState: CollectorLoginState;
   message: string;
   origin: null | string;
@@ -118,6 +122,7 @@ export interface DouyinLeadConfig {
 
 export interface UpdateDouyinLeadConfigInput {
   collectorBaseUrl?: null | string;
+  collectorBrowserPath?: null | string;
   collectorCheckout?: null | string;
   collectorDataDir?: null | string;
   commercialAuthorizationRef?: null | string;

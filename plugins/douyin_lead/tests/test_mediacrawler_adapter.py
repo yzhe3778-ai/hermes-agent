@@ -608,6 +608,10 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
     core_path.parent.mkdir(parents=True)
     core_path.write_text(
         "# HERMES_POC_CAP_PATCH_V1\n"
+        "# HERMES_DOUYIN_NAVIGATION_PATCH_V1\n"
+        "# HERMES_PERSISTENT_PROFILE_PATCH_V1\n"
+        'await page.goto(self.index_url, wait_until="commit")\n'
+        'user_data_dir = os.environ.get("HERMES_DOUYIN_PROFILE_DIR")\n'
         "remaining_notes = config.CRAWLER_MAX_NOTES_COUNT\n"
         "while remaining_notes > 0:\n"
         '    for post_item in posts_res.get("data")[:remaining_notes]:\n'
@@ -623,6 +627,13 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
         "    return payload\n",
         encoding="utf-8",
     )
+    cdp_path = checkout / "tools" / "cdp_browser.py"
+    cdp_path.parent.mkdir(parents=True)
+    cdp_path.write_text(
+        "# HERMES_PERSISTENT_PROFILE_PATCH_V1\n"
+        'user_data_dir = os.environ.get("HERMES_DOUYIN_PROFILE_DIR")\n',
+        encoding="utf-8",
+    )
     monkeypatch.setattr(
         "plugins.douyin_lead.adapters.mediacrawler._git_head",
         lambda _checkout: TESTED_COMMIT,
@@ -632,6 +643,7 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
     assert verified.ready is True
     assert verified.profile_dir == "browser_data/cdp_dy_user_data_dir"
     assert verified.poc_cap_enforced is True
+    assert verified.persistent_profile_supported is True
 
     client_path.write_text("# unpatched client\n", encoding="utf-8")
     missing_search_patch = inspect_mediacrawler_checkout(checkout)

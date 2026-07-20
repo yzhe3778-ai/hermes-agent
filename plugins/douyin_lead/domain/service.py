@@ -180,6 +180,9 @@ class DouyinLeadService:
         except Exception:
             return {
                 "crawlerState": "unknown",
+                "loginBrowserOpen": False,
+                "loginExpiresAt": None,
+                "loginMessage": "无法检查采集登录档案。",
                 "loginState": "error",
                 "message": "无法检查 MediaCrawler Sidecar 状态。",
                 "origin": self.config.collector_base_url,

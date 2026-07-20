@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -58,6 +59,7 @@ def _verified() -> CheckoutVerification:
         message="verified",
         profile_dir="browser_data/cdp_hermes_poc_dy_user_data_dir",
         poc_cap_enforced=True,
+        persistent_profile_supported=True,
     )
 
 
@@ -80,10 +82,29 @@ def test_configured_absent_service_is_read_only_and_reports_stopped(tmp_path: Pa
     assert spawned == []
 
 
+def test_status_reports_when_the_dedicated_login_browser_still_owns_the_profile(
+    tmp_path: Path,
+) -> None:
+    state_root = tmp_path / "state"
+    (state_root / "browser-profile").mkdir(parents=True)
+    runtime = SidecarRuntime(
+        _config(tmp_path),
+        state_root=state_root,
+        checkout_verifier=lambda _checkout: _verified(),
+        port_probe=lambda _host, _port: False,
+        probe=lambda _origin: SidecarProbe(False, "unknown"),
+        profile_busy_probe=lambda _profile: True,
+    )
+
+    status = runtime.status().to_dict()
+
+    assert status["loginBrowserOpen"] is True
+
+
 def test_start_is_loopback_only_waits_for_idle_and_is_idempotent(tmp_path: Path) -> None:
     process = FakeProcess()
     config = _config(tmp_path)
-    spawned: list[tuple[tuple[str, ...], Path]] = []
+    spawned: list[tuple[tuple[str, ...], Path, dict[str, str]]] = []
     probe_calls = 0
 
     def probe(_origin: str) -> SidecarProbe:
@@ -92,7 +113,13 @@ def test_start_is_loopback_only_waits_for_idle_and_is_idempotent(tmp_path: Path)
         return SidecarProbe(probe_calls >= 3, "idle" if probe_calls >= 3 else "unknown")
 
     def launch(command: list[str], **kwargs: object) -> FakeProcess:
-        spawned.append((tuple(command), Path(str(kwargs["cwd"]))))
+        spawned.append(
+            (
+                tuple(command),
+                Path(str(kwargs["cwd"])),
+                dict(kwargs["env"]),  # type: ignore[arg-type]
+            )
+        )
         return process
 
     runtime = SidecarRuntime(
@@ -115,7 +142,7 @@ def test_start_is_loopback_only_waits_for_idle_and_is_idempotent(tmp_path: Path)
     assert started.pid == 4321
     assert repeated.ownership == "owned"
     assert len(spawned) == 1
-    command, cwd = spawned[0]
+    command, cwd, env = spawned[0]
     assert command[3:] == (
         "api.main:app",
         "--host",
@@ -126,6 +153,7 @@ def test_start_is_loopback_only_waits_for_idle_and_is_idempotent(tmp_path: Path)
         "warning",
     )
     assert cwd == config.collector_checkout
+    assert env["HERMES_DOUYIN_PROFILE_DIR"] == str(tmp_path / "state" / "browser-profile")
 
 
 def test_external_healthy_service_is_usable_but_cannot_be_stopped(tmp_path: Path) -> None:
@@ -144,6 +172,57 @@ def test_external_healthy_service_is_usable_but_cannot_be_stopped(tmp_path: Path
     with pytest.raises(SidecarRuntimeError) as captured:
         runtime.stop()
     assert captured.value.code == "SIDECAR_NOT_OWNED"
+
+
+def test_stop_owned_sidecar_stops_active_crawler_before_parent_process(tmp_path: Path) -> None:
+    process = FakeProcess()
+    crawler_running = True
+    stop_calls: list[str] = []
+
+    def probe(_origin: str) -> SidecarProbe:
+        return SidecarProbe(True, "running" if crawler_running else "idle")
+
+    def stop_crawler(origin: str) -> bool:
+        nonlocal crawler_running
+        stop_calls.append(origin)
+        crawler_running = False
+        return True
+
+    runtime = SidecarRuntime(
+        _config(tmp_path),
+        state_root=tmp_path / "state",
+        checkout_verifier=lambda _checkout: _verified(),
+        port_probe=lambda _host, _port: True,
+        probe=probe,
+        crawler_stopper=stop_crawler,
+    )
+    runtime._process = process
+
+    stopped = runtime.stop()
+
+    assert stopped.service_state == "stopped"
+    assert stop_calls == ["http://127.0.0.1:18080"]
+    assert process.terminate_calls == 1
+
+
+def test_stop_keeps_sidecar_alive_when_crawler_cannot_stop_safely(tmp_path: Path) -> None:
+    process = FakeProcess()
+    runtime = SidecarRuntime(
+        _config(tmp_path),
+        state_root=tmp_path / "state",
+        checkout_verifier=lambda _checkout: _verified(),
+        port_probe=lambda _host, _port: True,
+        probe=lambda _origin: SidecarProbe(True, "running"),
+        crawler_stopper=lambda _origin: False,
+    )
+    runtime._process = process
+
+    with pytest.raises(SidecarRuntimeError) as captured:
+        runtime.stop()
+
+    assert captured.value.code == "CRAWLER_STOP_FAILED"
+    assert captured.value.retryable is True
+    assert process.terminate_calls == 0
 
 
 def test_unhealthy_occupied_port_is_never_killed(tmp_path: Path) -> None:
@@ -223,8 +302,17 @@ def test_login_launch_uses_reviewed_dedicated_profile_without_exposing_command(t
     launched: list[tuple[str, ...]] = []
     browser = tmp_path / "Google Chrome"
     browser.write_text("", encoding="utf-8")
+    config = _config(tmp_path)
+    legacy_profile = (
+        config.collector_checkout
+        / "browser_data"
+        / "cdp_hermes_poc_dy_user_data_dir"
+    )
+    assert legacy_profile is not None
+    legacy_profile.mkdir(parents=True)
+    (legacy_profile / "Local State").write_text("legacy-login", encoding="utf-8")
     runtime = SidecarRuntime(
-        _config(tmp_path),
+        config,
         state_root=tmp_path / "state",
         checkout_verifier=lambda _checkout: _verified(),
         port_probe=lambda _host, _port: False,
@@ -243,7 +331,120 @@ def test_login_launch_uses_reviewed_dedicated_profile_without_exposing_command(t
     assert command[0] == str(browser)
     assert "https://www.douyin.com/" in command
     user_data_arg = next(item for item in command if item.startswith("--user-data-dir="))
-    assert user_data_arg.endswith("browser_data/cdp_hermes_poc_dy_user_data_dir")
+    assert user_data_arg == f"--user-data-dir={tmp_path / 'state' / 'browser-profile'}"
+    assert (tmp_path / "state" / "browser-profile" / "Local State").read_text(
+        encoding="utf-8"
+    ) == "legacy-login"
+
+
+def test_login_launch_prefers_explicit_hermes_browser_path(tmp_path: Path) -> None:
+    browser = (
+        tmp_path
+        / "Google Chrome for Testing.app"
+        / "Contents"
+        / "MacOS"
+        / "Google Chrome for Testing"
+    )
+    browser.parent.mkdir(parents=True)
+    browser.write_text("", encoding="utf-8")
+    browser.chmod(0o755)
+    base = _config(tmp_path)
+    config = DouyinLeadConfig(
+        collector_base_url=base.collector_base_url,
+        collector_browser_path=browser,
+        collector_checkout=base.collector_checkout,
+    )
+    launched: list[tuple[str, ...]] = []
+    runtime = SidecarRuntime(
+        config,
+        state_root=tmp_path / "state",
+        checkout_verifier=lambda _checkout: _verified(),
+        port_probe=lambda _host, _port: False,
+        probe=lambda _origin: SidecarProbe(False, "unknown"),
+        browser_resolver=lambda: (_ for _ in ()).throw(AssertionError("fallback used")),
+        browser_launcher=lambda command, **_kwargs: launched.append(tuple(command)),
+    )
+
+    runtime.open_login()
+
+    assert launched[0][0] == str(browser)
+
+
+def test_login_launch_reuses_an_already_open_persistent_profile(tmp_path: Path) -> None:
+    browser = tmp_path / "Google Chrome"
+    browser.write_text("", encoding="utf-8")
+    config = _config(tmp_path)
+    launched: list[tuple[str, ...]] = []
+    runtime = SidecarRuntime(
+        config,
+        state_root=tmp_path / "state",
+        checkout_verifier=lambda _checkout: _verified(),
+        browser_resolver=lambda: browser,
+        browser_launcher=lambda command, **_kwargs: launched.append(tuple(command)),
+        profile_busy_probe=lambda _profile: True,
+    )
+
+    result = runtime.open_login()
+
+    assert result["loginState"] == "awaiting_user"
+    assert "已经打开" in result["message"]
+    assert launched == []
+
+
+def test_login_launch_rejects_non_browser_executable_from_config(tmp_path: Path) -> None:
+    executable = tmp_path / "helper"
+    executable.write_text("", encoding="utf-8")
+    executable.chmod(0o755)
+    base = _config(tmp_path)
+    config = DouyinLeadConfig(
+        collector_base_url=base.collector_base_url,
+        collector_browser_path=executable,
+        collector_checkout=base.collector_checkout,
+    )
+    runtime = SidecarRuntime(
+        config,
+        state_root=tmp_path / "state",
+        checkout_verifier=lambda _checkout: _verified(),
+        port_probe=lambda _host, _port: False,
+        probe=lambda _origin: SidecarProbe(False, "unknown"),
+    )
+
+    with pytest.raises(SidecarRuntimeError) as captured:
+        runtime.open_login()
+
+    assert captured.value.code == "COLLECTOR_BROWSER_UNAVAILABLE"
+
+
+def test_status_detects_saved_douyin_login_without_reading_cookie_values(tmp_path: Path) -> None:
+    cookie_db = tmp_path / "state" / "browser-profile" / "Default" / "Cookies"
+    cookie_db.parent.mkdir(parents=True)
+    with sqlite3.connect(cookie_db) as connection:
+        connection.execute(
+            "CREATE TABLE cookies ("
+            "host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER"
+            ")"
+        )
+        connection.execute(
+            "INSERT INTO cookies VALUES (?, ?, ?, ?, ?)",
+            (".douyin.com", "sessionid", "", b"encrypted", 14_000_000_000_000_000),
+        )
+
+    runtime = SidecarRuntime(
+        _config(tmp_path),
+        state_root=tmp_path / "state",
+        checkout_verifier=lambda _checkout: _verified(),
+        port_probe=lambda _host, _port: False,
+        probe=lambda _origin: SidecarProbe(False, "unknown"),
+    )
+
+    status = runtime.status()
+
+    assert status.login_state == "saved"
+    assert status.login_expires_at == "2044-08-23T00:53:20+00:00"
+    assert "长期保存" in status.login_message
+    serialized = str(status.to_dict()).lower()
+    assert "encrypted" not in serialized
+    assert "sessionid" not in serialized
 
 
 def test_login_launch_is_refused_while_crawler_is_running(tmp_path: Path) -> None:

@@ -58,6 +58,16 @@ def test_config_accepts_loopback_http_or_https(url: str) -> None:
     assert config.collector_base_url
 
 
+def test_config_stores_an_explicit_non_secret_collector_browser_path(tmp_path: Path) -> None:
+    browser = tmp_path / "Google Chrome for Testing"
+
+    config = DouyinLeadConfig.from_mapping({"collector_browser_path": str(browser)})
+
+    assert config.collector_browser_path == browser
+    assert config.storage_dict()["collector_browser_path"] == str(browser)
+    assert "collector_browser_path" not in config.public_dict()
+
+
 @pytest.mark.parametrize("secret_key", ["cookie", "password", "token", "cdp_endpoint", "authorization"])
 def test_config_rejects_secret_fields(secret_key: str) -> None:
     with pytest.raises(ValueError, match="secret or browser credential"):

@@ -14,6 +14,7 @@ from hermes_constants import get_hermes_home
 _ALLOWED_FIELDS = {
     "agent_profile_id",
     "collector_base_url",
+    "collector_browser_path",
     "collector_checkout",
     "collector_data_dir",
     "commercial_authorization_ref",
@@ -100,6 +101,7 @@ def resolve_douyin_lead_paths() -> DouyinLeadPaths:
 @dataclass(frozen=True)
 class DouyinLeadConfig:
     collector_base_url: str | None = None
+    collector_browser_path: Path | None = None
     collector_checkout: Path | None = None
     collector_data_dir: Path | None = None
     commercial_use_authorized: bool = False
@@ -143,6 +145,9 @@ class DouyinLeadConfig:
 
         return cls(
             collector_base_url=_collector_base_url(values.get("collector_base_url")),
+            collector_browser_path=_optional_path(
+                values.get("collector_browser_path"), "collector_browser_path"
+            ),
             collector_checkout=_optional_path(values.get("collector_checkout"), "collector_checkout"),
             collector_data_dir=_optional_path(values.get("collector_data_dir"), "collector_data_dir"),
             commercial_use_authorized=commercial_use_authorized,
@@ -167,6 +172,9 @@ class DouyinLeadConfig:
         return {
             "agent_profile_id": self.agent_profile_id,
             "collector_base_url": self.collector_base_url,
+            "collector_browser_path": (
+                str(self.collector_browser_path) if self.collector_browser_path else None
+            ),
             "collector_checkout": str(self.collector_checkout) if self.collector_checkout else None,
             "collector_data_dir": str(self.collector_data_dir) if self.collector_data_dir else None,
             "commercial_authorization_ref": self.commercial_authorization_ref,

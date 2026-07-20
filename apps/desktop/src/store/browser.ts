@@ -94,6 +94,9 @@ type BrowserSessionRegistry = Record<string, BrowserSessionState>
 const STORAGE_KEY = 'hermes.desktop.browserRail.v1'
 const DEFAULT_BROWSER_URL = 'about:blank'
 const DRAFT_BROWSER_SESSION_ID = 'draft'
+export const DOUYIN_OPERATOR_HOME_URL = 'https://www.douyin.com/'
+
+const DOUYIN_OPERATOR_HOSTS = new Set(['douyin.com', 'live.douyin.com', 'v.douyin.com', 'www.douyin.com'])
 
 const BROWSER_DRIVE_ACTIONS = new Set<BrowserDriveAction>([
   'act',
@@ -524,6 +527,46 @@ export function ensureBrowserSessionState(sessionId: string | null | undefined):
   $browserSessionRegistry.set({ ...current, [key]: next })
 
   return next
+}
+
+function isDouyinOperatorUrl(url: string): boolean {
+  try {
+    return DOUYIN_OPERATOR_HOSTS.has(new URL(url).hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Attach the profile-wide persistent Douyin partition to the current live
+ * Desktop session. Runtime session ids change when a chat is recreated or
+ * resumed, while the Electron partition (and therefore cookies) intentionally
+ * stays stable. Reusing the latest supported Douyin URL makes that hand-off
+ * invisible without accidentally restoring the separate Douyin Life console.
+ */
+export function ensureDouyinOperatorBrowserSession(
+  sessionId: string | null | undefined
+): BrowserSessionState {
+  const key = browserSessionKey(sessionId)
+  const current = $browserSessionRegistry.get()
+  const existing = current[key]
+
+  if (existing) {
+    return existing
+  }
+
+  const previous = Object.values(current).reduce<BrowserSessionState | undefined>((latest, state) => {
+    if (!isDouyinOperatorUrl(state.url) || (latest && latest.updatedAt >= state.updatedAt)) {
+      return latest
+    }
+
+    return state
+  }, undefined)
+
+  return setBrowserSessionState(key, {
+    ...(previous?.title ? { title: previous.title } : {}),
+    url: previous?.url ?? DOUYIN_OPERATOR_HOME_URL
+  })
 }
 
 export function setBrowserSessionState(

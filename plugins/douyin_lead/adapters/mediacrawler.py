@@ -38,6 +38,8 @@ TESTED_MEDIACRAWLER_COMMIT = "0625e01a6bc717a3fc9c96d3dac7fb8957043838"
 MAX_UPSTREAM_RECORDS = 10_000
 POC_CAP_PATCH_MARKER = "HERMES_POC_CAP_PATCH_V1"
 SEARCH_STREAM_PATCH_MARKER = "HERMES_DOUYIN_SEARCH_STREAM_PATCH_V1"
+PERSISTENT_PROFILE_PATCH_MARKER = "HERMES_PERSISTENT_PROFILE_PATCH_V1"
+NAVIGATION_PATCH_MARKER = "HERMES_DOUYIN_NAVIGATION_PATCH_V1"
 
 
 def _now() -> str:
@@ -52,6 +54,7 @@ class CheckoutVerification:
     profile_dir: str | None
     error_code: str | None = None
     poc_cap_enforced: bool = False
+    persistent_profile_supported: bool = False
 
 
 def _git_head(checkout: Path) -> str | None:
@@ -154,16 +157,26 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
         )
 
     poc_cap_enforced = False
+    persistent_profile_supported = False
     try:
         core_path = (root / "media_platform" / "douyin" / "core.py").resolve(strict=True)
         core_path.relative_to(root)
         if core_path.stat().st_size > 2_000_000:
             raise ValueError("Douyin crawler source is unexpectedly large")
         core_source = core_path.read_text(encoding="utf-8")
+        persistent_profile_supported = all(
+            marker in core_source
+            for marker in (
+                PERSISTENT_PROFILE_PATCH_MARKER,
+                "HERMES_DOUYIN_PROFILE_DIR",
+            )
+        )
         poc_cap_enforced = all(
             marker in core_source
             for marker in (
                 POC_CAP_PATCH_MARKER,
+                NAVIGATION_PATCH_MARKER,
+                'goto(self.index_url, wait_until="commit")',
                 "remaining_notes = config.CRAWLER_MAX_NOTES_COUNT",
                 "while remaining_notes > 0:",
                 'for post_item in posts_res.get("data")[:remaining_notes]:',
@@ -185,8 +198,22 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
                 "_decode_search_stream",
             )
         )
+
+        cdp_path = (root / "tools" / "cdp_browser.py").resolve(strict=True)
+        cdp_path.relative_to(root)
+        if cdp_path.stat().st_size > 2_000_000:
+            raise ValueError("CDP browser source is unexpectedly large")
+        cdp_source = cdp_path.read_text(encoding="utf-8")
+        persistent_profile_supported = persistent_profile_supported and all(
+            marker in cdp_source
+            for marker in (
+                PERSISTENT_PROFILE_PATCH_MARKER,
+                "HERMES_DOUYIN_PROFILE_DIR",
+            )
+        )
     except (OSError, UnicodeError, ValueError):
         poc_cap_enforced = False
+        persistent_profile_supported = False
 
     return CheckoutVerification(
         True,
@@ -194,6 +221,7 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
         "Reviewed commit and dedicated crawler profile are configured",
         f"browser_data/cdp_{profile_name}",
         poc_cap_enforced=poc_cap_enforced,
+        persistent_profile_supported=persistent_profile_supported,
     )
 
 

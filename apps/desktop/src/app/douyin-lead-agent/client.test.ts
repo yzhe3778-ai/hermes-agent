@@ -218,6 +218,25 @@ describe('DesktopDouyinLeadClient', () => {
     })
   })
 
+  it('unwraps Electron IPC errors and preserves the collector browser next step', async () => {
+    api.mockRejectedValueOnce(
+      new Error(
+        `Error invoking remote method 'hermes:api': Error: 409: {"code":"COLLECTOR_BROWSER_BUSY","message":"MediaCrawler 专用浏览器仍在运行；请先关闭该窗口，再开始采集。","retryable":true}`
+      )
+    )
+    const client = new DesktopDouyinLeadClient()
+
+    const error = await client.startJob('job-1').catch(value => value)
+
+    expect(error).toBeInstanceOf(DouyinLeadApiError)
+    expect(error).toMatchObject({
+      code: 'COLLECTOR_BROWSER_BUSY',
+      message: 'MediaCrawler 专用浏览器仍在运行；请先关闭该窗口，再开始采集。',
+      retryable: true,
+      status: 409
+    })
+  })
+
   it('does not surface malformed transport bodies or embedded secrets', async () => {
     api.mockRejectedValueOnce(new Error('500: Bearer super-secret upstream response'))
     const client = new DesktopDouyinLeadClient()

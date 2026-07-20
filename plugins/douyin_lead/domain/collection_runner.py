@@ -27,6 +27,7 @@ class CollectionRunner:
         owner_id: str,
         lease_seconds: int = 60,
         on_collection_completed: Callable[[], None] | None = None,
+        ensure_collector_ready: Callable[[], object] | None = None,
     ) -> None:
         if not owner_id.strip():
             raise ValueError("runner owner_id must not be empty")
@@ -37,6 +38,7 @@ class CollectionRunner:
         self.owner_id = owner_id
         self.lease_seconds = lease_seconds
         self.on_collection_completed = on_collection_completed
+        self.ensure_collector_ready = ensure_collector_ready
         self.jobs = CollectionJobRepository(database)
         self.events = CollectionEventRepository(database)
         self.ingestion = IngestionService(database, evidence)
@@ -87,6 +89,8 @@ class CollectionRunner:
                         "COLLECTOR_RECOVERY_REQUIRED",
                         "采集进程状态不完整，已停止恢复以避免重复启动。",
                     )
+                if self.ensure_collector_ready is not None:
+                    self.ensure_collector_ready()
                 health = self.collector.health()
                 if not health.ready:
                     return self._fail(
@@ -190,6 +194,8 @@ class CollectionRunner:
             code = getattr(exc, "code", "COLLECTOR_UNAVAILABLE")
             allowed = {
                 "COLLECTOR_EMPTY_RESULT",
+                "COLLECTOR_BROWSER_BUSY",
+                "COLLECTOR_BROWSER_UNAVAILABLE",
                 "COLLECTOR_MALFORMED_RESPONSE",
                 "COLLECTOR_PROFILE_NOT_ISOLATED",
                 "COLLECTOR_RECOVERY_REQUIRED",

@@ -1,4 +1,4 @@
-import type { LiveEventPage, LiveSession } from '@hermes/shared'
+import type { LiveEventPage, LiveSession, ReadinessCheck } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -50,14 +50,24 @@ const eventPage: LiveEventPage = {
   }
 }
 
-function renderMonitor() {
+function renderMonitor({
+  onOpenOperatorBrowser,
+  operatorBrowserCheck
+}: {
+  onOpenOperatorBrowser?: () => void
+  operatorBrowserCheck?: ReadinessCheck
+} = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } }
   })
 
   return render(
     <QueryClientProvider client={queryClient}>
-      <LiveMonitor client={{ createLiveSession, listLiveEvents, stopLiveSession }} />
+      <LiveMonitor
+        client={{ createLiveSession, listLiveEvents, stopLiveSession }}
+        onOpenOperatorBrowser={onOpenOperatorBrowser}
+        operatorBrowserCheck={operatorBrowserCheck}
+      />
     </QueryClientProvider>
   )
 }
@@ -79,6 +89,25 @@ afterEach(() => {
 })
 
 describe('LiveMonitor', () => {
+  it('shows the exact recovery action when the operator browser is detached', async () => {
+    const onOpenOperatorBrowser = vi.fn()
+
+    renderMonitor({
+      onOpenOperatorBrowser,
+      operatorBrowserCheck: {
+        code: 'OPERATOR_BROWSER_UNAVAILABLE',
+        message: '操作浏览器未连接。请保持抖音页面打开。',
+        state: 'degraded'
+      }
+    })
+
+    expect(await screen.findByText('下一步：连接 Hermes 操作浏览器')).toBeTruthy()
+    expect(screen.getByText(/登录一次后会继续复用同一份抖音登录态/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: '开始只读监听' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '立即打开并登录' }))
+    expect(onOpenOperatorBrowser).toHaveBeenCalledOnce()
+  })
+
   it('requires a canonical HTTPS Douyin live-room URL before attaching', async () => {
     renderMonitor()
 

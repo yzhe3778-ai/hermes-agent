@@ -1,0 +1,8 @@
+diff --git a/media_platform/douyin/core.py b/media_platform/douyin/core.py
+index 4ce2082..a486f44 100644
+--- a/media_platform/douyin/core.py
++++ b/media_platform/douyin/core.py
+@@ -98 +98,2 @@ class DouYinCrawler(AbstractCrawler):
+-            await self.context_page.goto(self.index_url)
++            # HERMES_DOUYIN_NAVIGATION_PATCH_V1
++            await self.context_page.goto(self.index_url, wait_until="commit")

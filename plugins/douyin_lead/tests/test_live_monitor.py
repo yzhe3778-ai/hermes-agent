@@ -237,7 +237,9 @@ def test_live_api_requires_attached_desktop_session_and_streams_persisted_events
     }
 
     monkeypatch.setattr(
-        plugin_api, "_resolve_desktop_browser_callback", lambda _session_id: None
+        plugin_api,
+        "_resolve_desktop_browser_callback",
+        lambda _session_id, **_kwargs: None,
     )
     unavailable = client.post("/api/plugins/douyin-lead/live-sessions", json=body)
 
@@ -252,7 +254,7 @@ def test_live_api_requires_attached_desktop_session_and_streams_persisted_events
     monkeypatch.setattr(
         plugin_api,
         "_resolve_desktop_browser_callback",
-        lambda session_id: callback if session_id == "desktop-session-1" else None,
+        lambda session_id, **_kwargs: callback if session_id == "desktop-session-1" else None,
     )
 
     created = client.post("/api/plugins/douyin-lead/live-sessions", json=body)

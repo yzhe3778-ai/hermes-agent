@@ -26,6 +26,15 @@ chunk-framed `stream` endpoint. The reviewed
 lets the dedicated authenticated browser issue that request and decodes only
 the returned public search records. Without it, the reviewed upstream commit
 can exit successfully while returning zero works for common keywords.
+The reviewed
+[`patches/mediacrawler-persistent-profile-v1.patch`](./patches/mediacrawler-persistent-profile-v1.patch)
+routes CDP and fallback browser launches to the same Hermes-owned profile.
+This keeps login state outside a replaceable or temporary MediaCrawler
+checkout, without putting cookie values in Hermes config or business data.
+The reviewed
+[`patches/mediacrawler-douyin-navigation-v1.patch`](./patches/mediacrawler-douyin-navigation-v1.patch)
+continues after the Douyin main document is committed instead of waiting for
+the page's long-lived resources or script-driven DOM lifecycle to settle.
 
 Hermes may start the separately installed WebUI with its checkout-local Python
 environment and bind it to the configured loopback port. Process ownership is
@@ -88,6 +97,12 @@ Used endpoints:
    Hermes rejects a checkout without this marker, and a terminal crawler run
    with zero importable records is reported as `COLLECTOR_EMPTY_RESULT` rather
    than “completed 0”.
+10. Apply the persistent-profile patch so both browser launch paths honor the
+    Hermes-owned `HERMES_DOUYIN_PROFILE_DIR`. Hermes supplies this variable
+    itself and never accepts it from the ambient process environment.
+11. Apply the navigation patch so the initial Douyin page uses
+    `wait_until="commit"`; waiting for the full `load` or `domcontentloaded`
+    event can time out even after Douyin has returned a valid HTTP 200 page.
 
 ### Commercial gate
 

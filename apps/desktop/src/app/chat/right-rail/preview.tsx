@@ -116,6 +116,7 @@ export function ChatPreviewRail({ onRestartServer, setTitlebarToolGroup }: ChatP
   }
 
   const isPreview = activeTab.id === RIGHT_RAIL_PREVIEW_TAB_ID
+  const browserActive = activeTab.id === RIGHT_RAIL_BROWSER_TAB_ID
 
   return (
     <aside
@@ -237,7 +238,12 @@ export function ChatPreviewRail({ onRestartServer, setTitlebarToolGroup }: ChatP
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">
-        {isPreviewRailTab(activeTab) ? (
+        {browserOpen && (
+          <div className={cn('h-full w-full', !browserActive && 'hidden')}>
+            <BrowserPane setTitlebarToolGroup={browserActive ? setTitlebarToolGroup : undefined} />
+          </div>
+        )}
+        {isPreviewRailTab(activeTab) && (
           <PreviewPane
             embedded
             onRestartServer={isPreview ? onRestartServer : undefined}
@@ -245,8 +251,6 @@ export function ChatPreviewRail({ onRestartServer, setTitlebarToolGroup }: ChatP
             setTitlebarToolGroup={setTitlebarToolGroup}
             target={activeTab.target}
           />
-        ) : (
-          <BrowserPane setTitlebarToolGroup={setTitlebarToolGroup} />
         )}
       </div>
     </aside>

@@ -174,6 +174,27 @@ def test_runner_completes_fixture_and_advances_event_cursor(
     assert second_page == []
 
 
+def test_queued_job_ensures_the_managed_sidecar_before_health_check(
+    database: DouyinLeadDatabase, tmp_path: Path
+) -> None:
+    job_id = _queued_job(database)
+    collector = CountingCollector(complete_immediately=True)
+    calls: list[str] = []
+    runner = CollectionRunner(
+        database=database,
+        collector=collector,
+        evidence=RawEvidenceStore(tmp_path / "raw"),
+        owner_id="runner-sidecar",
+        lease_seconds=60,
+        ensure_collector_ready=lambda: calls.append("sidecar-ready"),
+    )
+
+    completed = runner.run_once(job_id=job_id, workspace_id=WORKSPACE_ID)
+
+    assert completed.status == "completed"
+    assert calls == ["sidecar-ready"]
+
+
 def test_completed_collector_with_no_records_is_reported_as_empty_not_completed(
     database: DouyinLeadDatabase, tmp_path: Path
 ) -> None:

@@ -880,7 +880,8 @@ def test_plugin_browser_callback_resolves_only_live_desktop_sessions(monkeypatch
     monkeypatch.setattr(
         server,
         "_desktop_browser_agent_callback",
-        lambda sid, name, args: calls.append((sid, name, args)) or {"success": True},
+        lambda sid, name, args, **_kwargs: calls.append((sid, name, args))
+        or {"success": True},
     )
 
     callback = server.desktop_browser_callback_for_session("durable-desktop-key")
@@ -892,6 +893,31 @@ def test_plugin_browser_callback_resolves_only_live_desktop_sessions(monkeypatch
     ]
     assert server.desktop_browser_callback_for_session("durable-tui-key") is None
     assert server.desktop_browser_callback_for_session("missing") is None
+
+
+def test_plugin_browser_callback_can_bound_one_renderer_request(monkeypatch):
+    sid = "plugin-desktop-browser-timeout-test"
+    monkeypatch.setitem(
+        server._sessions,
+        sid,
+        {"session_key": "durable-timeout-key", "source": "desktop"},
+    )
+    calls = []
+
+    def callback(resolved_sid, name, args, *, request_timeout_seconds=45):
+        calls.append((resolved_sid, name, args, request_timeout_seconds))
+        return {"success": False, "error": "renderer detached"}
+
+    monkeypatch.setattr(server, "_desktop_browser_agent_callback", callback)
+
+    resolved = server.desktop_browser_callback_for_session(
+        "durable-timeout-key",
+        request_timeout_seconds=2.0,
+    )
+
+    assert resolved is not None
+    assert resolved("browser_snapshot", {})["success"] is False
+    assert calls == [(sid, "browser_snapshot", {}, 2.0)]
 
 
 def test_plugin_browser_action_callback_uses_only_the_live_desktop_webview(monkeypatch):
