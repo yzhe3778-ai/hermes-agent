@@ -112,6 +112,8 @@ def test_authorized_metrics_keep_their_range_and_drive_explainable_kpis(
     assert overview["orders"]["value"] == 2
     assert overview["unitPriceFen"]["value"] == 8_800
     assert overview["visitors"]["value"] == 10
+    assert overview["conversionRate"]["value"] == 0.2
+    assert overview["conversionRate"]["changeRate"] == 1.0
     assert len(overview["orders"]["evidenceIds"]) == 1
 
 

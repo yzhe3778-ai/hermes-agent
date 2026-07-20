@@ -70,14 +70,68 @@ def authorization_payload(authorization: dict, *, token: str | None = None) -> d
     }
 
 
+def test_approval_reject_and_revision_require_and_preserve_reviewer_notes(
+    client: TestClient,
+) -> None:
+    product = seed_product(client)
+    rejected_plan = title_plan_ready_for_approval(client, product)
+    rejected_approval = client.post(
+        f"/api/plugins/ai-store-brain/plans/{rejected_plan['id']}/submit"
+    ).json()
+
+    missing_note = client.post(
+        f"/api/plugins/ai-store-brain/approvals/{rejected_approval['id']}/decision",
+        json={
+            "decision": "reject",
+            "expectedPlanFingerprint": rejected_plan["baseline"]["fingerprint"],
+        },
+    )
+    assert missing_note.status_code == 400
+    rejected = client.post(
+        f"/api/plugins/ai-store-brain/approvals/{rejected_approval['id']}/decision",
+        json={
+            "decision": "reject",
+            "expectedPlanFingerprint": rejected_plan["baseline"]["fingerprint"],
+            "note": "标题承诺缺少依据",
+        },
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["reviewerNote"] == "标题承诺缺少依据"
+    assert (
+        client.get(f"/api/plugins/ai-store-brain/plans/{rejected_plan['id']}").json()[
+            "status"
+        ]
+        == "rejected"
+    )
+
+    revision_plan = title_plan_ready_for_approval(client, product)
+    revision_approval = client.post(
+        f"/api/plugins/ai-store-brain/plans/{revision_plan['id']}/submit"
+    ).json()
+    revision = client.post(
+        f"/api/plugins/ai-store-brain/approvals/{revision_approval['id']}/decision",
+        json={
+            "decision": "request_revision",
+            "expectedPlanFingerprint": revision_plan["baseline"]["fingerprint"],
+            "note": "请只保留标题单变量",
+        },
+    )
+    assert revision.status_code == 200
+    assert revision.json()["reviewerNote"] == "请只保留标题单变量"
+    assert (
+        client.get(f"/api/plugins/ai-store-brain/plans/{revision_plan['id']}").json()[
+            "status"
+        ]
+        == "draft"
+    )
+
+
 def test_approval_one_time_grant_execution_verification_and_rollback(
     client: TestClient,
 ) -> None:
     product = seed_product(client)
     plan = title_plan_ready_for_approval(client, product)
-    submitted = client.post(
-        f"/api/plugins/ai-store-brain/plans/{plan['id']}/submit"
-    )
+    submitted = client.post(f"/api/plugins/ai-store-brain/plans/{plan['id']}/submit")
     assert submitted.status_code == 201
     approval = submitted.json()
     assert approval["status"] == "pending"
@@ -119,7 +173,9 @@ def test_approval_one_time_grant_execution_verification_and_rollback(
         "/api/plugins/ai-store-brain/executions", json={"planId": plan["id"]}
     ).json()
     assert repeated["id"] == execution["id"]
-    assert repeated["authorization"]["idempotencyKey"] == authorization["idempotencyKey"]
+    assert (
+        repeated["authorization"]["idempotencyKey"] == authorization["idempotencyKey"]
+    )
     authorization = repeated["authorization"]
 
     with default_database().connection() as conn:
@@ -396,9 +452,7 @@ def test_approved_schedule_is_leased_once_and_completes_only_after_verified_writ
         f"/api/plugins/ai-store-brain/plans/{plan['id']}/submit"
     ).json()
     clock_value = {"now": datetime.now(UTC)}
-    service = StoreBrainService(
-        default_database(), clock=lambda: clock_value["now"]
-    )
+    service = StoreBrainService(default_database(), clock=lambda: clock_value["now"])
     monkeypatch.setattr(plugin_api, "_service", lambda: service)
     execute_at = clock_value["now"] + timedelta(minutes=2)
 
@@ -414,13 +468,14 @@ def test_approved_schedule_is_leased_once_and_completes_only_after_verified_writ
     assert scheduled_response.status_code == 201, scheduled_response.text
     scheduled = scheduled_response.json()
     assert scheduled["status"] == "pending"
-    assert client.get(
-        f"/api/plugins/ai-store-brain/approvals/{approval['id']}"
-    ).json()["status"] == "approved"
+    assert (
+        client.get(f"/api/plugins/ai-store-brain/approvals/{approval['id']}").json()[
+            "status"
+        ]
+        == "approved"
+    )
 
-    early = client.post(
-        "/api/plugins/ai-store-brain/scheduled-executions/claim"
-    ).json()
+    early = client.post("/api/plugins/ai-store-brain/scheduled-executions/claim").json()
     assert early["item"] is None
     assert early["nextDueAt"] == scheduled["executeAt"]
 
@@ -442,10 +497,13 @@ def test_approved_schedule_is_leased_once_and_completes_only_after_verified_writ
     execution = claimed["preparedExecution"]
     authorization = execution["authorization"]
 
-    assert client.post(
-        f"/api/plugins/ai-store-brain/executions/{execution['id']}/authorize",
-        json=authorization_payload(authorization),
-    ).status_code == 200
+    assert (
+        client.post(
+            f"/api/plugins/ai-store-brain/executions/{execution['id']}/authorize",
+            json=authorization_payload(authorization),
+        ).status_code
+        == 200
+    )
     result = {
         "baselineFingerprint": plan["baseline"]["fingerprint"],
         "executionId": execution["id"],
@@ -464,10 +522,13 @@ def test_approved_schedule_is_leased_once_and_completes_only_after_verified_writ
         },
         "preWriteContent": product["content"],
     }
-    assert client.post(
-        f"/api/plugins/ai-store-brain/executions/{execution['id']}/verify",
-        json={"authorizationToken": authorization["token"], "result": result},
-    ).json()["status"] == "succeeded"
+    assert (
+        client.post(
+            f"/api/plugins/ai-store-brain/executions/{execution['id']}/verify",
+            json={"authorizationToken": authorization["token"], "result": result},
+        ).json()["status"]
+        == "succeeded"
+    )
     completed = client.post(
         f"/api/plugins/ai-store-brain/scheduled-executions/{scheduled['id']}/complete",
         json={
@@ -478,7 +539,5 @@ def test_approved_schedule_is_leased_once_and_completes_only_after_verified_writ
     assert completed.status_code == 200, completed.text
     assert completed.json()["item"]["status"] == "succeeded"
     assert completed.json()["nextDueAt"] is None
-    listed = client.get(
-        "/api/plugins/ai-store-brain/scheduled-executions"
-    ).json()
+    listed = client.get("/api/plugins/ai-store-brain/scheduled-executions").json()
     assert listed["items"][0]["status"] == "succeeded"

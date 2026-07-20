@@ -205,4 +205,70 @@ describe('优化方案页', () => {
     expect(await screen.findByText('事实、格式和利润保护检查通过，可提交审批。')).toBeTruthy()
     expect(client.validateOptimizationPlan).toHaveBeenCalledWith(plan.id)
   })
+
+  it('已有草稿时切换商品必须确认，确认后清空上一商品草稿', async () => {
+    const secondProduct: ProductSummary = {
+      ...product,
+      content: { ...product.content, title: '二店双人茶位' },
+      id: 'product-2',
+      platformProductId: 'platform-2'
+    }
+
+    const client = {
+      createOptimizationPlan: vi.fn(async () => plan),
+      listOwnedAssets: vi.fn(async () => ({ items: [], nextCursor: null }))
+    }
+
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+
+    render(<ProductOptimizerTab client={client as never} products={[product, secondProduct]} />)
+    fireEvent.click(screen.getByRole('button', { name: '建立优化草稿' }))
+    await waitFor(() => expect(client.createOptimizationPlan).toHaveBeenCalledOnce())
+    expect(screen.getByText('草稿')).toBeTruthy()
+
+    const select = screen.getByLabelText('优化商品') as HTMLSelectElement
+    fireEvent.change(select, { target: { value: secondProduct.id } })
+    expect(select.value).toBe(product.id)
+    expect(screen.getAllByText(product.content.title).length).toBeGreaterThan(0)
+
+    fireEvent.change(select, { target: { value: secondProduct.id } })
+    await waitFor(() => expect(select.value).toBe(secondProduct.id))
+    expect(screen.getAllByText(secondProduct.content.title).length).toBeGreaterThan(0)
+    expect(screen.queryByText('草稿')).toBeNull()
+    expect(confirm).toHaveBeenCalledTimes(2)
+  })
+
+  it('从诊断历史进入时预填历史内容，但方案基线仍由后端取当前线上版本', async () => {
+    const version = {
+      capturedAt: '2026-07-13T00:00:00Z',
+      content: { ...product.content, description: '历史简介', title: '历史双人茶位' },
+      fingerprint: 'history-fingerprint',
+      id: 'version-1',
+      productId: product.id
+    }
+
+    const client = {
+      createOptimizationPlan: vi.fn(async () => plan),
+      listOwnedAssets: vi.fn(async () => ({ items: [], nextCursor: null }))
+    }
+
+    render(
+      <ProductOptimizerTab
+        client={client as never}
+        initialDiagnosisIds={['diagnosis-1']}
+        initialProductId={product.id}
+        initialVersion={version}
+        products={[product]}
+      />
+    )
+
+    expect((screen.getByLabelText('优化标题') as HTMLInputElement).value).toBe('历史双人茶位')
+    expect((screen.getByLabelText('优化简介') as HTMLTextAreaElement).value).toBe('历史简介')
+    fireEvent.click(screen.getByRole('button', { name: '建立优化草稿' }))
+    await waitFor(() =>
+      expect(client.createOptimizationPlan).toHaveBeenCalledWith(
+        expect.objectContaining({ diagnosisIds: ['diagnosis-1'], productId: product.id })
+      )
+    )
+  })
 })

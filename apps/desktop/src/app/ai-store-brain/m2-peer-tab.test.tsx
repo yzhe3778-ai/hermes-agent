@@ -132,4 +132,33 @@ describe('同行对标页', () => {
 
     expect(await screen.findByText('¥19.00起（单位未说明）', { exact: false })).toBeTruthy()
   })
+
+  it('把城市、距离和价格带作为服务端筛选条件提交', async () => {
+    const client = {
+      createPeerSample: vi.fn(),
+      listPeerSamples: vi.fn(async () => ({ items: samples, nextCursor: null }))
+    }
+
+    render(<PeerBenchmarkTab client={client as never} products={[product]} />)
+    await waitFor(() => expect(client.listPeerSamples).toHaveBeenCalledOnce())
+
+    fireEvent.change(screen.getByLabelText('筛选同行样本'), { target: { value: '功夫茶' } })
+    fireEvent.change(screen.getByLabelText('同行城市'), { target: { value: '成都' } })
+    fireEvent.change(screen.getByLabelText('最大距离（米）'), { target: { value: '3000' } })
+    fireEvent.change(screen.getByLabelText('最低价格（元）'), { target: { value: '68' } })
+    fireEvent.change(screen.getByLabelText('最高价格（元）'), { target: { value: '128' } })
+    fireEvent.click(screen.getByRole('button', { name: '应用筛选' }))
+
+    await waitFor(() =>
+      expect(client.listPeerSamples).toHaveBeenLastCalledWith({
+        city: '成都',
+        limit: 100,
+        maxDistanceMeters: 3000,
+        maxPriceFen: 12800,
+        minPriceFen: 6800,
+        productId: product.id,
+        query: '功夫茶'
+      })
+    )
+  })
 })

@@ -190,4 +190,52 @@ describe('巡店与审批页', () => {
       })
     )
   })
+
+  it('驳回和请求修改都要求原因，并把批注保存在审批结果中', async () => {
+    const secondPlan = { ...plan, id: 'plan-2' }
+    const secondApproval = { ...approval, id: 'approval-2', planId: secondPlan.id }
+
+    const rejectApproval = vi.fn(async (_id: string, input: { note?: string }) => ({
+      ...approval,
+      reviewerNote: input.note ?? null,
+      status: 'rejected' as const
+    }))
+
+    const requestApprovalRevision = vi.fn(async (_id: string, input: { note?: string }) => ({
+      ...secondApproval,
+      reviewerNote: input.note ?? null,
+      status: 'rejected' as const
+    }))
+
+    const client = {
+      getOptimizationPlan: vi.fn(async (id: string) => (id === secondPlan.id ? secondPlan : plan)),
+      listApprovals: vi.fn(async () => ({ items: [approval, secondApproval], nextCursor: null })),
+      rejectApproval,
+      requestApprovalRevision
+    }
+
+    render(<PatrolApprovalTab client={client as never} products={[product]} sessionBridge={{} as never} />)
+
+    await screen.findAllByText('双人下午茶')
+    expect(screen.getAllByRole('button', { name: '驳回' })[0].hasAttribute('disabled')).toBe(true)
+    expect(screen.getAllByRole('button', { name: '请求修改' })[1].hasAttribute('disabled')).toBe(true)
+
+    fireEvent.change(screen.getByLabelText('审批批注 approval-1'), { target: { value: '标题承诺缺少依据' } })
+    fireEvent.click(screen.getAllByRole('button', { name: '驳回' })[0])
+    await waitFor(() =>
+      expect(rejectApproval).toHaveBeenCalledWith(approval.id, {
+        expectedPlanFingerprint: plan.baseline.fingerprint,
+        note: '标题承诺缺少依据'
+      })
+    )
+
+    fireEvent.change(screen.getByLabelText('审批批注 approval-2'), { target: { value: '请只保留标题单变量' } })
+    fireEvent.click(screen.getByRole('button', { name: '请求修改' }))
+    await waitFor(() =>
+      expect(requestApprovalRevision).toHaveBeenCalledWith(secondApproval.id, {
+        expectedPlanFingerprint: secondPlan.baseline.fingerprint,
+        note: '请只保留标题单变量'
+      })
+    )
+  })
 })

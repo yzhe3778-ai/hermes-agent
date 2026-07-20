@@ -636,24 +636,42 @@ export function PatrolApprovalTab({
           <h2 className="text-sm font-semibold">巡店运行记录</h2>
           <div className="mt-3 grid gap-2">
             {runs.map(run => (
-              <div
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm"
-                key={run.id}
-              >
-                <span>{run.id}</span>
-                <div className="flex items-center gap-2">
-                  <span className="text-(--ui-text-tertiary)">
-                    {run.status} · 诊断 {run.diagnosesCreated} 条
-                  </span>
-                  <Button
-                    disabled={busyId !== null || ['queued', 'running'].includes(run.status)}
-                    onClick={() => void viewReport(run)}
-                    size="sm"
-                    variant="outline"
-                  >
-                    查看报告
-                  </Button>
+              <div className="rounded-lg border px-3 py-2 text-sm" key={run.id}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{run.id}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-(--ui-text-tertiary)">
+                      {run.status} · 诊断 {run.diagnosesCreated} 条 · {run.durationMs ?? '—'} ms
+                    </span>
+                    <Button
+                      disabled={busyId !== null || ['queued', 'running'].includes(run.status)}
+                      onClick={() => void viewReport(run)}
+                      size="sm"
+                      variant="outline"
+                    >
+                      查看报告
+                    </Button>
+                  </div>
                 </div>
+                <details className="mt-2 rounded-md bg-muted/25 px-3 py-2 text-xs">
+                  <summary className="cursor-pointer text-(--ui-text-secondary)">运行轨迹与失败摘要</summary>
+                  <p className="mt-2 break-all text-(--ui-text-tertiary)">
+                    Trace：{run.traceId ?? '旧记录未提供'} · 模型：{run.modelRef ?? '旧记录未提供'} · 成本：¥
+                    {((run.costFen ?? 0) / 100).toFixed(2)}
+                  </p>
+                  {run.errorCode && (
+                    <p className="mt-1 text-destructive">
+                      {run.errorCode}：{run.errorMessage ?? '未提供失败摘要'}
+                    </p>
+                  )}
+                  <ol className="mt-2 grid gap-1">
+                    {(run.steps ?? []).map((step, index) => (
+                      <li key={`${step.name}-${step.productId ?? index}`}>
+                        {index + 1}. {step.name} · {step.status} · {step.detail}
+                      </li>
+                    ))}
+                  </ol>
+                </details>
               </div>
             ))}
           </div>

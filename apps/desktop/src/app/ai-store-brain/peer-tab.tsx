@@ -94,10 +94,12 @@ function yuanToFen(value: string): number {
 
 export function PeerBenchmarkTab({
   client,
+  initialProductId,
   onDiscover,
   products
 }: {
   client: StoreBrainM0Client
+  initialProductId?: string
   onDiscover?: (product: ProductSummary) => Promise<void>
   products: ProductSummary[]
 }) {
@@ -107,10 +109,14 @@ export function PeerBenchmarkTab({
   const [form, setForm] = useState(EMPTY_FORM)
   const [formOpen, setFormOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const [city, setCity] = useState('')
+  const [maxDistanceMeters, setMaxDistanceMeters] = useState('')
+  const [maxPriceYuan, setMaxPriceYuan] = useState('')
+  const [minPriceYuan, setMinPriceYuan] = useState('')
   const [samples, setSamples] = useState<PeerSample[]>([])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [discoveryStarted, setDiscoveryStarted] = useState(false)
-  const [selectedProductId, setSelectedProductId] = useState(products[0]?.id ?? '')
+  const [selectedProductId, setSelectedProductId] = useState(initialProductId ?? products[0]?.id ?? '')
   const selectedProduct = products.find(product => product.id === selectedProductId) ?? products[0]
 
   const filteredSamples = useMemo(() => {
@@ -125,8 +131,17 @@ export function PeerBenchmarkTab({
     )
   }, [query, samples])
 
-  async function loadSamples(product: ProductSummary) {
-    const page = await client.listPeerSamples({ limit: 100, productId: product.id })
+  async function loadSamples(product: ProductSummary, applyFilters = false) {
+    const page = await client.listPeerSamples({
+      ...(applyFilters && city.trim() ? { city: city.trim() } : {}),
+      ...(applyFilters && maxDistanceMeters ? { maxDistanceMeters: Math.round(Number(maxDistanceMeters)) } : {}),
+      ...(applyFilters && maxPriceYuan ? { maxPriceFen: yuanToFen(maxPriceYuan) } : {}),
+      ...(applyFilters && minPriceYuan ? { minPriceFen: yuanToFen(minPriceYuan) } : {}),
+      ...(applyFilters && query.trim() ? { query: query.trim() } : {}),
+      limit: 100,
+      productId: product.id
+    })
+
     setSamples(page.items)
   }
 
@@ -158,7 +173,7 @@ export function PeerBenchmarkTab({
     }
   }, [client, selectedProduct])
 
-  async function refreshSamples() {
+  async function refreshSamples(applyFilters: boolean) {
     if (!selectedProduct || busy) {
       return
     }
@@ -167,7 +182,7 @@ export function PeerBenchmarkTab({
     setError(null)
 
     try {
-      await loadSamples(selectedProduct)
+      await loadSamples(selectedProduct, applyFilters)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : '同行样本刷新失败。')
     } finally {
@@ -309,6 +324,43 @@ export function PeerBenchmarkTab({
           placeholder="筛选门店、标题或摘要"
           value={query}
         />
+        <Input
+          aria-label="同行城市"
+          className="w-28"
+          onChange={event => setCity(event.target.value)}
+          placeholder="城市"
+          value={city}
+        />
+        <Input
+          aria-label="最大距离（米）"
+          className="w-32"
+          inputMode="numeric"
+          min="0"
+          onChange={event => setMaxDistanceMeters(event.target.value)}
+          placeholder="距离上限/米"
+          type="number"
+          value={maxDistanceMeters}
+        />
+        <Input
+          aria-label="最低价格（元）"
+          className="w-28"
+          inputMode="decimal"
+          min="0"
+          onChange={event => setMinPriceYuan(event.target.value)}
+          placeholder="最低价"
+          type="number"
+          value={minPriceYuan}
+        />
+        <Input
+          aria-label="最高价格（元）"
+          className="w-28"
+          inputMode="decimal"
+          min="0"
+          onChange={event => setMaxPriceYuan(event.target.value)}
+          placeholder="最高价"
+          type="number"
+          value={maxPriceYuan}
+        />
         <Button onClick={() => setFormOpen(true)} size="sm" type="button" variant="outline">
           <Codicon name="add" />
           添加公开样本
@@ -323,9 +375,13 @@ export function PeerBenchmarkTab({
           <Codicon name="sparkle" />
           AI 搜索公开同行
         </Button>
-        <Button disabled={busy} onClick={() => void refreshSamples()} size="sm" type="button" variant="outline">
+        <Button disabled={busy} onClick={() => void refreshSamples(false)} size="sm" type="button" variant="outline">
           <Codicon name="refresh" />
           刷新样本
+        </Button>
+        <Button disabled={busy} onClick={() => void refreshSamples(true)} size="sm" type="button" variant="outline">
+          <Codicon name="filter" />
+          应用筛选
         </Button>
         <Button
           disabled={selectedIds.length < 2 || busy}

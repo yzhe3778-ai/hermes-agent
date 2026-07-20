@@ -24,6 +24,10 @@ function changeText(value: null | number): string {
   return `${value >= 0 ? '+' : ''}${(value * 100).toFixed(1)}% 对比上一周期`
 }
 
+function percentText(value: null | number): string {
+  return value === null ? '暂不可用' : `${(value * 100).toFixed(1)}%`
+}
+
 export function StoreOverviewTab({
   overview,
   products
@@ -62,6 +66,13 @@ export function StoreOverviewTab({
       kind: 'number' as const,
       label: '访问人数',
       value: overview?.visitors.value ?? null
+    },
+    {
+      change: overview?.conversionRate?.changeRate ?? null,
+      completeness: overview?.conversionRate?.completeness ?? 'unavailable',
+      kind: 'percent' as const,
+      label: '访问转化率',
+      value: overview?.conversionRate?.value ?? null
     },
     {
       change: overview?.verifiedAmountFen?.changeRate ?? null,
@@ -107,7 +118,9 @@ export function StoreOverviewTab({
                 {card.completeness === 'complete' ? '完整' : card.completeness === 'partial' ? '部分' : '暂不可用'}
               </Badge>
             </div>
-            <p className="mt-2 text-2xl font-semibold">{metricText(card.value, card.kind)}</p>
+            <p className="mt-2 text-2xl font-semibold">
+              {card.kind === 'percent' ? percentText(card.value) : metricText(card.value, card.kind)}
+            </p>
             <p className="mt-1 text-xs text-(--ui-text-tertiary)">{changeText(card.change)}</p>
           </article>
         ))}
@@ -152,6 +165,12 @@ export function StoreOverviewTab({
           <p className="text-xs text-(--ui-text-tertiary)">平台展示已售合计</p>
           <p className="mt-2 text-2xl font-semibold">{displayedSales}</p>
           <p className="mt-1 text-xs leading-5 text-(--ui-text-tertiary)">该值不等同真实订单，不用于计算营业额。</p>
+          <div className="my-4 border-t" />
+          <p className="text-xs text-(--ui-text-tertiary)">毛利润</p>
+          <p className="mt-2 text-sm font-semibold">成本未配置，暂不估算</p>
+          <p className="mt-1 text-xs leading-5 text-(--ui-text-tertiary)">
+            只有商品成本覆盖完整且来源可验证时，才会展示毛利润，避免用售价猜成本。
+          </p>
         </aside>
       </div>
     </div>

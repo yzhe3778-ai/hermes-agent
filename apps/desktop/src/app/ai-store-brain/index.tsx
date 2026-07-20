@@ -5,7 +5,8 @@ import {
   type ProductSummary,
   type StoreBrainConnectionStatus,
   type StoreBrainSessionBridge,
-  type StoreOverview
+  type StoreOverview,
+  type StoreSummary
 } from '@hermes/shared'
 import { useEffect, useState } from 'react'
 
@@ -24,8 +25,9 @@ import {
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 
+import { buildPeerDiscoveryPrompt, buildStoreBrainAgentPrompt } from './agent-context'
 import { storeBrainClient, type StoreBrainM0Client } from './client'
-import { ProductDiagnosisTab } from './diagnosis-tab'
+import { type DiagnosisWorkflowRequest, ProductDiagnosisTab } from './diagnosis-tab'
 import { ProductOptimizerTab } from './optimizer-tab'
 import { StoreOverviewTab } from './overview-tab'
 import { PatrolApprovalTab } from './patrol-tab'
@@ -108,7 +110,7 @@ export interface LaunchStoreBrainAgentRequest {
   prompt: string
 }
 
-type ActionKind = 'agent' | 'connect' | 'cookie' | 'disconnect' | 'sync' | 'verify'
+type ActionKind = 'agent' | 'connect' | 'cookie' | 'disconnect' | 'store' | 'sync' | 'verify'
 
 function connectionLabel(status: StoreBrainConnectionStatus): string {
   if (status.state === 'connected') {
@@ -239,17 +241,23 @@ function ReadyTab({
   client,
   description,
   overview,
+  onOpenOptimizer,
+  onOpenPeers,
   onPeerDiscovery,
   products,
-  sessionBridge
+  sessionBridge,
+  workflowContext
 }: {
   activeTab: StoreBrainTabId
   client: StoreBrainM0Client
   description: string
   overview: null | StoreOverview
+  onOpenOptimizer: (request: DiagnosisWorkflowRequest) => void
+  onOpenPeers: (productId: string) => void
   onPeerDiscovery?: (product: ProductSummary) => Promise<void>
   products: ProductSummary[]
   sessionBridge: StoreBrainSessionBridge
+  workflowContext: DiagnosisWorkflowRequest | null
 }) {
   if (products.length === 0) {
     return <EmptyConnectedTab description={description} />
@@ -260,15 +268,38 @@ function ReadyTab({
   }
 
   if (activeTab === 'diagnosis') {
-    return <ProductDiagnosisTab client={client} products={products} />
+    return (
+      <ProductDiagnosisTab
+        client={client}
+        initialProductId={workflowContext?.productId}
+        onOpenOptimizer={onOpenOptimizer}
+        onOpenPeers={onOpenPeers}
+        products={products}
+      />
+    )
   }
 
   if (activeTab === 'peers') {
-    return <PeerBenchmarkTab client={client} onDiscover={onPeerDiscovery} products={products} />
+    return (
+      <PeerBenchmarkTab
+        client={client}
+        initialProductId={workflowContext?.productId}
+        onDiscover={onPeerDiscovery}
+        products={products}
+      />
+    )
   }
 
   if (activeTab === 'optimizer') {
-    return <ProductOptimizerTab client={client} products={products} />
+    return (
+      <ProductOptimizerTab
+        client={client}
+        initialDiagnosisIds={workflowContext?.diagnosisIds}
+        initialProductId={workflowContext?.productId}
+        initialVersion={workflowContext?.version}
+        products={products}
+      />
+    )
   }
 
   if (activeTab === 'patrol') {
@@ -317,7 +348,9 @@ export function AiStoreBrainView({
   const [cookiePreview, setCookiePreview] = useState<CookieImportPreview | null>(null)
   const [overview, setOverview] = useState<null | StoreOverview>(null)
   const [products, setProducts] = useState<ProductSummary[]>([])
+  const [stores, setStores] = useState<StoreSummary[]>([])
   const [syncedAt, setSyncedAt] = useState<null | string>(controlledLastSyncedAt)
+  const [workflowContext, setWorkflowContext] = useState<DiagnosisWorkflowRequest | null>(null)
   const effectiveConnection = connection ?? sessionStatus
   const dataUnlocked = canReadStoreBrainData(effectiveConnection)
   const activeDefinition = STORE_BRAIN_TABS.find(tab => tab.id === activeTab) ?? STORE_BRAIN_TABS[0]
@@ -347,7 +380,10 @@ export function AiStoreBrainView({
             const to = new Date()
             const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1_000)
 
-            const [page, nextOverview] = await Promise.all([
+            const [availableStores, page, nextOverview] = await Promise.all([
+              Promise.resolve(client.listStores())
+                .then(value => value ?? [merged.selectedStore!])
+                .catch(() => [merged.selectedStore!]),
               client.listProducts({ limit: 100, storeId: merged.selectedStore.id }),
               client.getOverview(merged.selectedStore.id, {
                 from: from.toISOString(),
@@ -359,6 +395,8 @@ export function AiStoreBrainView({
             if (!cancelled) {
               setOverview(nextOverview)
               setProducts(page.items)
+              setStores(availableStores)
+              setSyncedAt(nextOverview.freshnessAt)
             }
           }
         })
@@ -398,8 +436,63 @@ export function AiStoreBrainView({
 
   const verify = () => run('verify', onVerify ?? (async () => setSessionStatus(await sessionBridge.verify())))
 
-  const disconnect = () =>
-    run('disconnect', onDisconnect ?? (async () => setSessionStatus(await sessionBridge.disconnect())))
+  const disconnect = () => {
+    const confirmed = window.confirm(
+      '断开后只会清除 AI 店脑专用浏览器分区中的抖音来客登录凭证；已同步的本地经营历史、方案和审计记录会保留。确认断开吗？'
+    )
+
+    if (!confirmed) {
+      return Promise.resolve()
+    }
+
+    return run('disconnect', async () => {
+      if (onDisconnect) {
+        await onDisconnect()
+        setSessionStatus(DISCONNECTED_STATUS)
+      } else {
+        setSessionStatus(await sessionBridge.disconnect())
+      }
+
+      setOverview(null)
+      setProducts([])
+      setStores([])
+      setSyncedAt(null)
+      setWorkflowContext(null)
+    })
+  }
+
+  const selectStore = (storeId: string) =>
+    run('store', async () => {
+      setOverview(null)
+      setProducts([])
+      setSyncedAt(null)
+      setWorkflowContext(null)
+
+      const business = await client.selectStore(storeId)
+      const session = await sessionBridge.status()
+      const merged = mergeStoreBrainConnection(session, business)
+      setSessionStatus(merged)
+
+      if (!merged.selectedStore || !canReadStoreBrainData(merged)) {
+        return
+      }
+
+      const to = new Date()
+      const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1_000)
+
+      const [page, nextOverview] = await Promise.all([
+        client.listProducts({ limit: 100, storeId: merged.selectedStore.id }),
+        client.getOverview(merged.selectedStore.id, {
+          from: from.toISOString(),
+          timezone: 'Asia/Shanghai',
+          to: to.toISOString()
+        })
+      ])
+
+      setOverview(nextOverview)
+      setProducts(page.items)
+      setSyncedAt(nextOverview.freshnessAt)
+    })
 
   async function cancelCookiePreview() {
     const importId = cookiePreview?.importId
@@ -444,7 +537,10 @@ export function AiStoreBrainView({
           setSyncedAt(completed.completedAt)
 
           if (merged.selectedStore) {
-            const [page, nextOverview] = await Promise.all([
+            const [availableStores, page, nextOverview] = await Promise.all([
+              Promise.resolve(client.listStores())
+                .then(value => value ?? [merged.selectedStore!])
+                .catch(() => [merged.selectedStore!]),
               client.listProducts({ limit: 100, storeId: merged.selectedStore.id }),
               client.getOverview(merged.selectedStore.id, {
                 ...range
@@ -453,6 +549,7 @@ export function AiStoreBrainView({
 
             setOverview(nextOverview)
             setProducts(page.items)
+            setStores(availableStores)
           }
         })
     )
@@ -464,7 +561,7 @@ export function AiStoreBrainView({
       }
 
       const { profileId } = await ensureProfile()
-      const prompt = `请先加载 ai-store-brain-analysis skill，再读取 AI 店脑已同步的脱敏业务数据。当前工作区是“${activeDefinition.label}”。先说明数据区间、数据新鲜度、缺失权限和证据 ID，再给出最多 3 个优先动作。不要读取或索要 Cookie、Token、LocalStorage 或原始 DOM；不要执行任何抖音来客写入。`
+      const prompt = buildStoreBrainAgentPrompt({ tabLabel: activeDefinition.label })
       const launched = await onLaunchAgent({ cwd, profileId, prompt })
 
       if (!launched) {
@@ -478,12 +575,29 @@ export function AiStoreBrainView({
     }
 
     const { profileId } = await ensureProfile()
-    const prompt = `请先加载 ai-store-brain-analysis skill，并执行其中“公开同行发现”流程。目标商品 ID：${product.id}；标题：${JSON.stringify(product.content.title)}；当前价格：${product.content.priceFen} 分；门店 ID：${product.storeId}。只用 web_search 查找公开 HTTPS 页面，选择 2—5 个可比样本，通过 hermes ai-store-brain peer-import 导入本地样本库。不要进入抖音来客商家后台，不要使用 Cookie/Token/原始 DOM，不要下载同行图片或复制大段原文，不要执行任何平台写入。完成后报告来源 URL 和导入数量。`
+
+    const prompt = buildPeerDiscoveryPrompt({
+      priceFen: product.content.priceFen,
+      productId: product.id,
+      storeId: product.storeId,
+      title: product.content.title
+    })
+
     const launched = await onLaunchAgent({ cwd, profileId, prompt })
 
     if (!launched) {
       throw new Error('Hermes 未能打开同行发现 Agent 会话。')
     }
+  }
+
+  const openPeers = (productId: string) => {
+    setWorkflowContext({ diagnosisIds: [], productId })
+    setActiveTab('peers')
+  }
+
+  const openOptimizer = (request: DiagnosisWorkflowRequest) => {
+    setWorkflowContext(request)
+    setActiveTab('optimizer')
   }
 
   return (
@@ -507,6 +621,21 @@ export function AiStoreBrainView({
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {effectiveConnection.state === 'connected' && stores.length > 0 && (
+              <select
+                aria-label="当前门店"
+                className="h-8 max-w-56 rounded-md border bg-background px-2 text-xs"
+                disabled={busy !== null}
+                onChange={event => void selectStore(event.target.value)}
+                value={effectiveConnection.selectedStore?.id ?? ''}
+              >
+                {stores.map(store => (
+                  <option key={store.id} value={store.id}>
+                    {store.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <Badge
               className="h-8 gap-1.5 rounded-md px-2.5"
               variant={
@@ -579,10 +708,13 @@ export function AiStoreBrainView({
                 activeTab={activeTab}
                 client={client}
                 description={activeDefinition.description}
+                onOpenOptimizer={openOptimizer}
+                onOpenPeers={openPeers}
                 onPeerDiscovery={onLaunchAgent ? launchPeerDiscovery : undefined}
                 overview={overview}
                 products={products}
                 sessionBridge={sessionBridge}
+                workflowContext={workflowContext}
               />
             ) : effectiveConnection.state === 'connected' ? (
               <PendingStoreTab description={activeDefinition.description} onVerify={() => void verify()} />

@@ -5,7 +5,8 @@ import type {
   OptimizationField,
   OptimizationPlan,
   OwnedAsset,
-  ProductSummary
+  ProductSummary,
+  ProductVersion
 } from '@hermes/shared'
 import { useEffect, useMemo, useState } from 'react'
 
@@ -43,21 +44,23 @@ interface DraftForm {
   title: string
 }
 
-function productForm(product: ProductSummary): DraftForm {
+function productForm(product: ProductSummary, version?: ProductVersion): DraftForm {
+  const content = version?.content ?? product.content
+
   return {
-    benefits: product.content.benefits.join('\n'),
+    benefits: content.benefits.join('\n'),
     costYuan: '',
-    description: product.content.description,
+    description: content.description,
     expectedDirection: 'increase',
     experimentDays: '7',
     minMarginRate: '30',
-    priceYuan: String(product.content.priceFen / 100),
+    priceYuan: String(content.priceFen / 100),
     riskNote: '先验证单一变量，异常时进入回滚审批',
     rollbackPoint: '恢复执行前已验证线上快照',
     stopCondition: '转化或订单连续两天下降且毛利恶化时停止',
-    tags: product.content.tags.join('，'),
+    tags: content.tags.join('，'),
     targetMetric: 'conversion_rate',
-    title: product.content.title
+    title: content.title
   }
 }
 
@@ -79,7 +82,19 @@ function statusLabel(plan: OptimizationPlan): string {
   return labels[plan.status]
 }
 
-export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0Client; products: ProductSummary[] }) {
+export function ProductOptimizerTab({
+  client,
+  initialDiagnosisIds = [],
+  initialProductId,
+  initialVersion,
+  products
+}: {
+  client: StoreBrainM0Client
+  initialDiagnosisIds?: string[]
+  initialProductId?: string
+  initialVersion?: ProductVersion
+  products: ProductSummary[]
+}) {
   const [assetTask, setAssetTask] = useState<GeneratedAssetTask | null>(null)
   const [assetOutput, setAssetOutput] = useState<GeneratedAssetOutputContent | null>(null)
   const [approvalId, setApprovalId] = useState<null | string>(null)
@@ -94,9 +109,9 @@ export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0
   const [fields, setFields] = useState<OptimizationField[]>(['title', 'description', 'tags', 'price'])
   const [plan, setPlan] = useState<OptimizationPlan | null>(null)
   const [prompt, setPrompt] = useState('')
-  const [selectedProductId, setSelectedProductId] = useState(products[0]?.id ?? '')
+  const [selectedProductId, setSelectedProductId] = useState(initialProductId ?? products[0]?.id ?? '')
   const selectedProduct = products.find(product => product.id === selectedProductId) ?? products[0]
-  const [form, setForm] = useState<DraftForm>(() => productForm(selectedProduct ?? products[0]))
+  const [form, setForm] = useState<DraftForm>(() => productForm(selectedProduct ?? products[0], initialVersion))
   const [ownedAssets, setOwnedAssets] = useState<OwnedAsset[]>([])
   const [referenceAssetIds, setReferenceAssetIds] = useState<string[]>([])
   const generatedCover = assetTask?.outputs[0] ?? null
@@ -108,7 +123,7 @@ export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0
       return
     }
 
-    setForm(productForm(selectedProduct))
+    setForm(productForm(selectedProduct, initialVersion?.productId === selectedProduct.id ? initialVersion : undefined))
     setPlan(null)
     setAssetTask(null)
     setAssetOutput(null)
@@ -116,7 +131,7 @@ export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0
     setCreditConfirmed(false)
     setCoverSelected(false)
     setPrompt(`${selectedProduct.content.title}，抖音团购商品封面，真实茶室环境，主体清晰，留出标题区，不添加虚假文字`)
-  }, [selectedProduct])
+  }, [initialVersion, selectedProduct])
 
   useEffect(() => {
     let cancelled = false
@@ -193,7 +208,7 @@ export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0
       () =>
         client.createOptimizationPlan({
           ...(form.costYuan ? { costFen: Math.round(Number(form.costYuan) * 100) } : {}),
-          diagnosisIds: [],
+          diagnosisIds: initialDiagnosisIds,
           fields,
           minMarginRate: Number(form.minMarginRate) / 100,
           productId: selectedProduct.id,

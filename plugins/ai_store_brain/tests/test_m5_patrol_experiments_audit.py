@@ -8,7 +8,11 @@ from fastapi.testclient import TestClient
 
 from plugins.ai_store_brain.dashboard import plugin_api
 from plugins.ai_store_brain.adapters.cron import HermesCronAdapter
-from plugins.ai_store_brain.domain.service import StoreBrainService, default_database
+from plugins.ai_store_brain.domain.service import (
+    StoreBrainService,
+    StoreBrainServiceError,
+    default_database,
+)
 
 from .test_m0_api import client, create_sync, snapshot_payload
 from .test_m1_analytics import snapshot_with_store_metric
@@ -128,9 +132,14 @@ def test_patrol_maps_to_hermes_cron_is_idempotent_and_never_writes_platform(
     assert run.status_code == 201
     assert run.json()["status"] == "succeeded"
     assert run.json()["diagnosesCreated"] > 0
-    report = client.get(
-        f"/api/plugins/ai-store-brain/reports/{run.json()['id']}"
-    )
+    assert run.json()["traceId"].startswith("trace_")
+    assert run.json()["modelRef"] == "local_rule_engine"
+    assert run.json()["costFen"] == 0
+    assert run.json()["durationMs"] >= 0
+    assert run.json()["steps"][0]["name"] == "data_freshness"
+    assert run.json()["steps"][0]["status"] == "succeeded"
+    assert any(step["name"] == "diagnose_product" for step in run.json()["steps"])
+    report = client.get(f"/api/plugins/ai-store-brain/reports/{run.json()['id']}")
     assert report.status_code == 200
     assert report.json()["runId"] == run.json()["id"]
     assert report.json()["dataAsOf"] == "2026-07-20T00:00:00Z"
@@ -197,8 +206,69 @@ def test_patrol_maps_to_hermes_cron_is_idempotent_and_never_writes_platform(
     assert cursor_page.status_code == 200
     patrol_audit = next(item for item in audits if item["action"] == "patrol.run")
     assert "未配置任何自动平台写入" in patrol_audit["summary"]
+    assert patrol_audit["correlationId"] == run.json()["traceId"]
     assert "cookie" not in str(audits).lower()
     assert "token" not in str(audits).lower()
+
+
+def test_patrol_records_stale_and_analysis_failures_without_platform_writes(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_product(client)
+    fake_cron = FakeCron()
+    stale_service = StoreBrainService(
+        default_database(),
+        cron=fake_cron,  # type: ignore[arg-type]
+        clock=lambda: datetime(2026, 7, 22, 12, tzinfo=UTC),
+    )
+    monkeypatch.setattr(plugin_api, "_service", lambda: stale_service)
+    schedule = client.put(
+        "/api/plugins/ai-store-brain/schedules/store-1",
+        json={
+            "cronExpression": "0 9 * * *",
+            "enabled": True,
+            "timezone": "Asia/Shanghai",
+        },
+    ).json()
+
+    stale = client.post("/api/plugins/ai-store-brain/runs", json={"storeId": "store-1"})
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "DATA_STALE"
+    stale_runs = client.get(
+        "/api/plugins/ai-store-brain/runs",
+        params={"scheduleId": schedule["id"]},
+    ).json()["items"]
+    assert stale_runs[0]["status"] == "failed"
+    assert stale_runs[0]["errorCode"] == "DATA_STALE"
+    assert stale_runs[0]["steps"][-1]["name"] == "data_freshness"
+    assert stale_runs[0]["steps"][-1]["status"] == "failed"
+
+    with default_database().transaction() as conn:
+        conn.execute(
+            "UPDATE products SET freshness_at = '2026-07-22T12:00:00Z' WHERE workspace_id = 'local-default'"
+        )
+    failing_service = StoreBrainService(
+        default_database(),
+        cron=fake_cron,  # type: ignore[arg-type]
+        clock=lambda: datetime(2026, 7, 22, 12, tzinfo=UTC),
+    )
+
+    def fail_diagnosis(_workspace_id: str, _product_id: str) -> dict:
+        raise StoreBrainServiceError(
+            "PLATFORM_READ_FAILED", "结构化诊断失败。", status=503
+        )
+
+    monkeypatch.setattr(failing_service, "regenerate_diagnoses", fail_diagnosis)
+    monkeypatch.setattr(plugin_api, "_service", lambda: failing_service)
+    failed = client.post(
+        "/api/plugins/ai-store-brain/runs", json={"storeId": "store-1"}
+    )
+    assert failed.status_code == 201
+    assert failed.json()["status"] == "failed"
+    assert failed.json()["errorCode"] == "PLATFORM_READ_FAILED"
+    assert failed.json()["steps"][-1]["status"] == "failed"
+    assert "cookie" not in str(failed.json()).lower()
+    assert "token" not in str(failed.json()).lower()
 
 
 def test_patrol_report_prefers_authorized_store_aggregate_metrics(

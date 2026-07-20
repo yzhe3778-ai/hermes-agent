@@ -251,6 +251,7 @@ export interface KpiValue {
 }
 
 export interface StoreOverview {
+  conversionRate?: KpiValue;
   freshnessAt: StoreBrainIsoDateTime;
   grossMerchandiseValueFen: KpiValue;
   orders: KpiValue;
@@ -638,11 +639,25 @@ export interface UpdatePatrolScheduleInput {
 
 export interface PatrolRun {
   completedAt: null | StoreBrainIsoDateTime;
+  costFen: number;
   createdAt: StoreBrainIsoDateTime;
   diagnosesCreated: number;
+  durationMs: null | number;
+  errorCode: null | string;
+  errorMessage: null | string;
   id: EntityId;
+  modelRef: null | string;
   scheduleId: EntityId;
+  steps: Array<{
+    completedAt: StoreBrainIsoDateTime;
+    detail: string;
+    name: string;
+    productId?: EntityId;
+    startedAt: StoreBrainIsoDateTime;
+    status: "succeeded" | "failed";
+  }>;
   status: "queued" | "running" | "succeeded" | "partial" | "failed";
+  traceId: null | string;
 }
 
 export interface PatrolReportPriority {

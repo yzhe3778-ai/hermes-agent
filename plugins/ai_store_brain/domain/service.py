@@ -11,6 +11,7 @@ import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
@@ -42,6 +43,16 @@ STRATEGY_DEFAULTS: dict[str, Any] = {
 }
 OWNED_ASSET_MAX_BYTES = 8 * 1024 * 1024
 GENERATED_ASSET_MAX_BYTES = 8 * 1024 * 1024
+IMAGE_PROMPT_FACT_TERMS = (
+    "龙虾",
+    "海鲜",
+    "牛排",
+    "无限",
+    "免费",
+    "赠送",
+    "第一",
+    "百分百",
+)
 
 
 class StoreBrainServiceError(RuntimeError):
@@ -835,6 +846,11 @@ class StoreBrainService:
                 if gmv is not None and orders is not None and orders > 0
                 else None
             )
+            conversion_rate = (
+                round(orders / visitors, 6)
+                if orders is not None and visitors is not None and visitors > 0
+                else None
+            )
             completeness = (
                 "unavailable"
                 if not rows
@@ -844,6 +860,7 @@ class StoreBrainService:
             )
             return {
                 "completeness": completeness,
+                "conversion_rate": conversion_rate,
                 "evidence_ids": evidence_ids,
                 "gmv": gmv,
                 "orders": orders,
@@ -908,6 +925,13 @@ class StoreBrainService:
                 orders = store_metric["orders"]
                 current = {
                     "completeness": "complete",
+                    "conversion_rate": (
+                        round(orders / store_metric["visitors"], 6)
+                        if orders is not None
+                        and store_metric["visitors"] is not None
+                        and store_metric["visitors"] > 0
+                        else None
+                    ),
                     "evidence_ids": [evidence_id],
                     "gmv": gmv,
                     "orders": orders,
@@ -955,6 +979,7 @@ class StoreBrainService:
             }
 
         return {
+            "conversionRate": kpi("conversion_rate"),
             "freshnessAt": freshness or _iso_now(),
             "grossMerchandiseValueFen": kpi("gmv"),
             "orders": kpi("orders"),
@@ -1816,7 +1841,29 @@ class StoreBrainService:
         unique_reference_ids = list(dict.fromkeys(reference_asset_ids))
         reference_paths: list[str] = []
         with self.database.transaction() as conn:
-            self._plan_row(conn, workspace_id, plan_id)
+            plan = self._plan_row(conn, workspace_id, plan_id)
+            baseline = json.loads(plan["baseline_content_json"])
+            substantiated_text = json.dumps(
+                baseline, ensure_ascii=False, sort_keys=True
+            )
+            for change in json.loads(plan["changes_json"]):
+                if change.get("source_evidence_ids"):
+                    substantiated_text += json.dumps(
+                        change.get("proposed_value"), ensure_ascii=False
+                    )
+            unsupported_terms = [
+                term
+                for term in IMAGE_PROMPT_FACT_TERMS
+                if term in prompt and term not in substantiated_text
+            ]
+            if unsupported_terms:
+                raise StoreBrainServiceError(
+                    "CAPABILITY_NOT_ALLOWED",
+                    "图片提示词包含商品资料无法证实的内容："
+                    + "、".join(unsupported_terms)
+                    + "。请删除或先补充可核验证据。",
+                    status=409,
+                )
             if unique_reference_ids:
                 placeholders = ",".join("?" for _ in unique_reference_ids)
                 references = conn.execute(
@@ -3538,6 +3585,11 @@ class StoreBrainService:
     def start_patrol(self, workspace_id: str, store_id: str) -> dict[str, Any]:
         self.initialize()
         now = _iso_now()
+        started = perf_counter()
+        trace_id = f"trace_{uuid.uuid4().hex}"
+        run_id = f"patrol_run_{uuid.uuid4().hex}"
+        steps: list[dict[str, Any]] = []
+        stale_error: StoreBrainServiceError | None = None
         with self.database.transaction() as conn:
             schedule = conn.execute(
                 "SELECT * FROM patrol_schedules WHERE workspace_id = ? AND store_id = ?",
@@ -3583,26 +3635,85 @@ class StoreBrainService:
                 (workspace_id, store_id),
             ).fetchone()["freshness_at"]
             if not latest:
-                raise StoreBrainServiceError(
+                stale_error = StoreBrainServiceError(
                     "DATA_STALE", "门店尚未完成商品同步。", status=409
                 )
-            if self.clock() - _parse_datetime(latest) > timedelta(hours=24):
-                raise StoreBrainServiceError(
+            elif self.clock() - _parse_datetime(latest) > timedelta(hours=24):
+                stale_error = StoreBrainServiceError(
                     "DATA_STALE",
                     "最近一次商品同步已超过 24 小时；定时巡店已失败关闭，请先在 Desktop 验证登录并同步。",
                     status=409,
                 )
-            run_id = f"patrol_run_{uuid.uuid4().hex}"
+            freshness_completed_at = _iso_now()
+            steps.append({
+                "completedAt": freshness_completed_at,
+                "detail": (
+                    str(stale_error)
+                    if stale_error
+                    else f"商品数据新鲜度检查通过：{latest}。"
+                ),
+                "name": "data_freshness",
+                "startedAt": now,
+                "status": "failed" if stale_error else "succeeded",
+            })
+            duration_ms = round((perf_counter() - started) * 1000)
             conn.execute(
                 """
                 INSERT INTO patrol_runs(
-                    id, workspace_id, schedule_id, status, created_at
-                ) VALUES (?, ?, ?, 'running', ?)
+                    id, workspace_id, schedule_id, status, diagnoses_created,
+                    error_code, error_message, trace_id, steps_json, duration_ms,
+                    model_ref, cost_fen, created_at, completed_at
+                ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'local_rule_engine', 0, ?, ?)
                 """,
-                (run_id, workspace_id, schedule["id"], now),
+                (
+                    run_id,
+                    workspace_id,
+                    schedule["id"],
+                    "failed" if stale_error else "running",
+                    stale_error.code if stale_error else None,
+                    str(stale_error)[:500] if stale_error else None,
+                    trace_id,
+                    json.dumps(steps, ensure_ascii=False, sort_keys=True),
+                    duration_ms if stale_error else None,
+                    now,
+                    freshness_completed_at if stale_error else None,
+                ),
             )
+            if stale_error:
+                conn.execute(
+                    """
+                    UPDATE patrol_schedules SET last_run_at = ?, updated_at = ?
+                    WHERE workspace_id = ? AND id = ?
+                    """,
+                    (
+                        freshness_completed_at,
+                        freshness_completed_at,
+                        workspace_id,
+                        schedule["id"],
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_events(
+                        id, workspace_id, action, entity_type, entity_id,
+                        outcome, summary, correlation_id, created_at
+                    ) VALUES (?, ?, 'patrol.run', 'patrol_run', ?, 'failure', ?, ?, ?)
+                    """,
+                    (
+                        f"audit_{uuid.uuid4().hex}",
+                        workspace_id,
+                        run_id,
+                        f"只读巡店失败关闭：{stale_error.code}；未执行任何平台写入。",
+                        trace_id,
+                        freshness_completed_at,
+                    ),
+                )
+
+        if stale_error:
+            raise stale_error
 
         diagnoses_created = 0
+        error_message = None
         try:
             with self.database.connection() as conn:
                 product_ids = [
@@ -3613,26 +3724,64 @@ class StoreBrainService:
                     ).fetchall()
                 ]
             for product_id in product_ids:
-                diagnoses_created += len(
-                    self.regenerate_diagnoses(workspace_id, product_id)["items"]
-                )
+                step_started_at = _iso_now()
+                try:
+                    created = len(
+                        self.regenerate_diagnoses(workspace_id, product_id)["items"]
+                    )
+                    diagnoses_created += created
+                    steps.append({
+                        "completedAt": _iso_now(),
+                        "detail": f"商品 {product_id} 生成 {created} 条诊断。",
+                        "name": "diagnose_product",
+                        "productId": product_id,
+                        "startedAt": step_started_at,
+                        "status": "succeeded",
+                    })
+                except StoreBrainServiceError as error:
+                    steps.append({
+                        "completedAt": _iso_now(),
+                        "detail": f"商品诊断失败：{error.code}。",
+                        "name": "diagnose_product",
+                        "productId": product_id,
+                        "startedAt": step_started_at,
+                        "status": "failed",
+                    })
+                    raise
             final_status = "succeeded"
             error_code = None
         except StoreBrainServiceError as error:
             final_status = "partial" if diagnoses_created else "failed"
             error_code = error.code
+            error_message = str(error)[:500]
+        except Exception:
+            final_status = "partial" if diagnoses_created else "failed"
+            error_code = "PATROL_FAILED"
+            error_message = "巡店分析出现未预期错误。"
+            steps.append({
+                "completedAt": _iso_now(),
+                "detail": error_message,
+                "name": "diagnose_product",
+                "startedAt": now,
+                "status": "failed",
+            })
         completed_at = _iso_now()
+        duration_ms = round((perf_counter() - started) * 1000)
         with self.database.transaction() as conn:
             conn.execute(
                 """
                 UPDATE patrol_runs
-                SET status = ?, diagnoses_created = ?, error_code = ?, completed_at = ?
+                SET status = ?, diagnoses_created = ?, error_code = ?,
+                    error_message = ?, steps_json = ?, duration_ms = ?, completed_at = ?
                 WHERE workspace_id = ? AND id = ?
                 """,
                 (
                     final_status,
                     diagnoses_created,
                     error_code,
+                    error_message,
+                    json.dumps(steps, ensure_ascii=False, sort_keys=True),
+                    duration_ms,
                     completed_at,
                     workspace_id,
                     run_id,
@@ -3649,8 +3798,8 @@ class StoreBrainService:
                 """
                 INSERT INTO audit_events(
                     id, workspace_id, action, entity_type, entity_id,
-                    outcome, summary, created_at
-                ) VALUES (?, ?, 'patrol.run', 'patrol_run', ?, ?, ?, ?)
+                    outcome, summary, correlation_id, created_at
+                ) VALUES (?, ?, 'patrol.run', 'patrol_run', ?, ?, ?, ?, ?)
                 """,
                 (
                     f"audit_{uuid.uuid4().hex}",
@@ -3658,6 +3807,7 @@ class StoreBrainService:
                     run_id,
                     "success" if final_status == "succeeded" else "failure",
                     f"只读巡店完成，生成 {diagnoses_created} 条诊断；未配置任何自动平台写入。",
+                    trace_id,
                     completed_at,
                 ),
             )
@@ -4533,11 +4683,18 @@ class StoreBrainService:
     def _patrol_run_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "completedAt": row["completed_at"],
+            "costFen": row["cost_fen"],
             "createdAt": row["created_at"],
             "diagnosesCreated": row["diagnoses_created"],
+            "durationMs": row["duration_ms"],
+            "errorCode": row["error_code"],
+            "errorMessage": row["error_message"],
             "id": row["id"],
+            "modelRef": row["model_ref"],
             "scheduleId": row["schedule_id"],
+            "steps": json.loads(row["steps_json"]),
             "status": row["status"],
+            "traceId": row["trace_id"],
         }
 
     @staticmethod
@@ -4571,7 +4728,7 @@ class StoreBrainService:
         return {
             "action": row["action"],
             "actorLabel": "Hermes Desktop / AI 店脑",
-            "correlationId": row["correlation_id"],
+            "correlationId": row["correlation_id"] or row["id"],
             "createdAt": row["created_at"],
             "entityId": row["entity_id"],
             "entityType": row["entity_type"],

@@ -206,3 +206,63 @@ def test_overview_marks_unavailable_metrics_instead_of_fabricating_values(
     assert overview["orders"]["value"] is None
     assert overview["orders"]["completeness"] == "unavailable"
     assert overview["grossMerchandiseValueFen"]["value"] is None
+
+
+def test_store_selection_keeps_products_isolated_and_rejects_invalid_filters(
+    client: TestClient,
+) -> None:
+    sync_run = create_sync(client, include_metrics=False)
+    payload = snapshot_payload()
+    payload["stores"].append({
+        "accountId": "account-1",
+        "city": "成都",
+        "id": "store-2",
+        "name": "测试二店",
+        "status": "active",
+    })
+    payload["products"].append({
+        "content": {
+            "benefits": [],
+            "coverImageUrl": None,
+            "description": "二店专属",
+            "priceFen": 12800,
+            "tags": [],
+            "title": "二店双人茶位",
+        },
+        "platformDisplayedSales": 8,
+        "platformProductId": "product-platform-2",
+        "status": "active",
+        "storeId": "store-2",
+    })
+    ingested = client.post(
+        f"/api/plugins/ai-store-brain/sync-runs/{sync_run['id']}/ingest",
+        json=payload,
+    )
+    assert ingested.status_code == 200
+
+    stores = client.get("/api/plugins/ai-store-brain/stores").json()
+    assert {store["id"] for store in stores} == {"store-1", "store-2"}
+
+    selected = client.put("/api/plugins/ai-store-brain/stores/store-2/select")
+    assert selected.status_code == 200
+    assert selected.json()["selectedStore"]["id"] == "store-2"
+
+    store_one = client.get(
+        "/api/plugins/ai-store-brain/products", params={"storeId": "store-1"}
+    ).json()["items"]
+    store_two = client.get(
+        "/api/plugins/ai-store-brain/products", params={"storeId": "store-2"}
+    ).json()["items"]
+    assert [item["platformProductId"] for item in store_one] == ["product-platform-1"]
+    assert [item["platformProductId"] for item in store_two] == ["product-platform-2"]
+
+    invalid_status = client.get(
+        "/api/plugins/ai-store-brain/products",
+        params={"storeId": "store-2", "status": "deleted"},
+    )
+    assert invalid_status.status_code == 422
+    invalid_limit = client.get(
+        "/api/plugins/ai-store-brain/products",
+        params={"storeId": "store-2", "limit": 101},
+    )
+    assert invalid_limit.status_code == 422

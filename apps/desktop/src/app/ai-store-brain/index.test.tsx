@@ -39,9 +39,7 @@ describe('AI 店脑页面壳', () => {
   it('用稳定专用 Profile 打开只读 AI 店脑 Agent 会话', async () => {
     const ensureProfile = vi.fn(async () => ({ created: false, profileId: 'ai-store-brain' }))
     const onLaunchAgent = vi.fn(async () => true)
-    render(
-      <AiStoreBrainView cwd="/workspace/store" ensureProfile={ensureProfile} onLaunchAgent={onLaunchAgent} />
-    )
+    render(<AiStoreBrainView cwd="/workspace/store" ensureProfile={ensureProfile} onLaunchAgent={onLaunchAgent} />)
 
     fireEvent.click(screen.getByRole('button', { name: '打开 AI 店脑 Agent' }))
 
@@ -125,7 +123,12 @@ describe('AI 店脑页面壳', () => {
 
     const overview = {
       freshnessAt: capturedAt,
-      grossMerchandiseValueFen: { changeRate: null, completeness: 'unavailable' as const, evidenceIds: [], value: null },
+      grossMerchandiseValueFen: {
+        changeRate: null,
+        completeness: 'unavailable' as const,
+        evidenceIds: [],
+        value: null
+      },
       orders: { changeRate: null, completeness: 'unavailable' as const, evidenceIds: [], value: null },
       range: { from: capturedAt, timezone: 'Asia/Shanghai', to: capturedAt },
       storeId: 'store-1',
@@ -134,7 +137,9 @@ describe('AI 店脑页面壳', () => {
     }
 
     const client = {
-      getConnection: vi.fn(async () => (ingested ? businessStatus : { ...sessionStatus, state: 'disconnected' as const })),
+      getConnection: vi.fn(async () =>
+        ingested ? businessStatus : { ...sessionStatus, state: 'disconnected' as const }
+      ),
       getHealth: vi.fn(),
       getOverview: vi.fn(async () => overview),
       getProduct: vi.fn(),
@@ -219,5 +224,284 @@ describe('AI 店脑页面壳', () => {
     expect((await screen.findAllByText('双人下午茶')).length).toBeGreaterThan(0)
     expect(screen.getByText(/88\.00/)).toBeTruthy()
     expect(screen.getByText(/已售 32/)).toBeTruthy()
+  })
+
+  it('未登录时不读取商品数据', async () => {
+    const client = {
+      getConnection: vi.fn(async () => ({
+        account: null,
+        capabilities: {
+          canReadBusinessMetrics: false,
+          canReadProducts: false,
+          canWriteBenefits: false,
+          canWriteDescription: false,
+          canWriteImages: false,
+          canWritePrice: false,
+          canWriteTags: false,
+          canWriteTitle: false
+        },
+        connectedAt: null,
+        lastVerifiedAt: null,
+        selectedStore: null,
+        state: 'disconnected' as const,
+        statusMessage: '尚未连接'
+      })),
+      getOverview: vi.fn(),
+      listProducts: vi.fn(),
+      listStores: vi.fn()
+    }
+
+    const sessionBridge = {
+      status: vi.fn(async () => await client.getConnection())
+    }
+
+    render(
+      <AiStoreBrainView
+        client={client as never}
+        ensureProfile={vi.fn(async () => ({ created: false, profileId: 'ai-store-brain' }))}
+        sessionBridge={sessionBridge as never}
+      />
+    )
+
+    await waitFor(() => expect(client.getConnection).toHaveBeenCalled())
+    expect(client.listStores).not.toHaveBeenCalled()
+    expect(client.listProducts).not.toHaveBeenCalled()
+    expect(client.getOverview).not.toHaveBeenCalled()
+  })
+
+  it('把诊断商品上下文带入同行对标和优化方案 Tab', async () => {
+    const capturedAt = '2026-07-20T04:00:00.000Z'
+
+    const capabilities = {
+      canReadBusinessMetrics: true,
+      canReadProducts: true,
+      canWriteBenefits: false,
+      canWriteDescription: false,
+      canWriteImages: false,
+      canWritePrice: false,
+      canWriteTags: false,
+      canWriteTitle: false
+    }
+
+    const store = { accountId: 'account-1', city: '成都', id: 'store-1', name: '测试茶府', status: 'active' as const }
+
+    const connection = {
+      account: { displayName: '测试茶府', id: 'account-1', maskedIdentity: null },
+      capabilities,
+      connectedAt: capturedAt,
+      lastVerifiedAt: capturedAt,
+      selectedStore: store,
+      state: 'connected' as const,
+      statusMessage: '已连接'
+    }
+
+    const product = {
+      content: {
+        benefits: ['双人茶位'],
+        coverImageUrl: null,
+        description: '双人功夫茶套餐',
+        priceFen: 8800,
+        tags: ['功夫茶'],
+        title: '联动测试商品'
+      },
+      freshnessAt: capturedAt,
+      id: 'product-workflow',
+      metrics: {
+        conversionRate: 0.08,
+        grossMerchandiseValueFen: 8800,
+        impressions: 100,
+        orders: 1,
+        range: { from: capturedAt, timezone: 'Asia/Shanghai', to: capturedAt },
+        refunds: 0,
+        unitPriceFen: 8800,
+        visitors: 12
+      },
+      platformDisplayedSales: 32,
+      platformProductId: 'douyin-product-workflow',
+      status: 'active' as const,
+      storeId: store.id,
+      updatedAt: capturedAt
+    }
+
+    const diagnosis = {
+      createdAt: capturedAt,
+      dimension: 'title' as const,
+      evidence: [{ capturedAt, id: 'evidence-1', label: '商品快照', source: 'douyin_life' as const }],
+      id: 'diagnosis-workflow',
+      opportunityScore: 82,
+      productId: product.id,
+      rationale: '标题可以更清楚地表达双人权益。',
+      recommendation: '建立单变量标题实验。',
+      severity: 'opportunity' as const
+    }
+
+    const overview = {
+      freshnessAt: capturedAt,
+      grossMerchandiseValueFen: {
+        changeRate: null,
+        completeness: 'complete' as const,
+        evidenceIds: ['evidence-1'],
+        value: 8800
+      },
+      orders: { changeRate: null, completeness: 'complete' as const, evidenceIds: ['evidence-1'], value: 1 },
+      range: { from: capturedAt, timezone: 'Asia/Shanghai', to: capturedAt },
+      storeId: store.id,
+      unitPriceFen: {
+        changeRate: null,
+        completeness: 'complete' as const,
+        evidenceIds: ['evidence-1'],
+        value: 8800
+      },
+      visitors: { changeRate: null, completeness: 'complete' as const, evidenceIds: ['evidence-1'], value: 12 }
+    }
+
+    const client = {
+      getConnection: vi.fn(async () => connection),
+      getOverview: vi.fn(async () => overview),
+      listDiagnoses: vi.fn(async () => ({ items: [diagnosis], nextCursor: null })),
+      listOwnedAssets: vi.fn(async () => ({ items: [], nextCursor: null })),
+      listPeerSamples: vi.fn(async () => ({ items: [], nextCursor: null })),
+      listProducts: vi.fn(async () => ({ items: [product], nextCursor: null })),
+      listProductVersions: vi.fn(async () => []),
+      listStores: vi.fn(async () => [store])
+    }
+
+    const sessionBridge = { status: vi.fn(async () => connection) }
+
+    render(
+      <AiStoreBrainView
+        client={client as never}
+        ensureProfile={vi.fn(async () => ({ created: false, profileId: 'ai-store-brain' }))}
+        sessionBridge={sessionBridge as never}
+      />
+    )
+
+    await screen.findByText('联动测试商品')
+    fireEvent.mouseDown(screen.getByRole('tab', { name: '商品诊断' }), { button: 0 })
+    fireEvent.click(await screen.findByRole('button', { name: '查找可比同行' }))
+    expect(await screen.findByTestId('peer-benchmark-tab')).toBeTruthy()
+    expect(screen.getByRole('tab', { name: '同行对标' }).getAttribute('data-state')).toBe('active')
+    expect(client.listPeerSamples).toHaveBeenCalledWith({ limit: 100, productId: product.id })
+
+    fireEvent.mouseDown(screen.getByRole('tab', { name: '商品诊断' }), { button: 0 })
+    fireEvent.click(await screen.findByRole('button', { name: '生成优化方案' }))
+    expect(await screen.findByTestId('product-optimizer-tab')).toBeTruthy()
+    expect(screen.getByRole('tab', { name: '优化方案' }).getAttribute('data-state')).toBe('active')
+    expect((screen.getByLabelText('优化标题') as HTMLInputElement).value).toBe('联动测试商品')
+  })
+
+  it('切换门店后只加载目标门店数据，断开前要求确认', async () => {
+    const capturedAt = '2026-07-20T04:00:00.000Z'
+
+    const capabilities = {
+      canReadBusinessMetrics: true,
+      canReadProducts: true,
+      canWriteBenefits: false,
+      canWriteDescription: false,
+      canWriteImages: false,
+      canWritePrice: false,
+      canWriteTags: false,
+      canWriteTitle: false
+    }
+
+    const stores = [
+      { accountId: 'account-1', city: '成都', id: 'store-1', name: '一店', status: 'active' as const },
+      { accountId: 'account-1', city: '成都', id: 'store-2', name: '二店', status: 'active' as const }
+    ]
+
+    const businessStatus = (store = stores[0]) => ({
+      account: { displayName: '测试账号', id: 'account-1', maskedIdentity: null },
+      capabilities,
+      connectedAt: capturedAt,
+      lastVerifiedAt: capturedAt,
+      selectedStore: store,
+      state: 'connected' as const,
+      statusMessage: '已连接'
+    })
+
+    const sessionStatus = {
+      ...businessStatus(),
+      account: null,
+      selectedStore: null
+    }
+
+    const productFor = (storeId: string, title: string) => ({
+      content: { benefits: [], coverImageUrl: null, description: title, priceFen: 8800, tags: [], title },
+      freshnessAt: capturedAt,
+      id: `product-${storeId}`,
+      metrics: {
+        conversionRate: null,
+        grossMerchandiseValueFen: null,
+        impressions: null,
+        orders: null,
+        range: { from: capturedAt, timezone: 'Asia/Shanghai', to: capturedAt },
+        refunds: null,
+        unitPriceFen: null,
+        visitors: null
+      },
+      platformDisplayedSales: 0,
+      platformProductId: `platform-${storeId}`,
+      status: 'active' as const,
+      storeId,
+      updatedAt: capturedAt
+    })
+
+    const overviewFor = (storeId: string) => ({
+      freshnessAt: capturedAt,
+      grossMerchandiseValueFen: {
+        changeRate: null,
+        completeness: 'unavailable' as const,
+        evidenceIds: [],
+        value: null
+      },
+      orders: { changeRate: null, completeness: 'unavailable' as const, evidenceIds: [], value: null },
+      range: { from: capturedAt, timezone: 'Asia/Shanghai', to: capturedAt },
+      storeId,
+      unitPriceFen: { changeRate: null, completeness: 'unavailable' as const, evidenceIds: [], value: null },
+      visitors: { changeRate: null, completeness: 'unavailable' as const, evidenceIds: [], value: null }
+    })
+
+    const client = {
+      getConnection: vi.fn(async () => businessStatus()),
+      getOverview: vi.fn(async (storeId: string) => overviewFor(storeId)),
+      listProducts: vi.fn(async ({ storeId }: { storeId: string }) => ({
+        items: [productFor(storeId, storeId === 'store-1' ? '一店商品' : '二店商品')],
+        nextCursor: null
+      })),
+      listStores: vi.fn(async () => stores),
+      selectStore: vi.fn(async () => businessStatus(stores[1]))
+    }
+
+    const sessionBridge = {
+      disconnect: vi.fn(async () => ({
+        ...sessionStatus,
+        connectedAt: null,
+        lastVerifiedAt: null,
+        state: 'disconnected' as const,
+        statusMessage: '已断开'
+      })),
+      status: vi.fn(async () => sessionStatus)
+    }
+
+    render(
+      <AiStoreBrainView
+        client={client as never}
+        ensureProfile={vi.fn(async () => ({ created: false, profileId: 'ai-store-brain' }))}
+        sessionBridge={sessionBridge as never}
+      />
+    )
+
+    expect(await screen.findByText('一店商品')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('当前门店'), { target: { value: 'store-2' } })
+    expect(await screen.findByText('二店商品')).toBeTruthy()
+    expect(client.selectStore).toHaveBeenCalledWith('store-2')
+    expect(client.listProducts).toHaveBeenLastCalledWith({ limit: 100, storeId: 'store-2' })
+
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    fireEvent.click(screen.getByRole('button', { name: '断开' }))
+    expect(sessionBridge.disconnect).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '断开' }))
+    await waitFor(() => expect(sessionBridge.disconnect).toHaveBeenCalledOnce())
+    expect(confirm).toHaveBeenCalledTimes(2)
   })
 })

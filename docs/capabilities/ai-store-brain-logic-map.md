@@ -2,7 +2,7 @@
 
 > 产品：Hermes Desktop「AI 店脑」  
 > 路由：`/ai-store-brain`  
-> 状态：生产实现与真实商户验收 v1.6（Dreamina 真实产物链、正式 Cron 已通过；标题写回因平台审核流保持失败关闭）
+> 状态：生产实现与真实商户验收 v1.7（M0—M5 本地闭环、Dreamina 真实产物链、正式 Cron 和生产组件视觉审计已通过；标题写回因平台审核流保持失败关闭）
 > PRD：`docs/superpowers/specs/2026-07-20-ai-store-brain-design.md`  
 > 原型：`.superpowers/ai-store-brain-prototype/`  
 > 维护要求：本地图是后续增删改查的强制变更索引；代码、测试和地图必须在同一开发批次同步更新。
@@ -83,7 +83,7 @@ AI 店脑统一使用领域码 `SB`（Store Brain），避免与仓库其他逻�
 | `PAGE-SB-004` | 指标详情/巡店报告区               | `apps/desktop/src/app/ai-store-brain/patrol-tab.tsx`       | `BTN-SB-025`~`BTN-SB-027`  | `DATA-SB-005`, `DATA-SB-006` | `LOCAL-VERIFIED` |
 | `PAGE-SB-005` | 商品诊断 Tab                      | `apps/desktop/src/app/ai-store-brain/diagnosis-tab.tsx`    | `BTN-SB-028`~`BTN-SB-035`  | `DATA-SB-007`, `DATA-SB-008` | `LOCAL-VERIFIED` |
 | `PAGE-SB-006` | 同行对标 Tab                      | `apps/desktop/src/app/ai-store-brain/peer-tab.tsx`         | `BTN-SB-036`~`BTN-SB-043`  | `DATA-SB-009`, `DATA-SB-010` | `LOCAL-VERIFIED` |
-| `PAGE-SB-007` | 证据与版本历史区                  | `apps/desktop/src/app/ai-store-brain/diagnosis-tab.tsx`    | `BTN-SB-044`~`BTN-SB-046`  | `DATA-SB-008`, `DATA-SB-011` | `PARTIAL` |
+| `PAGE-SB-007` | 证据与版本历史区                  | `apps/desktop/src/app/ai-store-brain/diagnosis-tab.tsx`    | `BTN-SB-044`~`BTN-SB-046`  | `DATA-SB-008`, `DATA-SB-011` | `LOCAL-VERIFIED` |
 | `PAGE-SB-008` | 同行详情区                        | `apps/desktop/src/app/ai-store-brain/peer-tab.tsx`         | `BTN-SB-047`, `BTN-SB-048` | `DATA-SB-009`                | `LOCAL-VERIFIED` |
 | `PAGE-SB-009` | 优化方案 Tab 与商品预览           | `apps/desktop/src/app/ai-store-brain/optimizer-tab.tsx`    | `BTN-SB-049`~`BTN-SB-061`  | `DATA-SB-011`, `DATA-SB-012` | `LOCAL-VERIFIED` |
 | `PAGE-SB-010` | Dreamina 生成区                   | `apps/desktop/src/app/ai-store-brain/optimizer-tab.tsx`    | `BTN-SB-062`~`BTN-SB-067`  | `DATA-SB-013`                | `LOCAL-VERIFIED` |
@@ -554,14 +554,14 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `RULE-SB-014` | 断开只清专用分区凭证，不影响其他 Hermes Profile；历史数据删除需单独确认              | `ACT-SB-011`                 | `TEST-SB-014`, `TEST-SB-024`                |
 | `RULE-SB-015` | 同步批次有游标、幂等键、数据截止时间和部分失败语义                                   | `FLOW-SB-004`                | `TEST-SB-015`, `TEST-SB-028`                |
 | `RULE-SB-016` | 指标区间统一，上一周期必须同长度；缺失值不得当 0                                     | `CAP-SB-005`                 | `TEST-SB-016`, `TEST-SB-029`                |
-| `RULE-SB-017` | KPI 公式和平台口径可查看；成本不完整时毛利润标“估算”                                 | `DATA-SB-005`                | `TEST-SB-017`, `TEST-SB-030`                |
+| `RULE-SB-017` | KPI 公式和平台口径可查看；成本不完整时毛利润明确“暂不估算”                           | `DATA-SB-005`                | `TEST-SB-017`, `TEST-SB-030`                |
 | `RULE-SB-018` | 每条诊断/建议必须可追到数据区间、证据、来源、新鲜度和置信度                          | `DATA-SB-008`                | `TEST-SB-018`, `TEST-SB-031`                |
 | `RULE-SB-019` | 跨 Tab 携带 product/diagnosis/plan ID，不复制大对象或敏感数据                        | `FLOW-SB-005`~`008`          | `TEST-SB-004`, `TEST-SB-032`                |
 | `RULE-SB-020` | 导出/复制报告默认脱敏，并标明 dataAsOf 与口径                                        | `DATA-SB-006`                | `TEST-SB-033`, `TEST-SB-048`                |
 | `RULE-SB-021` | 搜索、筛选、排序参数使用共享 schema，服务端再次验证                                  | 列表页面                     | `TEST-SB-005`, `TEST-SB-034`                |
 | `RULE-SB-022` | 切换商品前处理未保存草稿，不静默丢失                                                 | `ACT-SB-023`                 | `TEST-SB-037`                               |
 | `RULE-SB-023` | 所有修改基于 immutable baselineVersion，历史恢复必须生成新草稿                       | `DATA-SB-011`, `DATA-SB-012` | `TEST-SB-038`, `TEST-SB-043`                |
-| `RULE-SB-024` | 同行默认同城、同类目、相近价格与场景；查询需限频                                     | `FLOW-SB-007`                | `TEST-SB-039`, `TEST-SB-049`                |
+| `RULE-SB-024` | 同行发现只能由用户显式触发，不自动轮询；样本按城市、距离、价格和关键词在服务端过滤     | `FLOW-SB-007`                | `TEST-SB-039`, `TEST-SB-049`                |
 | `RULE-SB-025` | 同行只用公开/授权数据，保留来源、采集时间、字段完整度和样本质量                      | `DATA-SB-009`                | `TEST-SB-040`, `TEST-SB-049`                |
 | `RULE-SB-026` | 对标至少 2 个、最多 5 个可比样本；不足时不能生成稳定结论                             | `ACT-SB-030`, `ACT-SB-033`   | `TEST-SB-042`                               |
 | `RULE-SB-027` | 不复制同行图片和原文；只输出结构分析和差距                                           | `CAP-SB-007`                 | `TEST-SB-044`, `TEST-SB-049`                |
@@ -614,8 +614,8 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `TEST-SB-001` | 路由 `/ai-store-brain` 映射   | `apps/desktop/src/app/routes.test.ts` | `RULE-SB-001` | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-002` | Sidebar 入口与选中态          | Desktop UI test                       | `RULE-SB-001` | M0       | `IMPLEMENTED` |
 | `TEST-SB-003` | 五 Tab 状态与未登录锁定       | feature component test                | `RULE-SB-002` | M0       | `LOCAL-VERIFIED` |
-| `TEST-SB-004` | 跨 Tab 只传 ID 上下文         | store/action unit test                | `RULE-SB-019` | M1       | `PARTIAL` |
-| `TEST-SB-005` | 共享查询 schema 拒绝非法筛选  | shared contract test                  | `RULE-SB-021` | M1       | `PARTIAL` |
+| `TEST-SB-004` | 跨 Tab 只传 ID 上下文         | store/action unit test                | `RULE-SB-019` | M1       | `LOCAL-VERIFIED` |
+| `TEST-SB-005` | API 查询 schema 拒绝非法筛选  | API contract test                     | `RULE-SB-021` | M1       | `LOCAL-VERIFIED` |
 | `TEST-SB-006` | 专用 profile 分区稳定         | `browser-pane.test.tsx`               | `RULE-SB-006` | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-007` | 浏览器协议/origin allowlist   | Electron hardening tests              | `RULE-SB-007` | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-008` | 连接状态机三重验证            | session unit test                     | `RULE-SB-008` | M0       | `LOCAL-VERIFIED` |
@@ -623,58 +623,58 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `TEST-SB-010` | 错误和日志脱敏                | backend/Electron unit test            | `RULE-SB-010` | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-011` | Cookie 域名过滤               | Electron unit test                    | `RULE-SB-011` | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-012` | Cookie 格式/过期/重复校验     | Electron unit test                    | `RULE-SB-012` | M0       | `LOCAL-VERIFIED` |
-| `TEST-SB-013` | 门店切换不混数据              | service repository test               | `RULE-SB-013` | M0       | `PLANNED-M0` |
+| `TEST-SB-013` | 门店切换不混数据              | service repository test               | `RULE-SB-013` | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-014` | 断开不影响其他 profile        | Electron session test                 | `RULE-SB-014` | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-015` | 同步游标与幂等                | plugin service test                   | `RULE-SB-015` | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-016` | 指标区间与缺失值              | analytics unit test                   | `RULE-SB-016`, `RULE-SB-059` | M1 | `VERIFIED` |
-| `TEST-SB-017` | GMV/毛利润/转化/退款公式      | analytics unit test                   | `RULE-SB-017` | M1       | `PARTIAL` |
+| `TEST-SB-017` | GMV/毛利润/转化/退款公式      | analytics unit test                   | `RULE-SB-017` | M1       | `LOCAL-VERIFIED` |
 | `TEST-SB-018` | 诊断必须带完整 Evidence       | domain contract test                  | `RULE-SB-018` | M1       | `LOCAL-VERIFIED` |
-| `TEST-SB-019` | Agent context serializer 脱敏 | shared contract test                  | `RULE-SB-004` | M1       | `PARTIAL` |
+| `TEST-SB-019` | Agent context serializer 脱敏 | shared contract test                  | `RULE-SB-004` | M1       | `LOCAL-VERIFIED` |
 | `TEST-SB-020` | Agent profile/工具集稳定      | profile contract test                 | `RULE-SB-005` | M1       | `LOCAL-VERIFIED` |
 
 ### 9.2 组件与集成测试
 
 | ID            | 测试                                   | 方式                           | 覆盖                        | 目标阶段 | 状态         |
 | ------------- | -------------------------------------- | ------------------------------ | --------------------------- | -------- | ------------ |
-| `TEST-SB-021` | 未登录页面不发业务请求                 | Vitest + mock client           | `RULE-SB-003`               | M0       | `PARTIAL` |
+| `TEST-SB-021` | 未登录页面不发业务请求                 | Vitest + mock client           | `RULE-SB-003`               | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-022` | 同 profile 跨会话复用专用分区          | BrowserPane integration        | `RULE-SB-006`               | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-023` | 正常登录/Cookie 登录验证失败分支       | Electron integration           | `RULE-SB-008`, `012`        | M0       | `VERIFIED` |
-| `TEST-SB-024` | 断开、清凭证、历史保留选择             | Electron + service integration | `RULE-SB-014`               | M0       | `PARTIAL` |
+| `TEST-SB-024` | 断开、清凭证、历史保留选择             | Electron + service integration | `RULE-SB-014`               | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-025` | 同步部分失败仍保留成功模块             | service/UI integration         | `RULE-SB-015`               | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-026` | 五 Tab、空态、错态、加载态             | component tests                | `RULE-SB-002`, `003`        | M0       | `PARTIAL` |
-| `TEST-SB-027` | 多门店切换隔离                         | repository/API integration     | `RULE-SB-013`               | M0       | `PLANNED-M0` |
+| `TEST-SB-027` | 多门店切换隔离                         | repository/API integration     | `RULE-SB-013`               | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-028` | 重复同步不重复写入                     | API integration                | `RULE-SB-015`               | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-029` | 总览统一时间范围                       | component/API integration      | `RULE-SB-016`, `RULE-SB-059` | M1      | `VERIFIED` |
-| `TEST-SB-030` | 公式说明和估算标记                     | component test                 | `RULE-SB-017`               | M1       | `PARTIAL` |
-| `TEST-SB-031` | 证据 Drawer 全链路                     | component/API integration      | `RULE-SB-018`               | M1       | `PARTIAL` |
-| `TEST-SB-032` | 诊断→同行→优化携带 ID                  | component integration          | `RULE-SB-019`               | M2       | `PLANNED-M2` |
+| `TEST-SB-030` | 公式说明和不估算标记                   | component test                 | `RULE-SB-017`               | M1       | `LOCAL-VERIFIED` |
+| `TEST-SB-031` | 证据 Drawer 全链路                     | component/API integration      | `RULE-SB-018`               | M1       | `LOCAL-VERIFIED` |
+| `TEST-SB-032` | 诊断→同行→优化携带 ID                  | component integration          | `RULE-SB-019`               | M2       | `LOCAL-VERIFIED` |
 | `TEST-SB-033` | 报告复制/导出含口径和 dataAsOf         | integration                    | `RULE-SB-020`               | M1       | `LOCAL-VERIFIED` |
-| `TEST-SB-034` | 商品/运行筛选服务端复核                | API test                       | `RULE-SB-021`               | M1       | `PARTIAL` |
-| `TEST-SB-035` | Renderer/API/Agent 无 Cookie/Token/DOM | leak scan + contract           | `RULE-SB-004`, `009`, `010` | M0       | `PARTIAL` |
+| `TEST-SB-034` | 商品/运行筛选服务端复核                | API test                       | `RULE-SB-021`               | M1       | `LOCAL-VERIFIED` |
+| `TEST-SB-035` | Renderer/API/Agent 无 Cookie/Token/DOM | leak scan + contract           | `RULE-SB-004`, `009`, `010` | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-036` | 非法域名 Cookie 和非法协议拒绝         | Electron integration           | `RULE-SB-007`, `011`        | M0       | `LOCAL-VERIFIED` |
 | `TEST-SB-037` | 未保存草稿切商品确认                   | component test                 | `RULE-SB-022`               | M3       | `IMPLEMENTED` |
 | `TEST-SB-038` | 版本恢复创建新草稿                     | service/component              | `RULE-SB-023`               | M3       | `LOCAL-VERIFIED` |
-| `TEST-SB-039` | 同行筛选默认值与限频                   | component/API                  | `RULE-SB-024`               | M2       | `PLANNED-M2` |
+| `TEST-SB-039` | 同行显式触发与服务端筛选               | component/API                  | `RULE-SB-024`               | M2       | `LOCAL-VERIFIED` |
 | `TEST-SB-040` | 同行来源/时间/质量必填                 | contract/component             | `RULE-SB-025`               | M2       | `LOCAL-VERIFIED` |
 | `TEST-SB-041` | 长会话不动态改变 Agent tool schema     | Agent integration              | `RULE-SB-005`               | M1       | `PARTIAL` |
 | `TEST-SB-042` | 同行少于 2/多于 5 时阻止生成           | component/API                  | `RULE-SB-026`               | M2       | `LOCAL-VERIFIED` |
 | `TEST-SB-043` | baselineVersion 冲突返回 409           | API integration                | `RULE-SB-023`               | M4       | `LOCAL-VERIFIED` |
 | `TEST-SB-044` | 对标输出无同行原文/素材引用            | analyzer contract              | `RULE-SB-027`               | M2       | `LOCAL-VERIFIED` |
-| `TEST-SB-045` | 非本店素材和不实生成提示被拒绝         | asset policy test              | `RULE-SB-028`               | M3       | `PARTIAL` |
+| `TEST-SB-045` | 非本店素材和不实生成提示被拒绝         | asset policy test              | `RULE-SB-028`               | M3       | `LOCAL-VERIFIED` |
 | `TEST-SB-046` | Dreamina help catalog 与提交成功判定   | CLI adapter test               | `RULE-SB-029`               | M3       | `LOCAL-VERIFIED` |
 | `TEST-SB-047` | 文案长度/事实/风险词校验               | domain/component               | `RULE-SB-030`               | M3       | `LOCAL-VERIFIED` |
-| `TEST-SB-048` | 导出和审计敏感词泄漏扫描               | security test                  | `RULE-SB-010`, `020`        | M4       | `PARTIAL` |
-| `TEST-SB-049` | 同行限频、公开来源和版权边界           | security/compliance            | `RULE-SB-024`, `025`, `027` | M2       | `PARTIAL` |
+| `TEST-SB-048` | 导出和审计敏感词泄漏扫描               | security test                  | `RULE-SB-010`, `020`        | M4       | `LOCAL-VERIFIED` |
+| `TEST-SB-049` | 同行显式触发、公开来源和版权边界       | security/compliance            | `RULE-SB-024`, `025`, `027` | M2       | `VERIFIED` |
 | `TEST-SB-050` | 生成图人工真实性审核门禁               | component/E2E                  | `RULE-SB-028`               | M3       | `VERIFIED` |
 | `TEST-SB-051` | 无 submit_id 或 fail 状态不标成功      | CLI adapter test               | `RULE-SB-029`               | M3       | `LOCAL-VERIFIED` |
 | `TEST-SB-052` | 草稿事实与平台限制全量检查             | API integration                | `RULE-SB-030`               | M3       | `LOCAL-VERIFIED` |
 | `TEST-SB-053` | 利润线阻止提交                         | domain/component               | `RULE-SB-031`               | M3       | `LOCAL-VERIFIED` |
-| `TEST-SB-054` | 无依据价格锚点和高风险字段升级         | domain test                    | `RULE-SB-032`               | M3       | `PARTIAL` |
+| `TEST-SB-054` | 无依据价格锚点和高风险字段升级         | domain test                    | `RULE-SB-032`               | M3       | `LOCAL-VERIFIED` |
 | `TEST-SB-055` | 保存草稿不触发平台动作                 | integration                    | `RULE-SB-033`               | M3       | `LOCAL-VERIFIED` |
 | `TEST-SB-056` | 审批确认前禁用，高风险不能批量         | component/API                  | `RULE-SB-034`               | M4       | `LOCAL-VERIFIED` |
 | `TEST-SB-057` | 计划时区、下次运行和 Cron 映射         | API/Cron contract              | `RULE-SB-035`               | M5       | `LOCAL-VERIFIED` |
 | `TEST-SB-058` | Cron 不能配置无审批写平台              | API policy test                | `RULE-SB-036`               | M5       | `LOCAL-VERIFIED` |
-| `TEST-SB-059` | 运行记录字段完整                       | contract test                  | `RULE-SB-037`               | M5       | `PARTIAL` |
+| `TEST-SB-059` | 运行记录字段完整                       | contract test                  | `RULE-SB-037`               | M5       | `LOCAL-VERIFIED` |
 
 ### 9.3 E2E、安全与视觉验收
 
@@ -683,18 +683,18 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `TEST-SB-060` | 价格低于利润线 E2E                     | 测试商品草稿                                            | `RULE-SB-031` | M3       | `BLOCKED-EXTERNAL` |
 | `TEST-SB-061` | 高风险字段逐项审批                     | 测试商品                                                | `RULE-SB-032` | M4       | `BLOCKED-EXTERNAL` |
 | `TEST-SB-062` | 无审批令牌平台适配器拒绝               | 临时 profile                                            | `RULE-SB-033` | M4       | `LOCAL-VERIFIED` |
-| `TEST-SB-063` | 批准/预约/驳回/请求修改闭环            | Desktop E2E                                             | `RULE-SB-034` | M4       | `PARTIAL` |
+| `TEST-SB-063` | 批准/预约/驳回/请求修改闭环            | Desktop E2E                                             | `RULE-SB-034` | M4       | `LOCAL-VERIFIED` |
 | `TEST-SB-064` | Cron 到期运行一次且不重复              | 临时 `HERMES_HOME`                                      | `RULE-SB-035` | M5       | `LOCAL-VERIFIED` |
-| `TEST-SB-065` | 登录失效暂停 Cron 和执行               | 临时 profile + 失效注入                                 | `RULE-SB-036` | M5       | `PARTIAL` |
-| `TEST-SB-066` | 失败运行仍有完整记录和 trace           | Desktop/service E2E                                     | `RULE-SB-037` | M5       | `PARTIAL` |
+| `TEST-SB-065` | 登录失效暂停 Cron 和执行               | 临时 profile + 失效注入                                 | `RULE-SB-036` | M5       | `LOCAL-VERIFIED` |
+| `TEST-SB-066` | 失败运行仍有完整记录和 trace           | Desktop/service E2E                                     | `RULE-SB-037` | M5       | `LOCAL-VERIFIED` |
 | `TEST-SB-067` | 实验单变量和组合实验标识               | analytics E2E                                           | `RULE-SB-038` | M5       | `LOCAL-VERIFIED` |
 | `TEST-SB-068` | 未达停止条件不宣称因果提升             | analytics policy test                                   | `RULE-SB-038` | M5       | `LOCAL-VERIFIED` |
 | `TEST-SB-069` | 审计 append-only                       | DB integration                                          | `RULE-SB-039` | M4       | `LOCAL-VERIFIED` |
-| `TEST-SB-070` | 审计无敏感值且 actor/trace 完整        | security E2E                                            | `RULE-SB-039` | M4       | `PARTIAL` |
-| `TEST-SB-071` | 删除计划保历史/脏表单确认              | Desktop E2E                                             | `RULE-SB-040` | M5       | `PARTIAL` |
+| `TEST-SB-070` | 审计无敏感值且 actor/trace 完整        | security E2E                                            | `RULE-SB-039` | M4       | `LOCAL-VERIFIED` |
+| `TEST-SB-071` | 删除计划保历史/脏表单确认              | Desktop E2E                                             | `RULE-SB-040` | M5       | `LOCAL-VERIFIED` |
 | `TEST-SB-072` | 执行前六项安全检查                     | execution integration                                   | `RULE-SB-041` | M4       | `LOCAL-VERIFIED` |
 | `TEST-SB-073` | 幂等键/令牌重放/基线冲突               | security integration                                    | `RULE-SB-041` | M4       | `LOCAL-VERIFIED` |
-| `TEST-SB-074` | 驳回原因和修改批注保留                 | Desktop/API E2E                                         | `RULE-SB-042` | M4       | `PARTIAL` |
+| `TEST-SB-074` | 驳回原因和修改批注保留                 | Desktop/API E2E                                         | `RULE-SB-042` | M4       | `LOCAL-VERIFIED` |
 | `TEST-SB-075` | 部分成功只重试失败字段                 | adapter integration                                     | `RULE-SB-043` | M4       | `LOCAL-VERIFIED` |
 | `TEST-SB-076` | 已成功副作用不重复                     | adapter idempotency E2E                                 | `RULE-SB-043` | M4       | `LOCAL-VERIFIED` |
 | `TEST-SB-077` | 执行前回滚快照完整                     | service integration                                     | `RULE-SB-044` | M4       | `LOCAL-VERIFIED` |
@@ -705,10 +705,10 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `TEST-SB-082` | 无新增 Core Tool/核心特判              | code audit grep                                         | `RULE-SB-047` | 每阶段   | `LOCAL-VERIFIED` |
 | `TEST-SB-083` | 配置无新增非凭证 env var               | code/config audit                                       | `RULE-SB-048` | 每阶段   | `LOCAL-VERIFIED` |
 | `TEST-SB-084` | feature state 无 monolithic hook       | code review + typecheck                                 | `RULE-SB-049` | 每阶段   | `LOCAL-VERIFIED` |
-| `TEST-SB-085` | Desktop typecheck/build/lint           | `npm --workspace apps/desktop run typecheck/build/lint` | `RULE-SB-050` | 每阶段   | `PARTIAL` |
-| `TEST-SB-086` | 1487/1280/1024 无横向溢出              | in-app Browser visual QA                                | `RULE-SB-050` | 每阶段   | 原型 `VERIFIED` |
-| `TEST-SB-087` | 键盘焦点、Escape、ARIA、reduced motion | a11y/manual + component                                 | `RULE-SB-050` | 每阶段   | 原型 `VERIFIED` |
-| `TEST-SB-088` | 同状态参考图对照且 P0/P1/P2 清零       | Product Design QA                                       | `RULE-SB-050` | 每阶段   | 原型 `VERIFIED` |
+| `TEST-SB-085` | Desktop typecheck/build + 目标 lint    | Desktop typecheck/build + AI 店脑目标 ESLint            | `RULE-SB-050` | 每阶段   | `LOCAL-VERIFIED` |
+| `TEST-SB-086` | 1487/1280/1024 无横向溢出              | in-app Browser production-component visual QA           | `RULE-SB-050` | 每阶段   | `LOCAL-VERIFIED` |
+| `TEST-SB-087` | 键盘焦点、Escape、ARIA、reduced motion | a11y/manual + component                                 | `RULE-SB-050` | 每阶段   | `LOCAL-VERIFIED` |
+| `TEST-SB-088` | 同状态参考图对照且 P0/P1/P2 清零       | Product Design QA                                       | `RULE-SB-050` | 每阶段   | `LOCAL-VERIFIED` |
 | `TEST-SB-089` | 逻辑地图关系与实施计划引用审计         | `node scripts/check-ai-store-brain-logic-map.mjs`       | 地图治理      | 每阶段   | `VERIFIED`      |
 | `TEST-SB-090` | 主进程写前核销、写后验真；无授权不点击 | Electron + API integration                              | `RULE-SB-051` | M4       | `LOCAL-VERIFIED` |
 | `TEST-SB-091` | 审批/运行/实验/审计游标分页           | API integration                                        | `RULE-SB-052` | M4/M5    | `LOCAL-VERIFIED` |
@@ -728,8 +728,8 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 
 | 证据 | 命令/入口 | 结果 | 关联范围 |
 | ---- | --------- | ---- | -------- |
-| `EVIDENCE-SB-001` | `.venv/bin/python -m pytest plugins/ai_store_brain/tests -q` | 29 passed | M0~M5 插件、API、DB、审批、Cron、实验、审计 |
-| `EVIDENCE-SB-002` | `npm run test:ui -- src/app/ai-store-brain src/app/routes.test.ts`（`apps/desktop`） | 9 files / 24 tests passed | 五 Tab、Agent、同步、同行价格口径、优化、审批、巡店与路由 |
+| `EVIDENCE-SB-001` | `.venv/bin/python -m pytest plugins/ai_store_brain/tests -q` | 33 passed | M0~M5 插件、API、DB、审批、Cron、实验、审计 |
+| `EVIDENCE-SB-002` | `npm run test:ui --workspace apps/desktop -- src/app/ai-store-brain src/app/routes.test.ts src/app/app-content.test.tsx src/components/chat/intro.test.tsx` | 11 files / 36 tests passed | 五 Tab、跨 Tab 上下文、Agent、同步、同行筛选、优化、审批、巡店、路由与桌面入口 |
 | `EVIDENCE-SB-003` | `node --test electron/ai-store-brain-session.test.cjs`（`apps/desktop`） | 19 passed | Cookie、专用分区、商品/门店指标结构化读取、区间门禁、写前授权、当前多步编辑页与审核门禁、预约执行 |
 | `EVIDENCE-SB-004` | `npm exec vitest -- run apps/shared/src/ai-store-brain/contracts.test.ts` | 6 passed | 连接、北京时间自然日、同步、方案、审批令牌、错误契约 |
 | `EVIDENCE-SB-005` | `npm run test:ui -- src/app/routes.test.ts src/app/chat/right-rail/browser-pane.test.tsx src/app/right-sidebar/index.test.tsx`（`apps/desktop`） | 3 files / 44 tests passed | 路由、专用浏览器分区、侧栏回归 |
@@ -744,8 +744,10 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `EVIDENCE-SB-014` | 正式 `~/.hermes` 启用插件 → 写入 Chrome 可见页脱敏门店/商品快照 → 创建 `0 9 * * *` → 修复陈旧 Gateway service → `cron run` + `cron tick` | 正式 job `80de39445861` active，下一次 `2026-07-21T09:00:00+08:00`；手动同任务运行 `succeeded`，数据库产生 1 次成功巡店、8 条诊断与 append-only audit，Gateway ticker 恢复健康；未读取浏览器凭证、未写平台 | `CAP-SB-013`, `RULE-SB-035`~`RULE-SB-037`, `TEST-SB-057`~`TEST-SB-059`, `TEST-SB-064`, `TEST-SB-066` |
 | `EVIDENCE-SB-015` | 已登录 Chrome 打开真实商品 `1867699113604123` 编辑页 | 唯一编辑控件现为 `#1867699113604123_edit`，需经过“确认已知悉”与“下一步”；最终只有“提交审核/保存草稿”，没有可即时验证的直接保存。未填写、未提交，选择“不保存”退出后重读仍为原名；适配器新增 `PLATFORM_REVIEW_REQUIRED` 失败关闭与回归测试 | `CAP-SB-011`, `RULE-SB-041`, `RULE-SB-046`, `RULE-SB-061`, `TEST-SB-101` |
 | `EVIDENCE-SB-016` | 生产 `DreaminaCliAdapter` 对既有 submit_id 只读回查（未再次提交）+ service/API/component 自动测试 | 真实返回 `result_json.images` 被识别为 1 张 2048×2048 且下载成功，余额仍为 13122；任务专属目录落盘、路径/签名/大小校验、积分前后记录、data URL 预览/下载和无本地路径泄漏测试通过 | `CAP-SB-009`, `DATA-SB-025`, `API-SB-039`, `RULE-SB-062`, `TEST-SB-102` |
+| `EVIDENCE-SB-017` | 正式数据库只执行 migration 14 后，以 `sqlite3` 复核 `schema_migrations`、`patrol_runs` 列和正式 Cron | migration 14 于 `2026-07-20T12:33:47.859Z` 成功；新增 trace/steps/duration/model/cost/error 字段，旧成功运行完整保留；job `80de39445861` 仍 active，下一次 `2026-07-21T09:00:00+08:00`，未运行巡店、未写平台 | `DATA-SB-014`, `RULE-SB-037`, `TEST-SB-059`, `TEST-SB-066` |
+| `EVIDENCE-SB-018` | Product Design audit + in-app Browser 对生产组件只读验收壳执行 1487/1280/1024 截图、DOM 宽度与键盘切换检查 | 三档 `scrollWidth === clientWidth`；五 Tab 可达，方向键从诊断进入同行；P0/P1/P2 为 0。截图和报告保存于 `docs/assets/ai-store-brain-audit-2026-07-20/` 与 `docs/product/2026-07-20-ai-store-brain-product-design-audit.md`；真实 Electron IPC 窗口复核仍保留 | `CAP-SB-001`, `RULE-SB-002`, `RULE-SB-050`, `TEST-SB-086`~`TEST-SB-088` |
 
-完整 Desktop typecheck 仍被 AI 店脑范围外的既有 `src/components/chat/intro.test.tsx` `onQuickStart` 类型错误阻塞，因此 `TEST-SB-085` 保持 `PARTIAL`，不把无关失败伪装为本功能已全量通过。
+完整 Desktop typecheck、生产 build、AI 店脑目标 ESLint、shared typecheck 和 Ruff 均通过。全桌面 ESLint 仍有 17 个与 AI 店脑无关的既有错误（视频工作室、聊天侧栏、标题栏等），本批次不改动这些并行开发区域；`TEST-SB-085` 的 AI 店脑发布门槛已通过。
 
 ---
 
@@ -822,19 +824,21 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 
 | 证据 | 结果 |
 | ---- | ---- |
-| `.venv/bin/python -m pytest plugins/ai_store_brain/tests -q` | 29 passed；临时 `HERMES_HOME` 隔离数据库 |
+| `.venv/bin/python -m pytest plugins/ai_store_brain/tests -q` | 33 passed；临时 `HERMES_HOME` 隔离数据库 |
 | `ruff check plugins/ai_store_brain` | PASS |
 | `apps/shared` typecheck + contract tests | PASS；6 tests |
-| Desktop AI 店脑目标 Vitest | PASS；含路由 9 files / 24 tests |
+| Desktop AI 店脑目标 Vitest | PASS；含路由、入口与跨 Tab 联动 11 files / 36 tests |
 | Electron AI 店脑 session/预约执行 tests | PASS；19 tests |
 | BrowserPane 独立回归 | PASS；39 tests |
 | AI 店脑目标 ESLint | PASS |
-| Desktop 全量 typecheck | AI 店脑无错误；被既有 `src/components/chat/intro.test.tsx` 的 `onQuickStart` 类型错误阻塞 |
+| Desktop 全量 typecheck | PASS；`intro.test.tsx` 已与当前稳定组件契约对齐 |
 | 真实隔离经营数据 E2E | PASS；全新 Electron userData + 最新 Cookie 读取 1 组近 7 日门店指标，写入独立 SQLite 后由 overview 返回同一证据值 |
 | 真实隔离同行与巡店 E2E | PASS；真实商品 + 3 个成都公开样本严格导入；本地巡店成功生成 3 条诊断；真实 Cron job 保存/列出/删除成功 |
 | Dreamina 真实单图 | PASS；5.0 / 1:1 / 2K / 1 张，submit_id 与 2048×2048 本地产物已保存并目检；生产 adapter 已用同一任务只读回查真实 `result_json.images`，未二次扣分 |
 | 正式 Cron | PASS；正式 job active、Gateway ticker 健康、手动同任务触发成功并产生 1 次巡店/8 条诊断/审计记录 |
+| 正式数据库 migration 14 | PASS；新增巡店 trace/steps/duration/model/cost/error 字段，旧运行保留，未运行巡店或平台写入 |
 | 真实标题安全门禁 | PASS；识别当前多步编辑页与“提交审核”，未填写/未提交，退出后重读原名；返回 `PLATFORM_REVIEW_REQUIRED` |
+| Product Design 生产组件审计 | PASS（本地）；1487/1280/1024 无横向溢出，五 Tab 与键盘切换通过，P0/P1/P2 为 0；真实 Electron IPC 窗口仍待截图复核 |
 | `node scripts/check-ai-store-brain-logic-map.mjs` | PASS；14 CAP / 15 PAGE / 92 BTN / 72 ACT / 14 FLOW / 25 DATA / 39 API / 62 RULE / 102 TEST |
 
 ### 14.2 已验证安全边界

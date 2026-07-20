@@ -535,7 +535,8 @@ def list_products(
     cursor: str | None = Query(default=None, max_length=200),
     limit: int = Query(default=50, ge=1, le=100),
     query: str | None = Query(default=None, max_length=200),
-    status: str | None = Query(default=None, max_length=40),
+    status: Literal["active", "inactive", "sold_out", "reviewing", "unknown"]
+    | None = Query(default=None),
 ):
     return _service().list_products(
         _workspace_id(request),

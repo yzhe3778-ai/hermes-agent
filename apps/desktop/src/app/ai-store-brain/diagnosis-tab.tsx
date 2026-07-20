@@ -1,9 +1,10 @@
-import type { ProductDiagnosis, ProductSummary } from '@hermes/shared'
+import type { EvidenceRef, ProductDiagnosis, ProductSummary, ProductVersion } from '@hermes/shared'
 import { useEffect, useMemo, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
@@ -22,12 +23,32 @@ function severityLabel(value: ProductDiagnosis['severity']): string {
   }[value]
 }
 
-export function ProductDiagnosisTab({ client, products }: { client: StoreBrainM0Client; products: ProductSummary[] }) {
+export interface DiagnosisWorkflowRequest {
+  diagnosisIds: string[]
+  productId: string
+  version?: ProductVersion
+}
+
+export function ProductDiagnosisTab({
+  client,
+  initialProductId,
+  onOpenOptimizer,
+  onOpenPeers,
+  products
+}: {
+  client: StoreBrainM0Client
+  initialProductId?: string
+  onOpenOptimizer?: (request: DiagnosisWorkflowRequest) => void
+  onOpenPeers?: (productId: string) => void
+  products: ProductSummary[]
+}) {
   const [busy, setBusy] = useState(false)
   const [diagnoses, setDiagnoses] = useState<ProductDiagnosis[]>([])
+  const [evidence, setEvidence] = useState<EvidenceRef | null>(null)
   const [error, setError] = useState<null | string>(null)
   const [query, setQuery] = useState('')
-  const [selectedProductId, setSelectedProductId] = useState(products[0]?.id ?? '')
+  const [selectedProductId, setSelectedProductId] = useState(initialProductId ?? products[0]?.id ?? '')
+  const [versions, setVersions] = useState<ProductVersion[]>([])
 
   const filteredProducts = useMemo(() => {
     const normalized = query.trim().toLowerCase()
@@ -52,11 +73,14 @@ export function ProductDiagnosisTab({ client, products }: { client: StoreBrainM0
 
     let cancelled = false
     setError(null)
-    void client
-      .listDiagnoses(selectedProduct.id, { limit: 100 })
-      .then(page => {
+    void Promise.all([
+      client.listDiagnoses(selectedProduct.id, { limit: 100 }),
+      client.listProductVersions?.(selectedProduct.id) ?? Promise.resolve([])
+    ])
+      .then(([page, nextVersions]) => {
         if (!cancelled) {
           setDiagnoses(page.items)
+          setVersions(nextVersions)
         }
       })
       .catch(error => {
@@ -83,6 +107,23 @@ export function ProductDiagnosisTab({ client, products }: { client: StoreBrainM0
       setDiagnoses(page.items)
     } catch (error) {
       setError(error instanceof Error ? error.message : '诊断生成失败。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function openEvidence(item: EvidenceRef) {
+    if (busy) {
+      return
+    }
+
+    setBusy(true)
+    setError(null)
+
+    try {
+      setEvidence(await client.getEvidence(item.id))
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '证据加载失败。')
     } finally {
       setBusy(false)
     }
@@ -160,11 +201,92 @@ export function ProductDiagnosisTab({ client, products }: { client: StoreBrainM0
                 <p className="mt-3 text-xs text-(--ui-text-tertiary)">
                   证据 {diagnosis.evidence.length} 项 · {new Date(diagnosis.createdAt).toLocaleString('zh-CN')}
                 </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {diagnosis.evidence.map(item => (
+                    <Button key={item.id} onClick={() => void openEvidence(item)} size="sm" variant="outline">
+                      查看证据：{item.label}
+                    </Button>
+                  ))}
+                  {selectedProduct && onOpenPeers && (
+                    <Button onClick={() => onOpenPeers(selectedProduct.id)} size="sm" variant="outline">
+                      查找可比同行
+                    </Button>
+                  )}
+                  {selectedProduct && onOpenOptimizer && (
+                    <Button
+                      onClick={() => onOpenOptimizer({ diagnosisIds: [diagnosis.id], productId: selectedProduct.id })}
+                      size="sm"
+                    >
+                      生成优化方案
+                    </Button>
+                  )}
+                </div>
               </article>
             ))}
+            {versions.length > 0 && (
+              <section className="rounded-xl border border-dashed p-4">
+                <h3 className="text-sm font-semibold">商品版本历史</h3>
+                <p className="mt-1 text-xs text-(--ui-text-tertiary)">
+                  历史版本只作为新草稿的参考值，不会直接覆盖线上商品。
+                </p>
+                <div className="mt-3 grid gap-2">
+                  {versions.map(version => (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/30 p-3"
+                      key={version.id}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">{version.content.title}</p>
+                        <p className="mt-0.5 text-xs text-(--ui-text-tertiary)">
+                          {new Date(version.capturedAt).toLocaleString('zh-CN')} · {formatFen(version.content.priceFen)}
+                        </p>
+                      </div>
+                      {selectedProduct && onOpenOptimizer && (
+                        <Button
+                          onClick={() => onOpenOptimizer({ diagnosisIds: [], productId: selectedProduct.id, version })}
+                          size="sm"
+                          variant="outline"
+                        >
+                          作为新草稿编辑
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
         )}
       </section>
+
+      <Dialog onOpenChange={open => !open && setEvidence(null)} open={evidence !== null}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>诊断证据</DialogTitle>
+            <DialogDescription>仅展示已同步的结构化证据引用，不读取 Cookie、Token 或原始 DOM。</DialogDescription>
+          </DialogHeader>
+          {evidence && (
+            <dl className="grid gap-3 rounded-lg border bg-muted/20 p-4 text-sm">
+              <div>
+                <dt className="text-xs text-(--ui-text-tertiary)">证据名称</dt>
+                <dd className="mt-1 font-medium">{evidence.label}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-(--ui-text-tertiary)">来源</dt>
+                <dd className="mt-1">{evidence.source}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-(--ui-text-tertiary)">采集时间</dt>
+                <dd className="mt-1">{new Date(evidence.capturedAt).toLocaleString('zh-CN')}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-(--ui-text-tertiary)">证据 ID</dt>
+                <dd className="mt-1 break-all font-mono text-xs">{evidence.id}</dd>
+              </div>
+            </dl>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

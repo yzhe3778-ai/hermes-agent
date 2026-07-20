@@ -66,6 +66,18 @@ def test_peer_group_requires_two_to_five_public_samples_and_synthesizes_gaps(
     ).json()
     assert {item["id"] for item in listed["items"]} == {first["id"], second["id"]}
     assert all(item["qualityScore"] >= 80 for item in listed["items"])
+    filtered = client.get(
+        "/api/plugins/ai-store-brain/peer-samples",
+        params={
+            "city": "杭州",
+            "maxDistanceMeters": 950,
+            "maxPriceFen": 8_000,
+            "minPriceFen": 7_000,
+            "productId": product_id,
+            "query": "门店 1",
+        },
+    ).json()
+    assert [item["id"] for item in filtered["items"]] == [first["id"]]
 
     too_small = client.post(
         "/api/plugins/ai-store-brain/peer-groups",

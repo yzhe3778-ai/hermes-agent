@@ -184,6 +184,42 @@ def test_plan_validation_enforces_claim_and_margin_rules(client: TestClient) -> 
     ]
 
 
+def test_plan_requires_evidence_for_benefits_and_rejects_unmanaged_fields(
+    client: TestClient,
+) -> None:
+    product = seed_product(client)
+    plan = create_plan(client, product["id"], fields=["benefits"])
+    updated = update_plan(
+        client,
+        plan,
+        [
+            {
+                "field": "benefits",
+                "proposedValue": ["赠送果盘"],
+                "rationale": "补充权益表达",
+                "sourceEvidenceIds": [],
+            }
+        ],
+    )
+    validated = client.post(
+        f"/api/plugins/ai-store-brain/plans/{updated['id']}/validate"
+    )
+    assert validated.status_code == 200
+    assert "BENEFIT_EVIDENCE_REQUIRED" in {
+        finding["code"] for finding in validated.json()["validation"]
+    }
+
+    unsupported = client.post(
+        "/api/plugins/ai-store-brain/plans",
+        json={
+            "diagnosisIds": [],
+            "fields": ["inventory", "validity"],
+            "productId": product["id"],
+        },
+    )
+    assert unsupported.status_code == 422
+
+
 class FakeDreamina:
     def __init__(self) -> None:
         self.submissions: list[dict] = []
@@ -244,6 +280,23 @@ def test_dreamina_requires_credit_confirmation_and_tracks_async_result(
     )
     assert denied.status_code == 409
     assert denied.json()["code"] == "APPROVAL_REQUIRED"
+    assert fake.submissions == []
+
+    unsupported = client.post(
+        "/api/plugins/ai-store-brain/assets/dreamina",
+        json={
+            "aspectRatio": "1:1",
+            "count": 1,
+            "creditConfirmed": True,
+            "modelRef": "5.0",
+            "planId": plan["id"],
+            "prompt": "双人下午茶封面，突出龙虾和免费赠送",
+            "referenceAssetIds": [],
+        },
+    )
+    assert unsupported.status_code == 409
+    assert unsupported.json()["code"] == "CAPABILITY_NOT_ALLOWED"
+    assert "龙虾" in unsupported.json()["message"]
     assert fake.submissions == []
 
     created = client.post(

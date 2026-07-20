@@ -503,6 +503,15 @@ ALTER TABLE generated_asset_tasks
 ADD COLUMN credits_consumed INTEGER;
 """
 
+MIGRATION_14 = """
+ALTER TABLE patrol_runs ADD COLUMN trace_id TEXT;
+ALTER TABLE patrol_runs ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE patrol_runs ADD COLUMN duration_ms INTEGER;
+ALTER TABLE patrol_runs ADD COLUMN model_ref TEXT;
+ALTER TABLE patrol_runs ADD COLUMN cost_fen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE patrol_runs ADD COLUMN error_message TEXT;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -517,6 +526,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (11, MIGRATION_11),
     (12, MIGRATION_12),
     (13, MIGRATION_13),
+    (14, MIGRATION_14),
 )
 
 
