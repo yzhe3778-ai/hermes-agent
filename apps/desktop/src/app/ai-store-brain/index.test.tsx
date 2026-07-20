@@ -1,12 +1,56 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AiStoreBrainView } from './index'
 
 afterEach(() => cleanup())
 
+function connectedFixture(capturedAt: string) {
+  const store = { accountId: 'account-1', city: '成都', id: 'store-1', name: '测试茶府', status: 'active' as const }
+
+  return {
+    account: { displayName: '测试茶府', id: 'account-1', maskedIdentity: null },
+    capabilities: {
+      canReadBusinessMetrics: true,
+      canReadProducts: true,
+      canWriteBenefits: false,
+      canWriteDescription: false,
+      canWriteImages: false,
+      canWritePrice: false,
+      canWriteTags: false,
+      canWriteTitle: false
+    },
+    connectedAt: capturedAt,
+    lastVerifiedAt: capturedAt,
+    selectedStore: store,
+    state: 'connected' as const,
+    statusMessage: '已连接'
+  }
+}
+
+function dataClientFixture(connection: ReturnType<typeof connectedFixture>, overrides: Record<string, unknown> = {}) {
+  const capturedAt = connection.lastVerifiedAt
+  const metric = { changeRate: null, completeness: 'unavailable' as const, evidenceIds: [], value: null }
+
+  return {
+    getConnection: vi.fn(async () => connection),
+    getOverview: vi.fn(async () => ({
+      freshnessAt: capturedAt,
+      grossMerchandiseValueFen: metric,
+      orders: metric,
+      range: { from: capturedAt, timezone: 'Asia/Shanghai', to: capturedAt },
+      storeId: connection.selectedStore.id,
+      unitPriceFen: metric,
+      visitors: metric
+    })),
+    listProducts: vi.fn(async () => ({ items: [], nextCursor: null })),
+    listStores: vi.fn(async () => [connection.selectedStore]),
+    ...overrides
+  }
+}
+
 describe('AI 店脑页面壳', () => {
-  it('展示固定五 Tab，并在未登录时锁定业务数据', () => {
+  it('展示固定五 Tab，并在未登录时锁定业务数据', async () => {
     render(<AiStoreBrainView />)
 
     expect(screen.getByRole('tab', { name: '经营总览' })).toBeTruthy()
@@ -14,17 +58,17 @@ describe('AI 店脑页面壳', () => {
     expect(screen.getByRole('tab', { name: '同行对标' })).toBeTruthy()
     expect(screen.getByRole('tab', { name: '优化方案' })).toBeTruthy()
     expect(screen.getByRole('tab', { name: '巡店与审批' })).toBeTruthy()
-    expect(screen.getByText('连接抖音来客后启用此工作区')).toBeTruthy()
+    expect(await screen.findByText('连接抖音来客后启用此工作区')).toBeTruthy()
     expect(screen.getByText('尚未同步')).toBeTruthy()
   })
 
-  it('切换 Tab 后保持数据门禁并更新页面说明', () => {
+  it('切换 Tab 后保持数据门禁并更新页面说明', async () => {
     render(<AiStoreBrainView />)
 
     fireEvent.mouseDown(screen.getByRole('tab', { name: '同行对标' }), { button: 0 })
 
-    expect(screen.getByText('选择真正可比的同行样本，解释差距但不照搬。')).toBeTruthy()
-    expect(screen.getByText('连接抖音来客后启用此工作区')).toBeTruthy()
+    expect(await screen.findByText('选择真正可比的同行样本，解释差距但不照搬。')).toBeTruthy()
+    expect(await screen.findByText('连接抖音来客后启用此工作区')).toBeTruthy()
   })
 
   it('把登录动作交给专用会话桥接层', async () => {
@@ -267,6 +311,79 @@ describe('AI 店脑页面壳', () => {
     expect(client.listStores).not.toHaveBeenCalled()
     expect(client.listProducts).not.toHaveBeenCalled()
     expect(client.getOverview).not.toHaveBeenCalled()
+  })
+
+  it('在验证会话和读取经营数据期间显示真实加载态', async () => {
+    const capturedAt = '2026-07-20T04:00:00.000Z'
+    const connection = connectedFixture(capturedAt)
+    let resolveProducts: ((value: { items: never[]; nextCursor: null }) => void) | undefined
+
+    const products = new Promise<{ items: never[]; nextCursor: null }>(resolve => {
+      resolveProducts = resolve
+    })
+
+    const client = dataClientFixture(connection, {
+      listProducts: vi.fn(async () => await products)
+    })
+
+    render(
+      <AiStoreBrainView
+        client={client as never}
+        ensureProfile={vi.fn(async () => ({ created: false, profileId: 'ai-store-brain' }))}
+        sessionBridge={{ status: vi.fn(async () => connection) } as never}
+      />
+    )
+
+    expect((await screen.findByRole('status')).textContent).toContain('正在读取授权数据')
+
+    await act(async () => resolveProducts?.({ items: [], nextCursor: null }))
+    expect(await screen.findByText('等待首次同步')).toBeTruthy()
+  })
+
+  it('已连接但没有商品时展示真实空态', async () => {
+    const connection = connectedFixture('2026-07-20T04:00:00.000Z')
+    const client = dataClientFixture(connection)
+
+    render(
+      <AiStoreBrainView
+        client={client as never}
+        ensureProfile={vi.fn(async () => ({ created: false, profileId: 'ai-store-brain' }))}
+        sessionBridge={{ status: vi.fn(async () => connection) } as never}
+      />
+    )
+
+    expect(await screen.findByText('等待首次同步')).toBeTruthy()
+    expect(screen.getByText('AI 店脑不会用模拟经营数据填充页面。')).toBeTruthy()
+  })
+
+  it('授权数据读取失败时显示原因，并可显式重试恢复', async () => {
+    const connection = connectedFixture('2026-07-20T04:00:00.000Z')
+    let failing = true
+
+    const listProducts = vi.fn(async () => {
+      if (failing) {
+        throw new Error('授权接口暂时不可用')
+      }
+
+      return { items: [], nextCursor: null }
+    })
+
+    const client = dataClientFixture(connection, { listProducts })
+
+    render(
+      <AiStoreBrainView
+        client={client as never}
+        ensureProfile={vi.fn(async () => ({ created: false, profileId: 'ai-store-brain' }))}
+        sessionBridge={{ status: vi.fn(async () => connection) } as never}
+      />
+    )
+
+    expect(await screen.findByText('经营数据加载失败')).toBeTruthy()
+    expect(screen.getByText('授权接口暂时不可用')).toBeTruthy()
+    failing = false
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+    expect(await screen.findByText('等待首次同步')).toBeTruthy()
+    expect(listProducts.mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 
   it('把诊断商品上下文带入同行对标和优化方案 Tab', async () => {

@@ -140,7 +140,7 @@ const NON_SESSION_LOAD_STEP = 10
 
 const NEW_SESSION_KBD = comboTokens('mod+n')
 
-const SIDEBAR_NAV: SidebarNavItem[] = [
+export const SIDEBAR_NAV: SidebarNavItem[] = [
   {
     id: 'new-session',
     label: '',
@@ -186,6 +186,10 @@ const SIDEBAR_NAV: SidebarNavItem[] = [
     route: VIDEO_STUDIO_ROUTE
   }
 ]
+
+export function isSidebarNavActive(item: SidebarNavItem, currentView: AppView): boolean {
+  return Boolean(item.route) && item.id === currentView
+}
 
 // Two modes via the `compact` height variant (styles.css):
 //   tall    → each section is shrink-0, capped, its own scroller; Sessions is flex-1.
@@ -1090,15 +1094,7 @@ export function ChatSidebar({
               {SIDEBAR_NAV.map(item => {
                 const isInteractive = Boolean(item.action) || Boolean(item.route)
 
-                const active =
-                  (item.id === 'skills' && currentView === 'skills') ||
-                  (item.id === 'messaging' && currentView === 'messaging') ||
-                  (item.id === 'artifacts' && currentView === 'artifacts') ||
-                  (item.id === 'ai-employees' && currentView === 'ai-employees') ||
-                  (item.id === 'lead-agent' && currentView === 'lead-agent') ||
-                  (item.id === 'douyin-lead-agent' && currentView === 'douyin-lead-agent') ||
-                  (item.id === 'ai-store-brain' && currentView === 'ai-store-brain') ||
-                  (item.id === 'video-studio' && currentView === 'video-studio')
+                const active = isSidebarNavActive(item, currentView)
 
                 const isNewSession = item.id === 'new-session'
 

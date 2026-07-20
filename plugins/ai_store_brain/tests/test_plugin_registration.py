@@ -32,3 +32,16 @@ def test_plugin_registers_cli_and_skill_without_model_tools() -> None:
     ]
     assert context.skills[0][0] == "ai-store-brain-analysis"
     assert Path(context.skills[0][1]).is_file()
+
+
+def test_repeated_agent_turns_cannot_add_plugin_model_tools() -> None:
+    tool_schemas = []
+
+    for _ in range(2):
+        context = FakeContext()
+        register(context)
+        tool_schemas.append(context.tools)
+
+    assert tool_schemas == [[], []]
+    manifest = Path(__file__).resolve().parents[1] / "plugin.yaml"
+    assert "provides_tools: []" in manifest.read_text(encoding="utf-8")

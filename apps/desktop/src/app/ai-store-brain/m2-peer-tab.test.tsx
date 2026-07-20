@@ -77,7 +77,7 @@ describe('同行对标页', () => {
     render(<PeerBenchmarkTab client={client as never} products={[product]} />)
 
     await waitFor(() => expect(client.listPeerSamples).toHaveBeenCalledOnce())
-    fireEvent.click(screen.getByRole('button', { name: /同行门店 1/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /同行门店 1/ }))
     fireEvent.click(screen.getByRole('button', { name: /同行门店 2/ }))
     fireEvent.click(screen.getByRole('button', { name: '一键对标（已选 2/5）' }))
 

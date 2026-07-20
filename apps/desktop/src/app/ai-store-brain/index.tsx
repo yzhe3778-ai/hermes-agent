@@ -215,6 +215,45 @@ function EmptyConnectedTab({ description }: { description: string }) {
   )
 }
 
+function LoadingTab() {
+  return (
+    <div
+      aria-live="polite"
+      className="flex min-h-[28rem] items-center justify-center rounded-xl border border-dashed border-border/80 bg-muted/15 px-6"
+      role="status"
+    >
+      <div className="max-w-lg text-center">
+        <span className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl border bg-background text-(--ui-text-secondary) shadow-sm">
+          <Codicon className="animate-spin text-xl" name="loading" />
+        </span>
+        <h2 className="text-base font-semibold text-foreground">正在读取授权数据</h2>
+        <p className="mt-2 text-sm leading-6 text-(--ui-text-secondary)">
+          正在验证专用登录会话、门店范围和最近一次同步结果。
+        </p>
+      </div>
+    </div>
+  )
+}
+
+function DataLoadErrorTab({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="flex min-h-[28rem] items-center justify-center rounded-xl border border-destructive/30 bg-destructive/5 px-6">
+      <div className="max-w-lg text-center">
+        <span className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl border bg-background text-destructive shadow-sm">
+          <Codicon className="text-xl" name="error" />
+        </span>
+        <h2 className="text-base font-semibold text-foreground">经营数据加载失败</h2>
+        <p className="mt-2 text-sm leading-6 text-(--ui-text-secondary)">{message}</p>
+        <p className="mt-1 text-xs text-(--ui-text-tertiary)">页面不会用缓存外的模拟数据补齐本次结果。</p>
+        <Button className="mt-5" onClick={onRetry} size="sm" type="button" variant="outline">
+          <Codicon name="refresh" />
+          重新加载
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 function PendingStoreTab({ description, onVerify }: { description: string; onVerify: () => void }) {
   return (
     <div className="flex min-h-[28rem] items-center justify-center rounded-xl border border-dashed border-border/80 bg-muted/15 px-6">
@@ -346,8 +385,11 @@ export function AiStoreBrainView({
   const [actionError, setActionError] = useState<null | string>(null)
   const [sessionStatus, setSessionStatus] = useState<StoreBrainConnectionStatus>(connection ?? DISCONNECTED_STATUS)
   const [cookiePreview, setCookiePreview] = useState<CookieImportPreview | null>(null)
+  const [dataLoadError, setDataLoadError] = useState<null | string>(null)
+  const [initializing, setInitializing] = useState(connection === undefined)
   const [overview, setOverview] = useState<null | StoreOverview>(null)
   const [products, setProducts] = useState<ProductSummary[]>([])
+  const [refreshRequest, setRefreshRequest] = useState(0)
   const [stores, setStores] = useState<StoreSummary[]>([])
   const [syncedAt, setSyncedAt] = useState<null | string>(controlledLastSyncedAt)
   const [workflowContext, setWorkflowContext] = useState<DiagnosisWorkflowRequest | null>(null)
@@ -358,6 +400,8 @@ export function AiStoreBrainView({
   useEffect(() => {
     if (connection) {
       setSessionStatus(connection)
+      setDataLoadError(null)
+      setInitializing(false)
 
       return
     }
@@ -375,6 +419,7 @@ export function AiStoreBrainView({
 
           const merged = mergeStoreBrainConnection(session, business)
           setSessionStatus(merged)
+          setDataLoadError(null)
 
           if (canReadStoreBrainData(merged) && merged.selectedStore) {
             const to = new Date()
@@ -400,7 +445,16 @@ export function AiStoreBrainView({
             }
           }
         })
-        .catch(() => undefined)
+        .catch(error => {
+          if (!cancelled) {
+            setDataLoadError(error instanceof Error ? error.message : '无法读取 AI 店脑经营数据。')
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setInitializing(false)
+          }
+        })
     }
 
     refresh()
@@ -410,7 +464,7 @@ export function AiStoreBrainView({
       cancelled = true
       window.clearInterval(interval)
     }
-  }, [client, connection, ensureProfile, sessionBridge, sessionStatus.state])
+  }, [client, connection, ensureProfile, refreshRequest, sessionBridge, sessionStatus.state])
 
   async function run(kind: ActionKind, action?: () => Promise<void> | void) {
     if (!action || busy) {
@@ -703,7 +757,18 @@ export function AiStoreBrainView({
           </Tabs>
 
           <div className="mt-4" key={activeDefinition.id} role="tabpanel">
-            {dataUnlocked ? (
+            {initializing ? (
+              <LoadingTab />
+            ) : dataUnlocked && dataLoadError && products.length === 0 ? (
+              <DataLoadErrorTab
+                message={dataLoadError}
+                onRetry={() => {
+                  setDataLoadError(null)
+                  setInitializing(true)
+                  setRefreshRequest(value => value + 1)
+                }}
+              />
+            ) : dataUnlocked ? (
               <ReadyTab
                 activeTab={activeTab}
                 client={client}
