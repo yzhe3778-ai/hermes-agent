@@ -35,6 +35,10 @@ from plugins.douyin_lead.domain.service import (
     lead_to_dict,
     reply_draft_to_dict,
 )
+from plugins.douyin_lead.domain.sidecar_runtime import (
+    SidecarRuntimeError,
+    get_sidecar_runtime,
+)
 
 
 router = APIRouter()
@@ -154,7 +158,7 @@ def _workspace_id(request: Request) -> str:
 
 
 def _problem(
-    error: DouyinLeadServiceError | LiveMonitorError | ReplyActionError,
+    error: DouyinLeadServiceError | LiveMonitorError | ReplyActionError | SidecarRuntimeError,
 ) -> JSONResponse:
     return JSONResponse(
         status_code=error.status,
@@ -164,6 +168,14 @@ def _problem(
             "retryable": error.retryable,
         },
     )
+
+
+def _sidecar():
+    return get_sidecar_runtime()
+
+
+def _ensure_collector_ready() -> None:
+    _sidecar().ensure_running()
 
 
 def _reply_action_to_dict(action) -> dict[str, Any]:
@@ -250,6 +262,43 @@ def get_config() -> dict[str, Any]:
     return _service().public_config()
 
 
+@router.get("/collector/service")
+def get_collector_service() -> dict[str, Any]:
+    return _sidecar().status().to_dict()
+
+
+@router.post("/collector/service/start", response_model=None)
+def start_collector_service() -> dict[str, Any] | JSONResponse:
+    try:
+        return _sidecar().start().to_dict()
+    except SidecarRuntimeError as exc:
+        return _problem(exc)
+
+
+@router.post("/collector/service/stop", response_model=None)
+def stop_collector_service() -> dict[str, Any] | JSONResponse:
+    try:
+        return _sidecar().stop().to_dict()
+    except SidecarRuntimeError as exc:
+        return _problem(exc)
+
+
+@router.post("/collector/service/restart", response_model=None)
+def restart_collector_service() -> dict[str, Any] | JSONResponse:
+    try:
+        return _sidecar().restart().to_dict()
+    except SidecarRuntimeError as exc:
+        return _problem(exc)
+
+
+@router.post("/collector/login/open", response_model=None)
+def open_collector_login() -> dict[str, str] | JSONResponse:
+    try:
+        return _sidecar().open_login()
+    except SidecarRuntimeError as exc:
+        return _problem(exc)
+
+
 @router.put("/config", response_model=None)
 def update_config(body: UpdateConfigRequest) -> dict[str, Any] | JSONResponse:
     updates = body.model_dump(exclude_unset=True)
@@ -317,9 +366,12 @@ def get_job_events(
 @router.post("/jobs/{job_id}/start", response_model=None)
 def start_job(job_id: str, request: Request) -> dict[str, Any] | JSONResponse:
     workspace_id = _workspace_id(request)
+    service = _service()
     try:
-        job = _service().start_job(workspace_id, job_id)
-    except DouyinLeadServiceError as exc:
+        service.preflight_start_job(workspace_id, job_id)
+        _ensure_collector_ready()
+        job = service.start_job(workspace_id, job_id)
+    except (DouyinLeadServiceError, SidecarRuntimeError) as exc:
         return _problem(exc)
     _enqueue_job(job.id, workspace_id)
     return collection_job_to_dict(job)

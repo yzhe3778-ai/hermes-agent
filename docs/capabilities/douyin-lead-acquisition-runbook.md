@@ -6,8 +6,8 @@
 
 | 链路 | 用途 | 写权限 |
 | --- | --- | --- |
-| MediaCrawler 独立 sidecar | 关键词搜索、公开作品和公开评论的小样本采集 | 无；只读导入 Hermes 数据库 |
-| Hermes Desktop 内置浏览器 | 使用隔离登录态监听直播评论、核对目标、执行一次已审批回复、只读核验结果 | 只有一次性审批绑定的回复动作 |
+| 批量线索采集 | MediaCrawler 独立 sidecar + 专用 Chrome profile；按关键词读取公开作品和评论 | 无；只读导入 Hermes 数据库 |
+| 实时互动与回复 | Hermes Desktop 内置浏览器 + 独立持久化 partition；监听直播、核对目标、执行一次已审批回复 | 只有一次性审批绑定的回复动作 |
 
 Chrome DevTools MCP 不在正式获客执行路径中。真实回复必须留在同一个 Hermes 内置 webview 中完成“新快照 → 目标核对 → 输入回读 → 派发标记 → 一次发送 → 平台核验”，避免登录态或目标在多个浏览器之间漂移。
 
@@ -73,9 +73,26 @@ HERMES_DESKTOP_USER_DATA_DIR="$POC_ROOT/electron-user-data" \
 
 人工确认输出中的两个路径都位于 `$POC_ROOT`。测试结束前保留该目录，不要删除数据库、原始证据或审计记录。
 
-## 5. 配置并检查 MediaCrawler sidecar
+## 5. 配置、登录并管理 MediaCrawler sidecar
 
-MediaCrawler 单独安装、单独启动，Hermes 不复制它的 Cookie，也不把 Cookie 写入配置。开始前检查：
+MediaCrawler 仍然单独安装，但 Hermes 工作台可以管理审核通过的本地 Sidecar 进程。Hermes 不复制它的 Cookie，也不把 Cookie 写入配置或业务数据库。
+
+工作台行为：
+
+- 打开“抖音获客”页面只读取状态，不启动 Sidecar、不打开抖音、不开始采集；
+- 点击“启动采集服务”只启动本机回环地址上的 Uvicorn，状态应变成“服务已就绪 / 当前空闲”；
+- 点击某个任务的“开始采集”会先确保 Sidecar 已就绪，再把该任务进入队列；
+- 右上角“采集服务”菜单提供启动、重启和停止；Hermes 只能停止自己启动的进程；
+- 已存在且通过健康检查的 Sidecar 显示“外部运行”，可以用于采集，但不能由 Hermes 停止或重启；
+- 配置端口被未知进程占用时，Hermes 拒绝启动，也不会按端口杀进程。
+
+两套登录态互相隔离：
+
+1. “打开采集登录页”使用 MediaCrawler 审核通过的 `browser_data/cdp_<profile>` 目录，扫码后由该 profile 自己保存会话。
+2. “打开操作浏览器”使用 Hermes 内置浏览器的持久化 partition，用于直播监听和审批后的回复。
+3. 页面只显示 `尚未打开`、`待扫码确认`、`已通过采集验证` 等非敏感状态；不读取、导出或同步 Cookie。
+
+开始前检查：
 
 - 健康接口 `/api/health` 可用；
 - checkout 的 `CDP_CONNECT_EXISTING` 为 `False`；
@@ -107,7 +124,7 @@ POC：开启
 行为：只读采集
 ```
 
-先创建任务，再人工点击开始。页面打开本身不会自动启动采集。
+先创建任务，再人工点击开始。显式开始任务时可以按需启动 Sidecar；页面打开本身永远不会自动启动服务或采集。
 
 ## 6. 只读小样本验收
 
@@ -210,7 +227,7 @@ node --test \
 
 ## 10. 收尾
 
-1. 先停止直播监听和 MediaCrawler。
+1. 先停止直播监听和 MediaCrawler crawler；若 Sidecar 显示“当前 Hermes 管理”，再从右上角菜单停止服务。外部运行的 Sidecar 由原启动者停止。
 2. 使用相同的隔离环境变量执行 `./scripts/hermes-desktop-dev stop`。
 3. 保存 redacted evidence、数据库和审计副本。
 4. 只有确认不再需要登录态后，才由操作者手工清理测试 `userData`；不要在自动化脚本中递归删除。

@@ -1,6 +1,8 @@
 import type {
   CollectionJob,
   CollectionJobEvent,
+  CollectorLoginResult,
+  CollectorServiceStatus,
   CreateCollectionJobInput,
   CreateLiveSessionInput,
   CursorPage,
@@ -27,6 +29,7 @@ import type {
 export interface DouyinLeadClient {
   approveDraft(draftId: string): Promise<ReplyDraft>
   cancelJob(jobId: string): Promise<CollectionJob>
+  getCollectorService(): Promise<CollectorServiceStatus>
   createJob(input: CreateCollectionJobInput): Promise<CollectionJob>
   createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession>
   executeReplyAction(actionId: string): Promise<ReplyActionResult>
@@ -41,13 +44,17 @@ export interface DouyinLeadClient {
   listLeads(input: ListLeadsInput): Promise<CursorPage<Lead>>
   listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<LiveEventPage>
   listReplyActions(input: ListReplyActionsInput): Promise<CursorPage<ReplyAction>>
+  openCollectorLogin(): Promise<CollectorLoginResult>
   pauseJob(jobId: string): Promise<CollectionJob>
   prepareReplyAction(draftId: string): Promise<ReplyAction>
   requestReplyApproval(actionId: string, input: RequestReplyApprovalInput): Promise<ReplyAction>
   rejectDraft(draftId: string): Promise<ReplyDraft>
   reviseDraft(draftId: string, input: ReviseDraftInput): Promise<ReplyDraft>
   startJob(jobId: string): Promise<CollectionJob>
+  startCollectorService(): Promise<CollectorServiceStatus>
+  stopCollectorService(): Promise<CollectorServiceStatus>
   stopLiveSession(liveSessionId: string): Promise<LiveSession>
   updateConfig(input: UpdateDouyinLeadConfigInput): Promise<DouyinLeadConfig>
+  restartCollectorService(): Promise<CollectorServiceStatus>
   verifyReplyAction(actionId: string): Promise<ReplyActionResult>
 }

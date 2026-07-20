@@ -22,6 +22,11 @@ describe('DesktopDouyinLeadClient', () => {
 
     await client.getHealth()
     await client.getConfig()
+    await client.getCollectorService()
+    await client.startCollectorService()
+    await client.restartCollectorService()
+    await client.stopCollectorService()
+    await client.openCollectorLogin()
     await client.updateConfig({ collectorBaseUrl: 'https://collector.example.com' })
     await client.createJob({
       kind: 'keyword_search',
@@ -62,7 +67,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.executeReplyAction('action/a?')
     await client.verifyReplyAction('action/a?')
 
-    expect(api).toHaveBeenCalledTimes(25)
+    expect(api).toHaveBeenCalledTimes(30)
     const requests = api.mock.calls.map(([request]) => request)
 
     for (const request of requests) {
@@ -72,6 +77,30 @@ describe('DesktopDouyinLeadClient', () => {
       expect(request.path).not.toContain('collector.example.com')
     }
 
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/collector/service',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/collector/service/start',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/collector/service/restart',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/collector/service/stop',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/collector/login/open',
+      profile: 'douyin-lead-agent'
+    })
     expect(requests).toContainEqual({
       path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F',
       profile: 'douyin-lead-agent'

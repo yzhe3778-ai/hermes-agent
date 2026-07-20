@@ -30,7 +30,10 @@ from plugins.douyin_lead.domain.models import (
     ReplyDraftRecord,
 )
 from plugins.douyin_lead.domain.scoring import LeadAnalysis
-from plugins.douyin_lead.domain.state_machine import InvalidStateTransition
+from plugins.douyin_lead.domain.state_machine import (
+    InvalidStateTransition,
+    require_collection_job_transition,
+)
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
     AuditEventRepository,
@@ -104,15 +107,8 @@ class DouyinLeadService:
                 "DATABASE_UNAVAILABLE", "业务数据库初始化失败。", "blocked"
             )
 
-        collector_check = (
-            self._check(
-                "COLLECTOR_CONFIGURED", "MediaCrawler sidecar 已配置。", "ready"
-            )
-            if self.config.collector_base_url
-            else self._check(
-                "COLLECTOR_UNAVAILABLE", "尚未配置 MediaCrawler sidecar。", "degraded"
-            )
-        )
+        collector_status = self._collector_status()
+        collector_check = self._collector_check(collector_status)
         agent_ready = self._profile_exists(self.config.agent_profile_id)
         agent_check = self._check(
             "AGENT_PROFILE_READY" if agent_ready else "AGENT_PROFILE_MISSING",
@@ -165,7 +161,48 @@ class DouyinLeadService:
                 else "degraded"
             )
         )
-        return {"checks": checks, "overall": overall, "version": "0.1.0"}
+        return {
+            "checks": checks,
+            "collectorService": collector_status,
+            "overall": overall,
+            "version": "0.1.0",
+        }
+
+    def _collector_status(self) -> dict[str, Any]:
+        try:
+            from plugins.douyin_lead.domain.sidecar_runtime import get_sidecar_runtime
+
+            return get_sidecar_runtime().status().to_dict()
+        except Exception:
+            return {
+                "crawlerState": "unknown",
+                "loginState": "error",
+                "message": "无法检查 MediaCrawler Sidecar 状态。",
+                "origin": self.config.collector_base_url,
+                "ownership": "none",
+                "pid": None,
+                "serviceState": "error",
+            }
+
+    def _collector_check(self, status: dict[str, Any]) -> dict[str, str]:
+        if not self.config.collector_base_url:
+            return self._check(
+                "COLLECTOR_UNAVAILABLE", "尚未配置 MediaCrawler sidecar。", "degraded"
+            )
+
+        service_state = str(status["serviceState"])
+        message = str(status["message"])
+        if service_state in {"ready", "running"}:
+            return self._check(
+                "COLLECTOR_RUNNING" if service_state == "running" else "COLLECTOR_READY",
+                message,
+                "ready",
+            )
+        if service_state == "error":
+            return self._check("COLLECTOR_UNAVAILABLE", message, "blocked")
+        if service_state == "starting":
+            return self._check("COLLECTOR_STARTING", message, "degraded")
+        return self._check("COLLECTOR_STOPPED", message, "degraded")
 
     @staticmethod
     def _check(code: str, message: str, state: str) -> dict[str, str]:
@@ -272,6 +309,14 @@ class DouyinLeadService:
     def start_job(self, workspace_id: str, job_id: str) -> CollectionJobRecord:
         job = self.get_job(workspace_id, job_id)
         return self._transition(workspace_id, job, "queued", "collection_job.queued")
+
+    def preflight_start_job(self, workspace_id: str, job_id: str) -> CollectionJobRecord:
+        job = self.get_job(workspace_id, job_id)
+        try:
+            require_collection_job_transition(job.status, "queued")
+        except InvalidStateTransition as exc:
+            raise DouyinLeadServiceError(exc.code, str(exc), status=409) from exc
+        return job
 
     def pause_job(self, workspace_id: str, job_id: str) -> CollectionJobRecord:
         job = self.get_job(workspace_id, job_id)

@@ -1,4 +1,11 @@
-import type { CollectionJob, DouyinLeadConfig, DouyinLeadHealth, LeadDetail, ReplyActionResult } from '@hermes/shared'
+import type {
+  CollectionJob,
+  CollectorServiceStatus,
+  DouyinLeadConfig,
+  DouyinLeadHealth,
+  LeadDetail,
+  ReplyActionResult
+} from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +14,11 @@ import { DouyinLeadAgentView } from './index'
 
 const getHealth = vi.fn()
 const getConfig = vi.fn()
+const getCollectorService = vi.fn()
+const startCollectorService = vi.fn()
+const restartCollectorService = vi.fn()
+const stopCollectorService = vi.fn()
+const openCollectorLogin = vi.fn()
 const listJobs = vi.fn()
 const listLeads = vi.fn()
 const getLead = vi.fn()
@@ -28,6 +40,16 @@ const listLiveEvents = vi.fn()
 const stopLiveSession = vi.fn()
 const ensureProfile = vi.fn()
 const onLaunchAgent = vi.fn()
+
+const collectorService: CollectorServiceStatus = {
+  crawlerState: 'unknown',
+  loginState: 'not_opened',
+  message: '采集服务未启动。',
+  origin: 'http://127.0.0.1:18080',
+  ownership: 'none',
+  pid: null,
+  serviceState: 'stopped'
+}
 
 const health: DouyinLeadHealth = {
   checks: {
@@ -55,6 +77,7 @@ const health: DouyinLeadHealth = {
     },
     runner: { code: 'RUNNER_READY', message: '本地 Hermes backend 正在运行。', state: 'ready' }
   },
+  collectorService,
   overall: 'degraded',
   version: '0.1.0'
 }
@@ -185,6 +208,7 @@ function renderView() {
     createJob,
     createLiveSession,
     executeReplyAction,
+    getCollectorService,
     getConfig,
     getHealth,
     getLead,
@@ -193,12 +217,16 @@ function renderView() {
     listLeads,
     listLiveEvents,
     listReplyActions,
+    openCollectorLogin,
     pauseJob,
     prepareReplyAction,
     rejectDraft,
     requestReplyApproval,
     reviseDraft,
     startJob,
+    startCollectorService,
+    restartCollectorService,
+    stopCollectorService,
     stopLiveSession,
     verifyReplyAction
   }
@@ -229,6 +257,23 @@ function expectReadiness(label: string, value: string) {
 beforeEach(() => {
   getHealth.mockResolvedValue(health)
   getConfig.mockResolvedValue(config)
+  getCollectorService.mockResolvedValue(collectorService)
+  startCollectorService.mockResolvedValue({
+    ...collectorService,
+    crawlerState: 'idle',
+    ownership: 'owned',
+    pid: 1234,
+    serviceState: 'ready'
+  })
+  restartCollectorService.mockResolvedValue({
+    ...collectorService,
+    crawlerState: 'idle',
+    ownership: 'owned',
+    pid: 5678,
+    serviceState: 'ready'
+  })
+  stopCollectorService.mockResolvedValue(collectorService)
+  openCollectorLogin.mockResolvedValue({ loginState: 'awaiting_user', message: '请扫码登录。' })
   listJobs.mockResolvedValue({ items: [], nextCursor: null })
   listLeads.mockResolvedValue({ items: [], nextCursor: null })
   listReplyActions.mockResolvedValue({ items: [], nextCursor: null })
@@ -261,6 +306,8 @@ describe('DouyinLeadAgentView', () => {
     renderView()
 
     expect(await screen.findByText('MediaCrawler')).toBeTruthy()
+    expect(screen.getByText('批量线索采集')).toBeTruthy()
+    expect(screen.getByText('实时互动与回复')).toBeTruthy()
     expectReadiness('MediaCrawler', '未连接')
     expectReadiness('抖音登录态', '未登录')
     expectReadiness('回复知识库', '已就绪')
@@ -278,9 +325,66 @@ describe('DouyinLeadAgentView', () => {
     expect(listLeads).toHaveBeenCalledWith({ limit: 50 })
     expect(listReplyActions).toHaveBeenCalledWith({ limit: 50 })
     expect(startJob).not.toHaveBeenCalled()
+    expect(getCollectorService).not.toHaveBeenCalled()
+    expect(startCollectorService).not.toHaveBeenCalled()
+    expect(restartCollectorService).not.toHaveBeenCalled()
+    expect(stopCollectorService).not.toHaveBeenCalled()
+    expect(openCollectorLogin).not.toHaveBeenCalled()
     expect(ensureProfile).toHaveBeenCalledOnce()
     expect(ensureProfile).toHaveBeenCalledWith()
     expect(onLaunchAgent).not.toHaveBeenCalled()
+  })
+
+  it('renders ready idle as available rather than disconnected', async () => {
+    getHealth.mockResolvedValueOnce({
+      ...health,
+      collectorService: {
+        ...collectorService,
+        crawlerState: 'idle',
+        ownership: 'external',
+        serviceState: 'ready',
+        message: '服务已就绪，当前空闲。'
+      }
+    })
+
+    renderView()
+
+    expect(await screen.findByText('服务已就绪')).toBeTruthy()
+    expect(screen.getByText('当前空闲')).toBeTruthy()
+    expect(screen.getByText('外部运行')).toBeTruthy()
+  })
+
+  it('starts the sidecar and opens the collection login only after explicit clicks', async () => {
+    getConfig.mockResolvedValue({ ...config, collectorConfigured: true })
+    renderView()
+
+    const startButton = await screen.findByRole('button', { name: '启动采集服务' })
+    await waitFor(() => expect((startButton as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(startButton)
+    await waitFor(() => expect(startCollectorService).toHaveBeenCalledOnce())
+    expect(startJob).not.toHaveBeenCalled()
+
+    const loginButton = screen.getByRole('button', { name: '打开采集登录页' })
+    await waitFor(() => expect((loginButton as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(loginButton)
+    await waitFor(() => expect(openCollectorLogin).toHaveBeenCalledOnce())
+    expect(onLaunchAgent).not.toHaveBeenCalled()
+  })
+
+  it('opens the operator browser with a login-only prompt', async () => {
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开操作浏览器' }))
+
+    await waitFor(() =>
+      expect(onLaunchAgent).toHaveBeenCalledWith({
+        cwd: '/workspaces/hermes',
+        profileId: 'douyin-lead-agent',
+        prompt: expect.stringMatching(/douyin\.com.*扫码登录.*不要采集.*不要.*发送/)
+      })
+    )
+    expect(openCollectorLogin).not.toHaveBeenCalled()
+    expect(startJob).not.toHaveBeenCalled()
   })
 
   it('refreshes read-only state only after the operator asks', async () => {
@@ -359,6 +463,7 @@ describe('DouyinLeadAgentView', () => {
       ...leadDetail,
       drafts: [{ ...leadDetail.drafts[0], status: 'approved' as const }]
     }
+
     listLeads.mockResolvedValue({ items: [approvedLead.lead], nextCursor: null })
     getLead.mockResolvedValue(approvedLead)
     prepareReplyAction.mockResolvedValue(pendingActionResult.action)
@@ -390,10 +495,12 @@ describe('DouyinLeadAgentView', () => {
       ...leadDetail,
       drafts: [{ ...leadDetail.drafts[0], status: 'approved' as const }]
     }
+
     const unknownResult: ReplyActionResult = {
       ...pendingActionResult,
       action: { ...pendingActionResult.action, status: 'unknown' }
     }
+
     listLeads.mockResolvedValue({ items: [approvedLead.lead], nextCursor: null })
     getLead.mockResolvedValue(approvedLead)
     listReplyActions.mockResolvedValue({ items: [unknownResult.action], nextCursor: null })

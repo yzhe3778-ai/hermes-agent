@@ -10,6 +10,7 @@ from plugins.douyin_lead.dashboard.plugin_api import router
 from plugins.douyin_lead.domain.drafts import DraftCandidate, DraftGenerationResult
 from plugins.douyin_lead.domain.knowledge import KnowledgeStore
 from plugins.douyin_lead.domain.service import DouyinLeadService
+from plugins.douyin_lead.domain.sidecar_runtime import SidecarRuntimeError, SidecarStatus
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
     CollectionEventRepository,
@@ -20,6 +21,7 @@ from plugins.douyin_lead.storage.repositories import (
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
+    monkeypatch.setattr(plugin_api, "_ensure_collector_ready", lambda: None)
     app = FastAPI()
     app.include_router(router, prefix="/api/plugins/douyin-lead")
     return TestClient(app)
@@ -162,6 +164,120 @@ def test_start_returns_queued_state_and_dispatches_background_work(
     assert response.status_code == 200
     assert response.json()["status"] == "queued"
     assert dispatched == [(created["id"], "local-default")]
+
+
+def test_start_keeps_job_in_draft_when_sidecar_cannot_become_ready(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = client.post("/api/plugins/douyin-lead/jobs", json=_job_payload()).json()
+
+    def fail() -> None:
+        raise SidecarRuntimeError(
+            "SIDECAR_START_TIMEOUT",
+            "MediaCrawler Sidecar 启动超时。",
+            retryable=True,
+        )
+
+    monkeypatch.setattr(plugin_api, "_ensure_collector_ready", fail)
+
+    response = client.post(f"/api/plugins/douyin-lead/jobs/{created['id']}/start")
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "code": "SIDECAR_START_TIMEOUT",
+        "message": "MediaCrawler Sidecar 启动超时。",
+        "retryable": True,
+    }
+    assert client.get(f"/api/plugins/douyin-lead/jobs/{created['id']}").json()["status"] == "draft"
+
+
+def test_invalid_job_start_does_not_touch_sidecar(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readiness_calls: list[str] = []
+    monkeypatch.setattr(
+        plugin_api,
+        "_ensure_collector_ready",
+        lambda: readiness_calls.append("ensure"),
+    )
+
+    missing = client.post("/api/plugins/douyin-lead/jobs/job-missing/start")
+    created = client.post("/api/plugins/douyin-lead/jobs", json=_job_payload()).json()
+    cancelled = client.post(f"/api/plugins/douyin-lead/jobs/{created['id']}/cancel")
+    terminal = client.post(f"/api/plugins/douyin-lead/jobs/{created['id']}/start")
+
+    assert missing.status_code == 404
+    assert cancelled.status_code == 200
+    assert terminal.status_code == 409
+    assert terminal.json()["code"] == "INVALID_STATE_TRANSITION"
+    assert readiness_calls == []
+
+
+class _FakeSidecar:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self._status = SidecarStatus(
+            service_state="stopped",
+            crawler_state="unknown",
+            ownership="none",
+            pid=None,
+            origin="http://127.0.0.1:18080",
+            login_state="not_opened",
+            message="采集服务未启动。",
+        )
+
+    def status(self) -> SidecarStatus:
+        self.calls.append("status")
+        return self._status
+
+    def start(self) -> SidecarStatus:
+        self.calls.append("start")
+        return SidecarStatus(
+            service_state="ready",
+            crawler_state="idle",
+            ownership="owned",
+            pid=1234,
+            origin=self._status.origin,
+            login_state="not_opened",
+            message="服务已就绪，当前空闲。",
+        )
+
+    def stop(self) -> SidecarStatus:
+        self.calls.append("stop")
+        return self._status
+
+    def restart(self) -> SidecarStatus:
+        self.calls.append("restart")
+        return self.start()
+
+    def open_login(self) -> dict[str, str]:
+        self.calls.append("login")
+        return {"loginState": "awaiting_user", "message": "请扫码登录。"}
+
+
+def test_sidecar_lifecycle_and_login_routes_are_explicit_and_secret_free(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sidecar = _FakeSidecar()
+    monkeypatch.setattr(plugin_api, "_sidecar", lambda: sidecar)
+
+    status = client.get("/api/plugins/douyin-lead/collector/service")
+    started = client.post("/api/plugins/douyin-lead/collector/service/start")
+    restarted = client.post("/api/plugins/douyin-lead/collector/service/restart")
+    stopped = client.post("/api/plugins/douyin-lead/collector/service/stop")
+    login = client.post("/api/plugins/douyin-lead/collector/login/open")
+
+    assert status.json()["serviceState"] == "stopped"
+    assert started.json()["crawlerState"] == "idle"
+    assert restarted.json()["ownership"] == "owned"
+    assert stopped.json()["serviceState"] == "stopped"
+    assert login.json()["loginState"] == "awaiting_user"
+    assert sidecar.calls == ["status", "start", "restart", "start", "stop", "login"]
+    serialized = " ".join(
+        response.text for response in (status, started, restarted, stopped, login)
+    ).lower()
+    assert "cookie" not in serialized
+    assert "token" not in serialized
 
 
 def test_job_events_are_append_only_and_cursor_paginated(client: TestClient) -> None:

@@ -16,6 +16,12 @@ at [`patches/mediacrawler-poc-cap-v1.patch`](./patches/mediacrawler-poc-cap-v1.p
 The upstream Douyin search implementation otherwise raises every limit below
 10 to a full search page and can persist more works than the requested POC.
 
+Hermes may start the separately installed WebUI with its checkout-local Python
+environment and bind it to the configured loopback port. Process ownership is
+tracked separately from crawler state: an existing healthy listener is usable
+but external, and Hermes refuses to stop or restart it. The managed command and
+browser profile path are never returned by the public API.
+
 ### Reviewed WebUI API contract
 
 The following upstream files define the contract:
@@ -48,7 +54,9 @@ Used endpoints:
 3. `/api/data/files` does not list JSONL files, so the adapter explicitly requests
    `save_option=json` for the small POC.
 4. The start request accepts a `cookies` field. Hermes never sends it; login state
-   remains inside MediaCrawler's dedicated browser profile.
+   remains inside MediaCrawler's dedicated browser profile. The Desktop login
+   action opens that reviewed profile directly and returns only a non-secret
+   state such as `awaiting_user` or `verified_by_run`.
 5. The reviewed upstream default is `CDP_CONNECT_EXISTING = True`, which could
    attach to a user's daily Chrome. Hermes refuses to start unless the reviewed
    checkout sets it to `False` and retains a platform-specific `USER_DATA_DIR`.

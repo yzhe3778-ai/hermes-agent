@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Callable, Literal
 
 from plugins.douyin_lead.adapters.collector import CollectionSpec, CollectorAdapter
 from plugins.douyin_lead.domain.ingestion import IngestionService
@@ -25,6 +25,7 @@ class CollectionRunner:
         evidence: RawEvidenceStore,
         owner_id: str,
         lease_seconds: int = 60,
+        on_collection_completed: Callable[[], None] | None = None,
     ) -> None:
         if not owner_id.strip():
             raise ValueError("runner owner_id must not be empty")
@@ -34,6 +35,7 @@ class CollectionRunner:
         self.collector = collector
         self.owner_id = owner_id
         self.lease_seconds = lease_seconds
+        self.on_collection_completed = on_collection_completed
         self.jobs = CollectionJobRepository(database)
         self.events = CollectionEventRepository(database)
         self.ingestion = IngestionService(database, evidence)
@@ -151,6 +153,11 @@ class CollectionRunner:
                     f"collection-completed:{external_run_id}",
                     {"counts": completed.counts},
                 )
+                if self.on_collection_completed is not None:
+                    try:
+                        self.on_collection_completed()
+                    except Exception:
+                        pass
                 return completed
             if external_status.state == "failed":
                 return self._fail(

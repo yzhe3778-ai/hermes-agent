@@ -1,11 +1,24 @@
-import type { CreateCollectionJobInput, DouyinLeadClient, DouyinLeadConfig } from '@hermes/shared'
+import type {
+  CollectorServiceStatus,
+  CreateCollectionJobInput,
+  DouyinLeadClient,
+  DouyinLeadConfig,
+  DouyinLeadHealth
+} from '@hermes/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type * as React from 'react'
 import { useState } from 'react'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
@@ -34,13 +47,17 @@ export type DouyinLeadWorkspaceClient = Pick<
   | 'listLeads'
   | 'listLiveEvents'
   | 'listReplyActions'
+  | 'openCollectorLogin'
   | 'pauseJob'
   | 'prepareReplyAction'
   | 'rejectDraft'
   | 'requestReplyApproval'
   | 'reviseDraft'
   | 'startJob'
+  | 'startCollectorService'
   | 'stopLiveSession'
+  | 'stopCollectorService'
+  | 'restartCollectorService'
   | 'executeReplyAction'
   | 'verifyReplyAction'
 >
@@ -79,6 +96,9 @@ const QUERY_KEYS = {
 const AGENT_START_PROMPT =
   '请先调用 skill_view 加载 douyin-lead:douyin-lead-analysis，再读取抖音获客工作台当前就绪状态和已有任务。只做分析和草稿，不发送回复、不启动采集，等待我确认下一步。'
 
+const OPERATOR_BROWSER_PROMPT =
+  '请打开 Hermes 内置浏览器访问 https://www.douyin.com/，仅用于我手动扫码登录和检查登录状态。不要采集，不要点击发布、发送、关注、点赞或其他外部写操作，打开后等待我确认。'
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : '抖音获客服务暂时不可用。'
 }
@@ -116,6 +136,167 @@ function LicenseBanner({ config, loading }: { config: DouyinLeadConfig | null; l
   )
 }
 
+function collectorStateLabel(status: CollectorServiceStatus | null): string {
+  if (!status) {
+    return '检查中'
+  }
+
+  if (status.serviceState === 'ready') {
+    return '服务已就绪'
+  }
+
+  if (status.serviceState === 'running') {
+    return '正在采集'
+  }
+
+  if (status.serviceState === 'starting') {
+    return '正在启动'
+  }
+
+  if (status.serviceState === 'stopping') {
+    return '正在停止'
+  }
+
+  if (status.serviceState === 'error') {
+    return '服务异常'
+  }
+
+  return '服务未启动'
+}
+
+function collectorLoginLabel(status: CollectorServiceStatus | null): string {
+  if (status?.loginState === 'verified_by_run') {
+    return '登录已验证'
+  }
+
+  if (status?.loginState === 'awaiting_user') {
+    return '待扫码确认'
+  }
+
+  if (status?.loginState === 'error') {
+    return '登录需检查'
+  }
+
+  return '尚未打开'
+}
+
+function ModeOverview({
+  collectorBusy,
+  collectorConfigured,
+  collectorStatus,
+  health,
+  loginBusy,
+  operatorBusy,
+  onOpenCollectorLogin,
+  onOpenOperatorBrowser,
+  onStartCollector
+}: {
+  collectorBusy: boolean
+  collectorConfigured: boolean
+  collectorStatus: CollectorServiceStatus | null
+  health: DouyinLeadHealth | null
+  loginBusy: boolean
+  operatorBusy: boolean
+  onOpenCollectorLogin: () => void
+  onOpenOperatorBrowser: () => void
+  onStartCollector: () => void
+}) {
+  const collectorIdle = collectorStatus?.serviceState === 'ready' && collectorStatus.crawlerState === 'idle'
+
+  const collectorNeedsStart =
+    !collectorStatus || ['stopped', 'error'].includes(collectorStatus.serviceState)
+
+  const operatorReady = health?.checks.operatorBrowser.state === 'ready'
+
+  return (
+    <section aria-label="抖音获客两种工作模式" className="grid gap-3 lg:grid-cols-2">
+      <article className="grid gap-4 rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-card-background) p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-(--ui-control-active-background) text-(--ui-text-secondary)">
+              <Codicon name="database" />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold">批量线索采集</h2>
+              <p className="mt-1 text-xs leading-5 text-(--ui-text-secondary)">
+                MediaCrawler 按关键词批量读取公开作品和评论，适合先找需求、再做筛选。
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Badge variant={collectorStatus?.serviceState === 'error' ? 'destructive' : collectorIdle ? 'default' : 'warn'}>
+              {collectorStateLabel(collectorStatus)}
+            </Badge>
+            {collectorStatus?.ownership === 'external' && <Badge variant="muted">外部运行</Badge>}
+          </div>
+        </div>
+        <div className="grid gap-1 rounded-lg bg-(--ui-bg-quaternary) px-3 py-2.5 text-xs text-(--ui-text-secondary)">
+          <div className="flex items-center justify-between gap-3">
+            <span>采集进程</span>
+            <span>{collectorIdle ? '当前空闲' : collectorStatus?.message || '正在检查服务状态'}</span>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span>独立登录态</span>
+            <span>{collectorLoginLabel(collectorStatus)}</span>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {collectorNeedsStart && (
+            <Button
+              disabled={!collectorConfigured || collectorBusy}
+              onClick={onStartCollector}
+              size="sm"
+              variant="secondary"
+            >
+              <Codicon name={collectorBusy ? 'loading' : 'debug-start'} spinning={collectorBusy} />
+              启动采集服务
+            </Button>
+          )}
+          <Button
+            disabled={!collectorConfigured || loginBusy || collectorStatus?.crawlerState === 'running'}
+            onClick={onOpenCollectorLogin}
+            size="sm"
+          >
+            <Codicon name={loginBusy ? 'loading' : 'device-camera'} spinning={loginBusy} />
+            打开采集登录页
+          </Button>
+        </div>
+      </article>
+
+      <article className="grid gap-4 rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-card-background) p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-(--ui-control-active-background) text-(--ui-text-secondary)">
+              <Codicon name="globe" />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold">实时互动与回复</h2>
+              <p className="mt-1 text-xs leading-5 text-(--ui-text-secondary)">
+                Hermes 内置浏览器监听直播评论、核对目标，并只执行经过人工批准的一次回复。
+              </p>
+            </div>
+          </div>
+          <Badge variant={operatorReady ? 'default' : 'warn'}>{operatorReady ? '操作浏览器已连接' : '等待登录'}</Badge>
+        </div>
+        <div className="grid gap-1 rounded-lg bg-(--ui-bg-quaternary) px-3 py-2.5 text-xs text-(--ui-text-secondary)">
+          <div className="flex items-center justify-between gap-3">
+            <span>浏览器身份</span>
+            <span>Hermes 专用持久化 profile</span>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span>外部操作</span>
+            <span>草稿审核后逐次批准</span>
+          </div>
+        </div>
+        <Button className="justify-self-start" disabled={operatorBusy} onClick={onOpenOperatorBrowser} size="sm">
+          <Codicon name={operatorBusy ? 'loading' : 'browser'} spinning={operatorBusy} />
+          打开操作浏览器
+        </Button>
+      </article>
+    </section>
+  )
+}
+
 export function DouyinLeadAgentView({
   className,
   client = douyinLeadClient,
@@ -126,7 +307,7 @@ export function DouyinLeadAgentView({
   ...props
 }: DouyinLeadAgentViewProps) {
   const queryClient = useQueryClient()
-  const [launching, setLaunching] = useState(false)
+  const [launching, setLaunching] = useState<null | 'agent' | 'operator'>(null)
   const [actionError, setActionError] = useState('')
 
   const profileQuery = useQuery({
@@ -140,7 +321,11 @@ export function DouyinLeadAgentView({
   const healthQuery = useQuery({
     enabled: workspaceReady,
     queryFn: () => client.getHealth(),
-    queryKey: QUERY_KEYS.health
+    queryKey: QUERY_KEYS.health,
+    refetchInterval: query =>
+      ['starting', 'running', 'stopping'].includes(query.state.data?.collectorService.serviceState ?? '')
+        ? 2_000
+        : false
   })
 
   const configQuery = useQuery({
@@ -201,6 +386,28 @@ export function DouyinLeadAgentView({
     onSuccess: invalidateWorkspace
   })
 
+  const collectorServiceMutation = useMutation({
+    mutationFn: (command: 'restart' | 'start' | 'stop') => {
+      if (command === 'restart') {
+        return client.restartCollectorService()
+      }
+
+      return command === 'start' ? client.startCollectorService() : client.stopCollectorService()
+    },
+    onError: error => setActionError(errorMessage(error)),
+    onMutate: () => setActionError(''),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.health })
+    }
+  })
+
+  const collectorLoginMutation = useMutation({
+    mutationFn: () => client.openCollectorLogin(),
+    onError: error => setActionError(errorMessage(error)),
+    onMutate: () => setActionError(''),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.health })
+  })
+
   const jobCommandMutation = useMutation({
     mutationFn: ({ command, jobId }: { command: JobCommand; jobId: string }) => {
       if (command === 'start') {
@@ -235,16 +442,19 @@ export function DouyinLeadAgentView({
     mutationFn: async (command: ReplyActionCommand) => {
       if (command.kind === 'prepare') {
         await client.prepareReplyAction(command.draftId)
+
         return
       }
 
       if (command.kind === 'approve') {
         await client.requestReplyApproval(command.actionId, { expiresInSeconds: 300 })
+
         return
       }
 
       if (command.kind === 'execute') {
         await client.executeReplyAction(command.actionId)
+
         return
       }
 
@@ -280,8 +490,8 @@ export function DouyinLeadAgentView({
     ])
   }
 
-  const openAgent = async () => {
-    setLaunching(true)
+  const launchAgent = async (kind: 'agent' | 'operator', prompt: string) => {
+    setLaunching(kind)
     setActionError('')
 
     try {
@@ -292,7 +502,7 @@ export function DouyinLeadAgentView({
       }
 
       const { profileId } = profile
-      const launched = await onLaunchAgent({ cwd, profileId, prompt: AGENT_START_PROMPT })
+      const launched = await onLaunchAgent({ cwd, profileId, prompt })
 
       if (!launched) {
         throw new Error('Hermes 未能打开抖音获客 Agent 会话。')
@@ -300,9 +510,12 @@ export function DouyinLeadAgentView({
     } catch (error) {
       setActionError(errorMessage(error))
     } finally {
-      setLaunching(false)
+      setLaunching(null)
     }
   }
+
+  const openAgent = () => launchAgent('agent', AGENT_START_PROMPT)
+  const openOperatorBrowser = () => launchAgent('operator', OPERATOR_BROWSER_PROMPT)
 
   const queryError =
     profileQuery.error ||
@@ -315,7 +528,8 @@ export function DouyinLeadAgentView({
   const serviceError = actionError || (queryError ? errorMessage(queryError) : '')
 
   const readinessLoading =
-    profileQuery.isPending || (workspaceReady && (healthQuery.isPending || configQuery.isPending))
+    profileQuery.isPending ||
+    (workspaceReady && (healthQuery.isPending || configQuery.isPending))
 
   const refreshing =
     profileQuery.isFetching ||
@@ -367,9 +581,48 @@ export function DouyinLeadAgentView({
               <Codicon name="refresh" spinning={refreshing} />
               刷新
             </Button>
-            <Button disabled={launching} onClick={() => void openAgent()} size="sm">
-              <Codicon name={launching ? 'loading' : 'robot'} spinning={launching} />
-              {launching ? '正在打开…' : '打开 Agent'}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button aria-label="采集服务控制" size="sm" variant="secondary">
+                  <Codicon name="server-process" />
+                  采集服务
+                  <Codicon name="chevron-down" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-40">
+                <DropdownMenuItem
+                  disabled={collectorServiceMutation.isPending || !configQuery.data?.collectorConfigured}
+                  onSelect={() => collectorServiceMutation.mutate('start')}
+                >
+                  <Codicon name="debug-start" />
+                  启动服务
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={
+                    collectorServiceMutation.isPending ||
+                    !configQuery.data?.collectorConfigured ||
+                    healthQuery.data?.collectorService.ownership === 'external'
+                  }
+                  onSelect={() => collectorServiceMutation.mutate('restart')}
+                >
+                  <Codicon name="sync" />
+                  重启服务
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={
+                    collectorServiceMutation.isPending || healthQuery.data?.collectorService.ownership !== 'owned'
+                  }
+                  onSelect={() => collectorServiceMutation.mutate('stop')}
+                  variant="destructive"
+                >
+                  <Codicon name="debug-stop" />
+                  停止服务
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button disabled={launching !== null} onClick={() => void openAgent()} size="sm">
+              <Codicon name={launching === 'agent' ? 'loading' : 'robot'} spinning={launching === 'agent'} />
+              {launching === 'agent' ? '正在打开…' : '打开 Agent'}
             </Button>
           </div>
         </div>
@@ -391,6 +644,17 @@ export function DouyinLeadAgentView({
           )}
 
           <LicenseBanner config={configQuery.data ?? null} loading={configQuery.isPending} />
+          <ModeOverview
+            collectorBusy={collectorServiceMutation.isPending}
+            collectorConfigured={configQuery.data?.collectorConfigured === true}
+            collectorStatus={healthQuery.data?.collectorService ?? null}
+            health={healthQuery.data ?? null}
+            loginBusy={collectorLoginMutation.isPending}
+            onOpenCollectorLogin={() => collectorLoginMutation.mutate()}
+            onOpenOperatorBrowser={() => void openOperatorBrowser()}
+            onStartCollector={() => collectorServiceMutation.mutate('start')}
+            operatorBusy={launching === 'operator'}
+          />
           <ReadinessPanel
             config={configQuery.data ?? null}
             health={healthQuery.data ?? null}

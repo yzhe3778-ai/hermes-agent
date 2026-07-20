@@ -1,6 +1,8 @@
 import {
   type CollectionJob,
   type CollectionJobEvent,
+  type CollectorLoginResult,
+  type CollectorServiceStatus,
   type CreateCollectionJobInput,
   type CreateLiveSessionInput,
   type CursorPage,
@@ -165,6 +167,26 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
 
   getConfig(): Promise<DouyinLeadConfig> {
     return this.request('/config')
+  }
+
+  getCollectorService(): Promise<CollectorServiceStatus> {
+    return this.request('/collector/service')
+  }
+
+  startCollectorService(): Promise<CollectorServiceStatus> {
+    return this.request('/collector/service/start', 'POST')
+  }
+
+  restartCollectorService(): Promise<CollectorServiceStatus> {
+    return this.request('/collector/service/restart', 'POST')
+  }
+
+  stopCollectorService(): Promise<CollectorServiceStatus> {
+    return this.request('/collector/service/stop', 'POST')
+  }
+
+  openCollectorLogin(): Promise<CollectorLoginResult> {
+    return this.request('/collector/login/open', 'POST')
   }
 
   updateConfig(input: UpdateDouyinLeadConfigInput): Promise<DouyinLeadConfig> {

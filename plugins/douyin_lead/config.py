@@ -40,7 +40,7 @@ def _optional_path(value: Any, field_name: str) -> Path | None:
     return Path(value).expanduser().resolve(strict=False)
 
 
-def _is_loopback_hostname(hostname: str) -> bool:
+def is_loopback_hostname(hostname: str) -> bool:
     normalized = hostname.rstrip(".").lower()
     if normalized == "localhost":
         return True
@@ -65,7 +65,7 @@ def _collector_base_url(value: Any) -> str | None:
         raise ValueError("collector_base_url must not contain a query or fragment")
     if parsed.path not in {"", "/"}:
         raise ValueError("collector_base_url must be an origin without a path")
-    if parsed.scheme == "http" and not _is_loopback_hostname(parsed.hostname):
+    if parsed.scheme == "http" and not is_loopback_hostname(parsed.hostname):
         raise ValueError("plain HTTP collector URLs are allowed only on loopback")
     if any(part == ".." for part in parsed.path.split("/")):
         raise ValueError("collector_base_url path must not contain parent traversal")

@@ -26,6 +26,29 @@ export type LiveSessionStatus = 'created' | 'watching' | 'stopped' | 'failed'
 
 export type ReadinessState = 'blocked' | 'degraded' | 'ready'
 
+export type CollectorServiceState = 'stopped' | 'starting' | 'ready' | 'running' | 'stopping' | 'error'
+
+export type CollectorCrawlerState = 'idle' | 'running' | 'stopping' | 'error' | 'unknown'
+
+export type CollectorServiceOwnership = 'none' | 'owned' | 'external'
+
+export type CollectorLoginState = 'not_opened' | 'awaiting_user' | 'verified_by_run' | 'error'
+
+export interface CollectorServiceStatus {
+  crawlerState: CollectorCrawlerState
+  loginState: CollectorLoginState
+  message: string
+  origin: null | string
+  ownership: CollectorServiceOwnership
+  pid: null | number
+  serviceState: CollectorServiceState
+}
+
+export interface CollectorLoginResult {
+  loginState: CollectorLoginState
+  message: string
+}
+
 export interface CursorPage<T> {
   items: T[]
   nextCursor: null | string
@@ -52,6 +75,7 @@ export interface DouyinLeadHealth {
     operatorBrowser: ReadinessCheck
     runner: ReadinessCheck
   }
+  collectorService: CollectorServiceStatus
   overall: ReadinessState
   version: string
 }
