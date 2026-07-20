@@ -5,7 +5,11 @@ const test = require('node:test')
 const {
   AI_STORE_BRAIN_PARTITION,
   AI_STORE_BRAIN_READ_SNAPSHOT,
+  AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER,
+  AI_STORE_BRAIN_WRITE_TITLE_MARKER,
+  contentFingerprint,
   createAiStoreBrainSessionManager,
+  executeAuthorizedPlan,
   isAllowedDouyinNavigation,
   parseCookieFile
 } = require('./ai-store-brain-session.cjs')
@@ -80,6 +84,8 @@ function managerFixture(
 ) {
   const storedCookies = []
   const removedCookies = []
+  let snapshotReads = 0
+  let titleWritten = false
   const targetSession = {
     clearCache: async () => undefined,
     clearStorageData: async options => {
@@ -93,12 +99,27 @@ function managerFixture(
   }
 
   class FakeBrowserWindow extends EventEmitter {
-    constructor(options) {
+    constructor(windowOptions) {
       super()
-      this.options = options
+      this.options = windowOptions
       this.webContents = new EventEmitter()
-      this.webContents.executeJavaScript = async script =>
-        String(script).includes('life-goods-dom-v1') ? readSnapshot : probe
+      this.webContents.executeJavaScript = async script => {
+        if (String(script).includes(AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER)) {
+          return options.openEditorResult || { marker: AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER, ok: true }
+        }
+        if (String(script).includes(AI_STORE_BRAIN_WRITE_TITLE_MARKER)) {
+          options.onTitleWrite?.()
+          titleWritten = true
+          return options.writeTitleResult || { marker: AI_STORE_BRAIN_WRITE_TITLE_MARKER, ok: true }
+        }
+        if (!String(script).includes('life-goods-dom-v1')) return probe
+        snapshotReads += 1
+        return snapshotReads <= (options.delayedSnapshotFailures || 0)
+          ? { adapterVersion: 'life-goods-dom-v1', errorCode: 'NO_PRODUCT_ROWS' }
+          : titleWritten && options.postWriteSnapshot
+            ? options.postWriteSnapshot
+            : readSnapshot
+      }
       this.webContents.getURL = () => this.url || ''
       this.webContents.setWindowOpenHandler = handler => {
         this.openHandler = handler
@@ -130,6 +151,7 @@ function managerFixture(
     now: () => 1_700_000_000_000,
     randomUUID: () => 'import-1',
     readFile: async () => '.douyin.com\tTRUE\t/\tTRUE\t2000000000\tsessionid\tsecret-value',
+    sleep: async () => undefined,
     session: { fromPartition: partition => (assert.equal(partition, AI_STORE_BRAIN_PARTITION), targetSession) }
   })
 
@@ -147,6 +169,8 @@ test('Cookie import requires a preview confirmation and never returns Cookie val
 
   const status = await manager.commitCookieImport(preview.importId)
   assert.equal(status.state, 'connected')
+  assert.equal(status.capabilities.canReadProducts, true)
+  assert.equal(status.capabilities.canReadBusinessMetrics, false)
   assert.equal(storedCookies.length, 1)
 })
 
@@ -195,4 +219,142 @@ test('read snapshot returns only allowlisted product fields from the compiled ad
   assert.equal(JSON.stringify(snapshot).toLowerCase().includes('cookie'), false)
   assert.equal(AI_STORE_BRAIN_READ_SNAPSHOT.includes('localStorage'), false)
   assert.equal(AI_STORE_BRAIN_READ_SNAPSHOT.includes('document.cookie'), false)
+})
+
+test('read snapshot waits for the asynchronous product table and revalidates the session', async () => {
+  const { manager } = managerFixture(undefined, undefined, { delayedSnapshotFailures: 2 })
+
+  const snapshot = await manager.readSnapshot()
+
+  assert.equal(snapshot.products[0].platformProductId, 'product-1')
+})
+
+test('approved title execution checks baseline, uses a one-time grant and re-reads the platform result', async () => {
+  const beforeContent = {
+    benefits: [],
+    coverImageUrl: null,
+    description: '下午茶',
+    priceFen: 8800,
+    tags: [],
+    title: '双人下午茶'
+  }
+  const afterContent = { ...beforeContent, title: '杭州双人功夫茶体验' }
+  const afterSnapshot = {
+    account: { displayName: '测试门店', id: 'account-1', maskedIdentity: null },
+    capturedAt: '2026-07-20T00:01:00.000Z',
+    metrics: [],
+    products: [
+      {
+        content: afterContent,
+        platformDisplayedSales: 32,
+        platformProductId: 'product-1',
+        status: 'active',
+        storeId: 'store-1'
+      }
+    ],
+    selectedStoreId: 'store-1',
+    stores: [{ accountId: 'account-1', city: null, id: 'store-1', name: '测试门店', status: 'active' }]
+  }
+  const { manager } = managerFixture(undefined, undefined, { postWriteSnapshot: afterSnapshot })
+  const authorization = {
+    approvalId: 'approval_1',
+    baseline: { content: beforeContent, fingerprint: contentFingerprint(beforeContent), productId: 'product-local-1' },
+    changes: [
+      {
+        field: 'title',
+        proposedValue: afterContent.title,
+        rationale: '测试低风险单字段写入',
+        sourceEvidenceIds: []
+      }
+    ],
+    executionId: 'execution_1',
+    expiresAt: new Date(1_700_000_000_000 + 5 * 60 * 1000).toISOString(),
+    idempotencyKey: 'b'.repeat(64),
+    platformProductId: 'product-1',
+    token: 'a'.repeat(48)
+  }
+
+  const order = []
+  const result = await executeAuthorizedPlan(manager, authorization, {
+    authorize: async sanitized => {
+      order.push('authorize')
+      assert.equal(sanitized.executionId, authorization.executionId)
+    },
+    verify: async (_sanitized, verifiedResult) => {
+      order.push('verify')
+      assert.equal(verifiedResult.postWriteContent.title, afterContent.title)
+    }
+  })
+
+  assert.equal(result.fieldResults[0].status, 'succeeded')
+  assert.equal(result.postWriteContent.title, afterContent.title)
+  assert.deepEqual(order, ['authorize', 'verify'])
+  await assert.rejects(
+    manager.executeApprovedPlan(authorization, async () => undefined),
+    error => error?.code === 'APPROVAL_REQUIRED'
+  )
+})
+
+test('title execution refuses to click without backend authorization and authorizes before the write', async () => {
+  const events = []
+  const { manager } = managerFixture(undefined, undefined, {
+    onTitleWrite: () => events.push('write')
+  })
+  const content = {
+    benefits: [],
+    coverImageUrl: null,
+    description: '下午茶',
+    priceFen: 8800,
+    tags: [],
+    title: '双人下午茶'
+  }
+  const authorization = {
+    approvalId: 'approval_3',
+    baseline: { content, fingerprint: contentFingerprint(content), productId: 'product-local-1' },
+    changes: [{ field: 'title', proposedValue: '杭州双人茶', rationale: '测试', sourceEvidenceIds: [] }],
+    executionId: 'execution_3',
+    expiresAt: new Date(1_700_000_000_000 + 5 * 60 * 1000).toISOString(),
+    idempotencyKey: 'e'.repeat(64),
+    platformProductId: 'product-1',
+    token: 'f'.repeat(48)
+  }
+
+  await assert.rejects(
+    manager.executeApprovedPlan(authorization),
+    error => error?.code === 'APPROVAL_REQUIRED'
+  )
+  assert.deepEqual(events, [])
+
+  await manager.executeApprovedPlan(authorization, async () => events.push('authorize'))
+  assert.deepEqual(events.slice(0, 2), ['authorize', 'write'])
+})
+
+test('title execution fails closed when the registered page action drifts', async () => {
+  const beforeContent = {
+    benefits: [],
+    coverImageUrl: null,
+    description: '下午茶',
+    priceFen: 8800,
+    tags: [],
+    title: '双人下午茶'
+  }
+  const { manager } = managerFixture(undefined, undefined, {
+    openEditorResult: { marker: AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER, ok: false, reason: 'EDIT_ACTION_NOT_UNIQUE' }
+  })
+  const result = await manager.executeApprovedPlan({
+    approvalId: 'approval_2',
+    baseline: { content: beforeContent, fingerprint: contentFingerprint(beforeContent), productId: 'product-local-1' },
+    changes: [
+      { field: 'title', proposedValue: '杭州双人茶', rationale: '测试', sourceEvidenceIds: [] }
+    ],
+    executionId: 'execution_2',
+    expiresAt: new Date(1_700_000_000_000 + 5 * 60 * 1000).toISOString(),
+    idempotencyKey: 'c'.repeat(64),
+    platformProductId: 'product-1',
+    token: 'd'.repeat(48)
+  }, async () => undefined)
+
+  assert.equal(result.fieldResults[0].status, 'failed')
+  assert.equal(result.fieldResults[0].errorCode, 'PLATFORM_PAGE_CHANGED')
+  assert.equal(result.postWriteContent, null)
 })

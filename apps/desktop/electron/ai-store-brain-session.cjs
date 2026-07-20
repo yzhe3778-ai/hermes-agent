@@ -22,7 +22,7 @@ const EMPTY_CAPABILITIES = Object.freeze({
 
 const READ_CAPABILITIES = Object.freeze({
   ...EMPTY_CAPABILITIES,
-  canReadBusinessMetrics: true,
+  canReadBusinessMetrics: false,
   canReadProducts: true
 })
 
@@ -107,6 +107,126 @@ const AI_STORE_BRAIN_READ_SNAPSHOT = `(() => {
     stores: [selectedStore]
   }
 })()`
+
+const AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER = 'store-brain-title-editor-open-v1'
+const AI_STORE_BRAIN_WRITE_TITLE_MARKER = 'store-brain-title-write-v1'
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+function contentFingerprint(content) {
+  return crypto.createHash('sha256').update(canonicalJson(content)).digest('hex')
+}
+
+function sanitizeExecutionAuthorization(value, nowMs) {
+  if (!value || typeof value !== 'object') {
+    throw storeBrainError('APPROVAL_REQUIRED', '执行授权格式不正确。')
+  }
+  const token = String(value.token || '')
+  const expiresAtMs = Date.parse(String(value.expiresAt || ''))
+  const executionId = String(value.executionId || '')
+  const approvalId = String(value.approvalId || '')
+  const idempotencyKey = String(value.idempotencyKey || '')
+  const platformProductId = String(value.platformProductId || '')
+  if (
+    !/^[A-Za-z0-9_-]{32,200}$/.test(token) ||
+    !/^[A-Za-z0-9_-]{8,200}$/.test(executionId) ||
+    !/^[A-Za-z0-9_-]{8,200}$/.test(approvalId) ||
+    !/^[a-f0-9]{64}$/.test(idempotencyKey) ||
+    !/^[A-Za-z0-9_-]{3,200}$/.test(platformProductId) ||
+    !Number.isFinite(expiresAtMs) ||
+    expiresAtMs <= nowMs ||
+    expiresAtMs > nowMs + 10 * 60 * 1000
+  ) {
+    throw storeBrainError('APPROVAL_REQUIRED', '执行授权无效或已过期。')
+  }
+  const baseline = value.baseline
+  const baselineContent = baseline?.content
+  if (
+    !baselineContent ||
+    typeof baselineContent.title !== 'string' ||
+    !Number.isSafeInteger(baselineContent.priceFen) ||
+    !Array.isArray(baselineContent.tags) ||
+    !Array.isArray(baselineContent.benefits)
+  ) {
+    throw storeBrainError('INVALID_REQUEST', '执行基线内容不完整。')
+  }
+  const fingerprint = String(baseline.fingerprint || '')
+  if (fingerprint !== contentFingerprint(baselineContent)) {
+    throw storeBrainError('BASELINE_CONFLICT', '执行基线摘要与内容不匹配。')
+  }
+  const changes = Array.isArray(value.changes) ? value.changes : []
+  if (
+    changes.length !== 1 ||
+    changes[0]?.field !== 'title' ||
+    typeof changes[0]?.proposedValue !== 'string' ||
+    !changes[0].proposedValue.trim() ||
+    changes[0].proposedValue.trim().length > 60
+  ) {
+    throw storeBrainError('CAPABILITY_NOT_ALLOWED', '真实写入当前只开放单个低风险标题字段。')
+  }
+  return {
+    approvalId,
+    baseline: { content: baselineContent, fingerprint },
+    changes: [{ field: 'title', proposedValue: changes[0].proposedValue.trim() }],
+    executionId,
+    expiresAt: new Date(expiresAtMs).toISOString(),
+    idempotencyKey,
+    platformProductId,
+    token
+  }
+}
+
+function openTitleEditorScript(platformProductId) {
+  return `(() => {
+    const marker = ${JSON.stringify(AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER)}
+    const productId = ${JSON.stringify(platformProductId)}
+    const rows = Array.from(document.querySelectorAll('tbody tr')).filter(row =>
+      String(row.innerText || '').includes(productId)
+    )
+    if (rows.length !== 1) return { marker, ok: false, reason: 'PRODUCT_ROW_NOT_UNIQUE' }
+    const buttons = Array.from(rows[0].querySelectorAll('button, a')).filter(element =>
+      /^(编辑|修改)$/.test(String(element.innerText || element.textContent || '').trim())
+    )
+    if (buttons.length !== 1) return { marker, ok: false, reason: 'EDIT_ACTION_NOT_UNIQUE' }
+    buttons[0].click()
+    return { marker, ok: true }
+  })()`
+}
+
+function writeTitleScript(title) {
+  return `(() => {
+    const marker = ${JSON.stringify(AI_STORE_BRAIN_WRITE_TITLE_MARKER)}
+    const title = ${JSON.stringify(title)}
+    const candidates = Array.from(document.querySelectorAll('input')).filter(input => {
+      const context = String(input.closest('label, [class*=form], [class*=item]')?.innerText || '')
+      const hint = String(input.getAttribute('placeholder') || '')
+      return /商品名称|商品标题|团购名称/.test(context + ' ' + hint)
+    })
+    if (candidates.length !== 1) return { marker, ok: false, reason: 'TITLE_INPUT_NOT_UNIQUE' }
+    const input = candidates[0]
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    if (!setter) return { marker, ok: false, reason: 'TITLE_INPUT_UNSUPPORTED' }
+    setter.call(input, title)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    input.blur()
+    const buttons = Array.from(document.querySelectorAll('button')).filter(button =>
+      /^(保存|提交|确认提交)$/.test(String(button.innerText || button.textContent || '').trim()) && !button.disabled
+    )
+    if (buttons.length !== 1) return { marker, ok: false, reason: 'SAVE_ACTION_NOT_UNIQUE' }
+    buttons[0].click()
+    return { marker, ok: true }
+  })()`
+}
 
 function storeBrainError(code, message) {
   const error = new Error(message)
@@ -231,7 +351,7 @@ function parseNetscapeCookies(text) {
       continue
     }
 
-    const [domain, _includeSubdomains, path, secure, expirationDate, name, ...valueParts] = columns
+    const [domain, , path, secure, expirationDate, name, ...valueParts] = columns
     records.push({
       domain,
       expirationDate,
@@ -411,6 +531,7 @@ function createAiStoreBrainSessionManager(dependencies) {
     now = () => Date.now(),
     readFile = filePath => fs.promises.readFile(filePath, 'utf8'),
     randomUUID = () => crypto.randomUUID(),
+    sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
     session
   } = dependencies || {}
 
@@ -422,6 +543,8 @@ function createAiStoreBrainSessionManager(dependencies) {
   let currentStatus = disconnectedStatus()
   let recoveryAttempted = false
   const pendingImports = new Map()
+  const executionResults = new Map()
+  const usedAuthorizationDigests = new Set()
 
   function targetSession() {
     const target = session.fromPartition(AI_STORE_BRAIN_PARTITION)
@@ -642,16 +765,144 @@ function createAiStoreBrainSessionManager(dependencies) {
       await win.loadURL(AI_STORE_BRAIN_VERIFY_URL)
     }
 
-    const status = await inspectWindow(win)
+    let lastReadError = null
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      const status = await inspectWindow(win)
+      if (status.state !== 'connected') {
+        throw storeBrainError(
+          status.state === 'risk_control' ? 'RISK_CONTROL_DETECTED' : 'SESSION_EXPIRED',
+          status.statusMessage
+        )
+      }
+
+      const snapshot = await win.webContents.executeJavaScript(AI_STORE_BRAIN_READ_SNAPSHOT, false)
+      try {
+        return sanitizeReadSnapshot(snapshot)
+      } catch (error) {
+        lastReadError = error
+        if (error?.code !== 'PLATFORM_READ_FAILED' || attempt === 15) throw error
+        await sleep(500)
+      }
+    }
+
+    throw lastReadError || storeBrainError('PLATFORM_READ_FAILED', '抖音来客商品表格尚未加载完成。')
+  }
+
+  async function executeApprovedPlan(rawAuthorization, authorizeExecution) {
+    const authorization = sanitizeExecutionAuthorization(rawAuthorization, now())
+    if (typeof authorizeExecution !== 'function') {
+      throw storeBrainError('APPROVAL_REQUIRED', '缺少主进程一次性授权核销。')
+    }
+    const tokenDigest = crypto.createHash('sha256').update(authorization.token).digest('hex')
+    if (usedAuthorizationDigests.has(tokenDigest)) {
+      throw storeBrainError('APPROVAL_REQUIRED', '一次性执行授权已使用。')
+    }
+    if (executionResults.has(authorization.idempotencyKey)) {
+      usedAuthorizationDigests.add(tokenDigest)
+      return executionResults.get(authorization.idempotencyKey)
+    }
+
+    const status = await verify()
     if (status.state !== 'connected') {
       throw storeBrainError(
         status.state === 'risk_control' ? 'RISK_CONTROL_DETECTED' : 'SESSION_EXPIRED',
         status.statusMessage
       )
     }
+    const beforeSnapshot = await readSnapshot()
+    const beforeProduct = beforeSnapshot.products.find(
+      product => product.platformProductId === authorization.platformProductId
+    )
+    if (!beforeProduct || contentFingerprint(beforeProduct.content) !== authorization.baseline.fingerprint) {
+      throw storeBrainError('BASELINE_CONFLICT', '执行前重读发现线上商品已变化。')
+    }
 
-    const snapshot = await win.webContents.executeJavaScript(AI_STORE_BRAIN_READ_SNAPSHOT, false)
-    return sanitizeReadSnapshot(snapshot)
+    await authorizeExecution(authorization)
+    usedAuthorizationDigests.add(tokenDigest)
+    const change = authorization.changes[0]
+    const verifiedAt = () => new Date(now()).toISOString()
+    const baseResult = {
+      baselineFingerprint: authorization.baseline.fingerprint,
+      executionId: authorization.executionId,
+      idempotencyKey: authorization.idempotencyKey,
+      preWriteContent: beforeProduct.content
+    }
+    const failed = (errorCode, fieldStatus = 'failed') => ({
+      ...baseResult,
+      fieldResults: [{ errorCode, field: 'title', status: fieldStatus, verifiedAt: verifiedAt() }],
+      postWriteContent: null
+    })
+
+    let result
+    try {
+      const win = createLoginWindow({ show: true })
+      await win.loadURL(AI_STORE_BRAIN_VERIFY_URL)
+      const opened = await win.webContents.executeJavaScript(
+        openTitleEditorScript(authorization.platformProductId),
+        false
+      )
+      if (!opened?.ok || opened?.marker !== AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER) {
+        result = failed('PLATFORM_PAGE_CHANGED')
+      } else {
+        await sleep(800)
+        const inspected = await inspectWindow(win)
+        if (inspected.state === 'risk_control') {
+          result = failed('RISK_CONTROL_DETECTED')
+        } else if (inspected.state !== 'connected') {
+          result = failed('SESSION_EXPIRED')
+        } else {
+          const written = await win.webContents.executeJavaScript(
+            writeTitleScript(change.proposedValue),
+            false
+          )
+          if (!written?.ok || written?.marker !== AI_STORE_BRAIN_WRITE_TITLE_MARKER) {
+            result = failed('PLATFORM_PAGE_CHANGED')
+          } else {
+            await sleep(1_500)
+            await win.loadURL(AI_STORE_BRAIN_VERIFY_URL)
+            let verifiedProduct = null
+            for (let attempt = 0; attempt < 12; attempt += 1) {
+              try {
+                const snapshot = await readSnapshot()
+                const candidate = snapshot.products.find(
+                  product => product.platformProductId === authorization.platformProductId
+                )
+                if (candidate?.content?.title === change.proposedValue) {
+                  verifiedProduct = candidate
+                  break
+                }
+              } catch (error) {
+                if (error?.code === 'RISK_CONTROL_DETECTED') throw error
+              }
+              await sleep(500)
+            }
+            result = verifiedProduct
+              ? {
+                  ...baseResult,
+                  fieldResults: [
+                    { errorCode: null, field: 'title', status: 'succeeded', verifiedAt: verifiedAt() }
+                  ],
+                  postWriteContent: verifiedProduct.content
+                }
+              : failed('EXECUTION_VERIFICATION_UNKNOWN', 'unknown')
+          }
+        }
+      }
+    } catch (error) {
+      result = failed(
+        [
+          'BASELINE_CONFLICT',
+          'PLATFORM_PAGE_CHANGED',
+          'RISK_CONTROL_DETECTED',
+          'SESSION_EXPIRED'
+        ].includes(error?.code)
+          ? error.code
+          : 'PLATFORM_WRITE_FAILED'
+      )
+    }
+
+    executionResults.set(authorization.idempotencyKey, Object.freeze(result))
+    return result
   }
 
   async function disconnect() {
@@ -672,6 +923,7 @@ function createAiStoreBrainSessionManager(dependencies) {
     cancelCookieImport,
     commitCookieImport,
     disconnect,
+    executeApprovedPlan,
     openLogin,
     readSnapshot,
     selectCookieFile,
@@ -680,16 +932,40 @@ function createAiStoreBrainSessionManager(dependencies) {
   }
 }
 
+async function executeAuthorizedPlan(manager, rawAuthorization, callbacks = {}) {
+  if (!manager || typeof manager.executeApprovedPlan !== 'function') {
+    throw new TypeError('AI 店脑执行器不可用。')
+  }
+  if (typeof callbacks.authorize !== 'function' || typeof callbacks.verify !== 'function') {
+    throw storeBrainError('APPROVAL_REQUIRED', '缺少后端授权或验真回调。')
+  }
+  let consumedAuthorization = null
+  const result = await manager.executeApprovedPlan(rawAuthorization, async authorization => {
+    await callbacks.authorize(authorization)
+    consumedAuthorization = authorization
+  })
+  if (!consumedAuthorization) {
+    throw storeBrainError('APPROVAL_REQUIRED', '一次性执行授权未核销。')
+  }
+  await callbacks.verify(consumedAuthorization, result)
+  return result
+}
+
 module.exports = {
   AI_STORE_BRAIN_LOGIN_URL,
+  AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER,
   AI_STORE_BRAIN_PAGE_PROBE,
   AI_STORE_BRAIN_PARTITION,
   AI_STORE_BRAIN_READ_SNAPSHOT,
   AI_STORE_BRAIN_VERIFY_URL,
+  AI_STORE_BRAIN_WRITE_TITLE_MARKER,
   ALLOWED_COOKIE_DOMAINS,
   COOKIE_FILE_MAX_BYTES,
   createAiStoreBrainSessionManager,
+  contentFingerprint,
+  executeAuthorizedPlan,
   isAllowedDouyinNavigation,
   parseCookieFile,
+  sanitizeExecutionAuthorization,
   sanitizeReadSnapshot
 }

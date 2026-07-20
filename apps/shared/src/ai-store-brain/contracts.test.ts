@@ -79,6 +79,8 @@ describe('AI 店脑错误契约', () => {
   it('只接受稳定的结构化错误码并保留关联编号', () => {
     expect(isStoreBrainErrorCode('SESSION_EXPIRED')).toBe(true)
     expect(isStoreBrainErrorCode('RISK_CONTROL_DETECTED')).toBe(true)
+    expect(isStoreBrainErrorCode('EXECUTION_NOT_AUTHORIZED')).toBe(true)
+    expect(isStoreBrainErrorCode('DATA_NOT_AUTHORIZED')).toBe(true)
     expect(isStoreBrainErrorCode('upstream said no')).toBe(false)
 
     const error = new StoreBrainApiError(

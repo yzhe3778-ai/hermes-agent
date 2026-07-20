@@ -7,7 +7,9 @@ import {
   ensureStoreBrainProfile
 } from './profile'
 
-function dependencies(profileNames: string[] = []) {
+function dependencies(
+  profileNames: string[] = []
+): NonNullable<Parameters<typeof ensureStoreBrainProfile>[0]> {
   return {
     createProfile: vi.fn(async () => undefined),
     enableAgentPlugin: vi.fn(async () => undefined),
@@ -17,7 +19,7 @@ function dependencies(profileNames: string[] = []) {
     })),
     updateAiEmployeeMetadata: vi.fn(async () => undefined),
     updateProfileSoul: vi.fn(async () => undefined)
-  } as unknown as Parameters<typeof ensureStoreBrainProfile>[0]
+  } as unknown as NonNullable<Parameters<typeof ensureStoreBrainProfile>[0]>
 }
 
 describe('ensureStoreBrainProfile', () => {

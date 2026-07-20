@@ -151,13 +151,26 @@ export interface StoreBrainReadProduct {
   storeId: EntityId
 }
 
+export interface StoreBrainReadMetric extends ProductMetricSnapshot {
+  platformProductId: string
+  storeId: EntityId
+}
+
 export interface StoreBrainReadSnapshot {
   account: StoreBrainAccount
   capturedAt: StoreBrainIsoDateTime
-  metrics: ProductMetricSnapshot[]
+  metrics: StoreBrainReadMetric[]
   products: StoreBrainReadProduct[]
   selectedStoreId: EntityId
   stores: StoreSummary[]
+}
+
+export interface ProductVersion {
+  capturedAt: StoreBrainIsoDateTime
+  content: ProductContent
+  fingerprint: string
+  id: EntityId
+  productId: EntityId
 }
 
 export interface ListProductsInput extends StoreBrainCursorPagination {
@@ -215,6 +228,20 @@ export interface PeerSample {
   title: string
 }
 
+export interface CreatePeerSampleInput {
+  capturedAt: StoreBrainIsoDateTime
+  city?: string
+  distanceMeters?: number
+  priceFen?: number
+  productId: EntityId
+  sourceLabel: string
+  sourceUrl: string
+  storeName: string
+  summary: string
+  tags: string[]
+  title: string
+}
+
 export interface ListPeerSamplesInput extends StoreBrainCursorPagination {
   category?: string
   city?: string
@@ -232,6 +259,17 @@ export interface PeerGroup {
   productId: EntityId
   sampleIds: EntityId[]
   updatedAt: StoreBrainIsoDateTime
+}
+
+export interface PeerComparison {
+  commonTags: string[]
+  createdAt: StoreBrainIsoDateTime
+  gapSummary: string[]
+  id: EntityId
+  medianPeerPriceFen: null | number
+  peerGroupId: EntityId
+  productId: EntityId
+  sampleCount: number
 }
 
 export interface SavePeerGroupInput {
@@ -272,24 +310,44 @@ export interface OptimizationPlan {
   baseline: OptimizationBaseline
   changes: FieldChange[]
   createdAt: StoreBrainIsoDateTime
+  economics: {
+    costFen: null | number
+    minMarginRate: number
+  }
   id: EntityId
   peerGroupId: null | EntityId
   productId: EntityId
+  strategy: OptimizationStrategy
   status: OptimizationPlanStatus
   updatedAt: StoreBrainIsoDateTime
   validation: ValidationFinding[]
 }
 
+export interface OptimizationStrategy {
+  expectedDirection: 'decrease' | 'increase' | 'maintain'
+  riskNote: string
+  rollbackPoint: string
+  stopCondition: string
+  suggestedExperimentDays: number
+  targetMetric: 'gmv' | 'orders' | 'conversion_rate' | 'unit_price'
+}
+
 export interface CreateOptimizationPlanInput {
+  costFen?: number
   diagnosisIds: EntityId[]
   fields: OptimizationField[]
+  minMarginRate?: number
   peerGroupId?: EntityId
   productId: EntityId
+  strategy?: Partial<OptimizationStrategy>
 }
 
 export interface UpdateOptimizationPlanInput {
   changes: FieldChange[]
+  costFen?: null | number
   expectedUpdatedAt: StoreBrainIsoDateTime
+  minMarginRate?: number
+  strategy?: Partial<OptimizationStrategy>
 }
 
 export interface ValidationFinding {
@@ -317,6 +375,7 @@ export interface GeneratedAssetTask {
 export interface CreateGeneratedAssetTaskInput {
   aspectRatio: string
   count: number
+  creditConfirmed: boolean
   modelRef?: string
   planId: EntityId
   prompt: string
@@ -336,6 +395,7 @@ export interface Approval {
 }
 
 export interface ReviewApprovalInput {
+  confirmed?: boolean
   expectedPlanFingerprint: string
   note?: string
 }
@@ -361,8 +421,38 @@ export interface PlanExecution {
   status: 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'verification_unknown'
 }
 
+export interface StoreBrainExecutionAuthorization {
+  approvalId: EntityId
+  baseline: OptimizationBaseline
+  changes: FieldChange[]
+  executionId: EntityId
+  expiresAt: StoreBrainIsoDateTime
+  idempotencyKey: string
+  platformProductId: string
+  token: string
+}
+
+export interface PreparedPlanExecution extends PlanExecution {
+  authorization: StoreBrainExecutionAuthorization
+}
+
+export interface StoreBrainPlatformExecutionResult {
+  baselineFingerprint: string
+  executionId: EntityId
+  fieldResults: FieldExecutionResult[]
+  idempotencyKey: string
+  postWriteContent: ProductContent | null
+  preWriteContent: ProductContent
+}
+
+export interface VerifyExecutionInput {
+  authorizationToken: string
+  result: StoreBrainPlatformExecutionResult
+}
+
 export interface PatrolSchedule {
   cronExpression: string
+  cronJobId: null | string
   enabled: boolean
   id: EntityId
   lastRunAt: null | StoreBrainIsoDateTime
@@ -387,13 +477,38 @@ export interface PatrolRun {
 }
 
 export interface StoreExperiment {
+  baseline: Record<string, null | number>
+  baselineRange: null | TimeRange
   createdAt: StoreBrainIsoDateTime
   endsAt: null | StoreBrainIsoDateTime
   id: EntityId
   metric: 'gmv' | 'orders' | 'conversion_rate' | 'unit_price'
   planId: EntityId
+  result: null | {
+    decision: 'keep' | 'rerun' | 'rollback'
+    interpretation: string
+    note: string
+    observed: Record<string, null | number>
+  }
   startsAt: StoreBrainIsoDateTime
   status: 'draft' | 'running' | 'completed' | 'cancelled'
+  strategy: {
+    durationDays: number
+    profitGuardRate: number
+    stopCondition: string
+    targetDirection: 'decrease' | 'increase' | 'maintain'
+    variables: OptimizationField[]
+  }
+}
+
+export interface ManualExecutionVerificationInput {
+  content: ProductContent
+  platformProductId: string
+}
+
+export interface ReviewExperimentInput {
+  decision: 'keep' | 'rerun' | 'rollback'
+  note: string
 }
 
 export interface StoreBrainAuditEvent {
@@ -427,6 +542,7 @@ export interface StoreBrainSessionBridge {
   cancelCookieImport(importId: string): Promise<boolean>
   commitCookieImport(importId: string): Promise<StoreBrainConnectionStatus>
   disconnect(): Promise<StoreBrainConnectionStatus>
+  executeApprovedPlan(authorization: StoreBrainExecutionAuthorization): Promise<StoreBrainPlatformExecutionResult>
   openLogin(): Promise<StoreBrainConnectionStatus>
   readSnapshot(): Promise<StoreBrainReadSnapshot>
   selectCookieFile(): Promise<null | CookieImportPreview>

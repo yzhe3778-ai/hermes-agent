@@ -14,6 +14,7 @@ export const desktopStoreBrainSessionBridge: StoreBrainSessionBridge = {
   cancelCookieImport: importId => sessionBridge().cancelCookieImport(importId),
   commitCookieImport: importId => sessionBridge().commitCookieImport(importId),
   disconnect: () => sessionBridge().disconnect(),
+  executeApprovedPlan: authorization => sessionBridge().executeApprovedPlan(authorization),
   openLogin: () => sessionBridge().openLogin(),
   readSnapshot: () => sessionBridge().readSnapshot(),
   selectCookieFile: () => sessionBridge().selectCookieFile(),

@@ -4,18 +4,38 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import sqlite3
 import uuid
-from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
 
+from plugins.ai_store_brain.adapters.dreamina import (
+    DreaminaAdapterError,
+    DreaminaCliAdapter,
+)
+from plugins.ai_store_brain.adapters.cron import HermesCronAdapter
+from plugins.ai_store_brain.domain.diagnostics import diagnose_product
+from plugins.ai_store_brain.domain.peers import (
+    is_public_https_url,
+    quality_score,
+    synthesize_comparison,
+)
+from plugins.ai_store_brain.domain.plans import validate_changes
 from plugins.ai_store_brain.storage.database import StoreBrainDatabase
 
 
 SYNC_RESOURCES = ("account", "stores", "products", "business_metrics")
+STRATEGY_DEFAULTS: dict[str, Any] = {
+    "expected_direction": "increase",
+    "risk_note": "先验证单一变量，异常时进入回滚审批",
+    "rollback_point": "恢复执行前已验证线上快照",
+    "stop_condition": "转化或订单连续两天下降且毛利恶化时停止",
+    "suggested_experiment_days": 7,
+    "target_metric": "conversion_rate",
+}
 
 
 class StoreBrainServiceError(RuntimeError):
@@ -32,19 +52,6 @@ def _iso_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
-def _camel(value: str) -> str:
-    parts = value.split("_")
-    return parts[0] + "".join(part[:1].upper() + part[1:] for part in parts[1:])
-
-
-def _camelize(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {_camel(str(key)): _camelize(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_camelize(item) for item in value]
-    return value
-
-
 def _product_id(store_id: str, platform_product_id: str) -> str:
     digest = hashlib.sha256(f"{store_id}:{platform_product_id}".encode()).hexdigest()
     return f"product_{digest[:24]}"
@@ -55,13 +62,64 @@ def _content_fingerprint(content: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def _evidence_id(kind: str, *parts: str) -> str:
+    digest = hashlib.sha256(":".join((kind, *parts)).encode()).hexdigest()
+    return f"evidence_{digest[:24]}"
+
+
+def _parse_datetime(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _normalized_strategy(
+    value: dict[str, Any] | None, base: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    strategy = {**STRATEGY_DEFAULTS, **(base or {}), **(value or {})}
+    if strategy["target_metric"] not in {
+        "gmv",
+        "orders",
+        "conversion_rate",
+        "unit_price",
+    }:
+        raise StoreBrainServiceError(
+            "INVALID_REQUEST", "目标指标不受支持。", status=400
+        )
+    if strategy["expected_direction"] not in {"decrease", "increase", "maintain"}:
+        raise StoreBrainServiceError(
+            "INVALID_REQUEST", "预期方向不受支持。", status=400
+        )
+    days = int(strategy["suggested_experiment_days"])
+    if days < 1 or days > 90:
+        raise StoreBrainServiceError(
+            "INVALID_REQUEST", "建议实验周期必须在 1 到 90 天之间。", status=400
+        )
+    strategy["suggested_experiment_days"] = days
+    for field in ("risk_note", "rollback_point", "stop_condition"):
+        strategy[field] = str(strategy[field]).strip()
+        if not strategy[field]:
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "方案策略说明不能为空。", status=400
+            )
+    return strategy
+
+
 def default_database() -> StoreBrainDatabase:
     return StoreBrainDatabase(get_hermes_home() / "ai-store-brain" / "ai_store_brain.db")
 
 
 class StoreBrainService:
-    def __init__(self, database: StoreBrainDatabase | None = None) -> None:
+    def __init__(
+        self,
+        database: StoreBrainDatabase | None = None,
+        *,
+        dreamina: DreaminaCliAdapter | None = None,
+        cron: HermesCronAdapter | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
         self.database = database or default_database()
+        self.dreamina = dreamina or DreaminaCliAdapter()
+        self.cron = cron or HermesCronAdapter()
+        self.clock = clock
 
     def initialize(self) -> None:
         self.database.initialize()
@@ -76,7 +134,7 @@ class StoreBrainService:
         return {
             "connection": "degraded",
             "database": database,
-            "dreamina": "degraded",
+            "dreamina": self.dreamina.health(),
             "overall": overall,
             "version": "0.1.0",
         }
@@ -87,7 +145,13 @@ class StoreBrainService:
             row = conn.execute(
                 """
                 SELECT a.id account_id, a.display_name, a.masked_identity,
-                       s.id store_id, s.name store_name, s.city, s.status, s.freshness_at
+                       s.id store_id, s.name store_name, s.city, s.status, s.freshness_at,
+                       EXISTS(
+                           SELECT 1 FROM product_metrics pm
+                           JOIN products p
+                             ON p.workspace_id = pm.workspace_id AND p.id = pm.product_id
+                           WHERE pm.workspace_id = s.workspace_id AND p.store_id = s.id
+                       ) metrics_available
                 FROM stores s
                 JOIN accounts a ON a.workspace_id = s.workspace_id AND a.id = s.account_id
                 WHERE s.workspace_id = ? AND s.selected = 1
@@ -111,7 +175,9 @@ class StoreBrainService:
                 "id": row["account_id"],
                 "maskedIdentity": row["masked_identity"],
             },
-            "capabilities": self._capabilities(True),
+            "capabilities": self._capabilities(
+                True, business_metrics=bool(row["metrics_available"])
+            ),
             "connectedAt": row["freshness_at"],
             "lastVerifiedAt": row["freshness_at"],
             "selectedStore": {
@@ -304,14 +370,138 @@ class StoreBrainService:
                         captured_at,
                     ),
                 )
+                product_evidence_id = _evidence_id(
+                    "product", workspace_id, product_id, fingerprint
+                )
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO evidence_refs(
+                        id, workspace_id, entity_type, entity_id, source,
+                        label, captured_at, payload_json
+                    ) VALUES (?, ?, 'product', ?, 'douyin_life', ?, ?, ?)
+                    """,
+                    (
+                        product_evidence_id,
+                        workspace_id,
+                        product_id,
+                        f"商品快照：{content['title']}",
+                        captured_at,
+                        json.dumps(
+                            {
+                                "contentFingerprint": fingerprint,
+                                "platformDisplayedSales": product.get(
+                                    "platform_displayed_sales"
+                                ),
+                                "platformProductId": product["platform_product_id"],
+                                "priceFen": content["price_fen"],
+                                "status": product["status"],
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        ),
+                    ),
+                )
                 products_written += 1
+
+            metrics_written = 0
+            for metric in snapshot["metrics"]:
+                product_id = _product_id(
+                    metric["store_id"], metric["platform_product_id"]
+                )
+                product_exists = conn.execute(
+                    """
+                    SELECT 1 FROM products
+                    WHERE workspace_id = ? AND id = ? AND store_id = ?
+                    """,
+                    (workspace_id, product_id, metric["store_id"]),
+                ).fetchone()
+                if product_exists is None:
+                    continue
+                range_value = metric["range"]
+                conn.execute(
+                    """
+                    INSERT INTO product_metrics(
+                        workspace_id, product_id, range_from, range_to, timezone,
+                        gmv_fen, orders, visitors, impressions, refunds,
+                        unit_price_fen, conversion_rate, freshness_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(workspace_id, product_id, range_from, range_to) DO UPDATE SET
+                        timezone = excluded.timezone,
+                        gmv_fen = excluded.gmv_fen,
+                        orders = excluded.orders,
+                        visitors = excluded.visitors,
+                        impressions = excluded.impressions,
+                        refunds = excluded.refunds,
+                        unit_price_fen = excluded.unit_price_fen,
+                        conversion_rate = excluded.conversion_rate,
+                        freshness_at = excluded.freshness_at
+                    """,
+                    (
+                        workspace_id,
+                        product_id,
+                        range_value["from"],
+                        range_value["to"],
+                        range_value["timezone"],
+                        metric.get("gross_merchandise_value_fen"),
+                        metric.get("orders"),
+                        metric.get("visitors"),
+                        metric.get("impressions"),
+                        metric.get("refunds"),
+                        metric.get("unit_price_fen"),
+                        metric.get("conversion_rate"),
+                        captured_at,
+                    ),
+                )
+                metric_evidence_id = _evidence_id(
+                    "metric",
+                    workspace_id,
+                    product_id,
+                    range_value["from"],
+                    range_value["to"],
+                )
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO evidence_refs(
+                        id, workspace_id, entity_type, entity_id, source,
+                        label, captured_at, payload_json
+                    ) VALUES (?, ?, 'product_metric', ?, 'douyin_life', ?, ?, ?)
+                    """,
+                    (
+                        metric_evidence_id,
+                        workspace_id,
+                        product_id,
+                        "生意经商品经营指标",
+                        captured_at,
+                        json.dumps(
+                            {
+                                "range": range_value,
+                                "values": {
+                                    "conversionRate": metric.get(
+                                        "conversion_rate"
+                                    ),
+                                    "grossMerchandiseValueFen": metric.get(
+                                        "gross_merchandise_value_fen"
+                                    ),
+                                    "impressions": metric.get("impressions"),
+                                    "orders": metric.get("orders"),
+                                    "refunds": metric.get("refunds"),
+                                    "unitPriceFen": metric.get("unit_price_fen"),
+                                    "visitors": metric.get("visitors"),
+                                },
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        ),
+                    ),
+                )
+                metrics_written += 1
 
             resources = json.loads(run["resources_json"])
             counts = {
                 "account": (1, 1),
                 "stores": (len(snapshot["stores"]), len(snapshot["stores"])),
                 "products": (len(snapshot["products"]), products_written),
-                "business_metrics": (len(snapshot["metrics"]), len(snapshot["metrics"])),
+                "business_metrics": (len(snapshot["metrics"]), metrics_written),
             }
             partial = False
             for resource in resources:
@@ -434,8 +624,13 @@ class StoreBrainService:
                 f"SELECT * FROM products WHERE {' AND '.join(clauses)} ORDER BY id LIMIT ?",
                 params,
             ).fetchall()
+            items = [
+                self._product_to_dict(
+                    row, self._latest_metric_row(conn, workspace_id, row["id"])
+                )
+                for row in rows[:limit]
+            ]
         has_more = len(rows) > limit
-        items = [self._product_to_dict(row) for row in rows[:limit]]
         return {
             "items": items,
             "nextCursor": items[-1]["id"] if has_more and items else None,
@@ -448,39 +643,2468 @@ class StoreBrainService:
                 "SELECT * FROM products WHERE workspace_id = ? AND id = ?",
                 (workspace_id, product_id),
             ).fetchone()
+            metric = (
+                self._latest_metric_row(conn, workspace_id, product_id)
+                if row is not None
+                else None
+            )
         if row is None:
             raise StoreBrainServiceError("NOT_FOUND", "商品不存在。", status=404)
-        return self._product_to_dict(row)
+        return self._product_to_dict(row, metric)
 
     def overview(
         self, workspace_id: str, *, store_id: str, range_value: dict[str, str]
     ) -> dict[str, Any]:
         self.initialize()
+
+        def metric_rows(
+            conn: sqlite3.Connection, range_from: str, range_to: str
+        ) -> list[sqlite3.Row]:
+            return conn.execute(
+                """
+                SELECT * FROM (
+                    SELECT pm.*, p.store_id,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY pm.product_id
+                               ORDER BY pm.freshness_at DESC, pm.range_to DESC
+                           ) rank
+                    FROM product_metrics pm
+                    JOIN products p
+                      ON p.workspace_id = pm.workspace_id AND p.id = pm.product_id
+                    WHERE pm.workspace_id = ? AND p.store_id = ?
+                      AND pm.range_from >= ? AND pm.range_to <= ?
+                ) WHERE rank = 1
+                """,
+                (workspace_id, store_id, range_from, range_to),
+            ).fetchall()
+
+        def summarize(
+            rows: list[sqlite3.Row], product_count: int
+        ) -> dict[str, Any]:
+            evidence_ids = [
+                _evidence_id(
+                    "metric",
+                    workspace_id,
+                    row["product_id"],
+                    row["range_from"],
+                    row["range_to"],
+                )
+                for row in rows
+            ]
+
+            def total(column: str) -> int | None:
+                values = [row[column] for row in rows if row[column] is not None]
+                return sum(values) if values else None
+
+            gmv = total("gmv_fen")
+            orders = total("orders")
+            visitors = total("visitors")
+            unit_price = (
+                round(gmv / orders)
+                if gmv is not None and orders is not None and orders > 0
+                else None
+            )
+            completeness = (
+                "unavailable"
+                if not rows
+                else "complete"
+                if len(rows) >= product_count
+                else "partial"
+            )
+            return {
+                "completeness": completeness,
+                "evidence_ids": evidence_ids,
+                "gmv": gmv,
+                "orders": orders,
+                "unit_price": unit_price,
+                "visitors": visitors,
+            }
+
+        def change(current: int | None, previous: int | None) -> float | None:
+            if current is None or previous is None or previous == 0:
+                return None
+            return round((current - previous) / previous, 6)
+
+        range_from = _parse_datetime(range_value["from"])
+        range_to = _parse_datetime(range_value["to"])
+        duration = range_to - range_from
+        previous_to = range_from
+        previous_from = previous_to - duration
         with self.database.connection() as conn:
             freshness = conn.execute(
                 "SELECT MAX(freshness_at) value FROM products WHERE workspace_id = ? AND store_id = ?",
                 (workspace_id, store_id),
             ).fetchone()["value"]
-        empty_kpi = {
-            "changeRate": None,
-            "completeness": "unavailable",
-            "evidenceIds": [],
-            "value": None,
-        }
+            product_count = conn.execute(
+                """
+                SELECT COUNT(*) value FROM products
+                WHERE workspace_id = ? AND store_id = ? AND status = 'active'
+                """,
+                (workspace_id, store_id),
+            ).fetchone()["value"]
+            current = summarize(
+                metric_rows(conn, range_value["from"], range_value["to"]),
+                product_count,
+            )
+            previous = summarize(
+                metric_rows(
+                    conn,
+                    previous_from.isoformat().replace("+00:00", "Z"),
+                    previous_to.isoformat().replace("+00:00", "Z"),
+                ),
+                product_count,
+            )
+
+        def kpi(key: str) -> dict[str, Any]:
+            return {
+                "changeRate": change(current[key], previous[key]),
+                "completeness": current["completeness"],
+                "evidenceIds": current["evidence_ids"],
+                "value": current[key],
+            }
+
         return {
             "freshnessAt": freshness or _iso_now(),
-            "grossMerchandiseValueFen": dict(empty_kpi),
-            "orders": dict(empty_kpi),
+            "grossMerchandiseValueFen": kpi("gmv"),
+            "orders": kpi("orders"),
             "range": range_value,
             "storeId": store_id,
-            "unitPriceFen": dict(empty_kpi),
-            "visitors": dict(empty_kpi),
+            "unitPriceFen": kpi("unit_price"),
+            "visitors": kpi("visitors"),
+        }
+
+    def list_product_versions(
+        self, workspace_id: str, product_id: str
+    ) -> list[dict[str, Any]]:
+        self.initialize()
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM product_versions
+                WHERE workspace_id = ? AND product_id = ?
+                ORDER BY captured_at DESC
+                """,
+                (workspace_id, product_id),
+            ).fetchall()
+        return [
+            {
+                "capturedAt": row["captured_at"],
+                "content": json.loads(row["content_json"]),
+                "fingerprint": row["fingerprint"],
+                "id": row["id"],
+                "productId": row["product_id"],
+            }
+            for row in rows
+        ]
+
+    def regenerate_diagnoses(
+        self, workspace_id: str, product_id: str
+    ) -> dict[str, Any]:
+        self.initialize()
+        created_at = _iso_now()
+        run_id = f"diagnosis_run_{uuid.uuid4().hex}"
+        with self.database.transaction() as conn:
+            product = conn.execute(
+                "SELECT * FROM products WHERE workspace_id = ? AND id = ?",
+                (workspace_id, product_id),
+            ).fetchone()
+            if product is None:
+                raise StoreBrainServiceError("NOT_FOUND", "商品不存在。", status=404)
+            metric = self._latest_metric_row(conn, workspace_id, product_id)
+            evidence = conn.execute(
+                """
+                SELECT id FROM evidence_refs
+                WHERE workspace_id = ? AND entity_id = ?
+                  AND entity_type IN ('product', 'product_metric')
+                ORDER BY captured_at DESC
+                """,
+                (workspace_id, product_id),
+            ).fetchall()
+            evidence_ids = [row["id"] for row in evidence]
+            product_payload = dict(product)
+            product_payload["tags"] = json.loads(product["tags_json"])
+            product_payload["metric"] = dict(metric) if metric is not None else None
+            diagnoses = diagnose_product(
+                product_payload, evidence_ids=evidence_ids
+            )
+            conn.execute(
+                """
+                INSERT INTO diagnosis_runs(id, workspace_id, product_id, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (run_id, workspace_id, product_id, created_at),
+            )
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO product_diagnoses(
+                    id, workspace_id, run_id, product_id, dimension, severity,
+                    opportunity_score, rationale, recommendation,
+                    evidence_ids_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        finding["id"],
+                        workspace_id,
+                        run_id,
+                        product_id,
+                        finding["dimension"],
+                        finding["severity"],
+                        finding["opportunity_score"],
+                        finding["rationale"],
+                        finding["recommendation"],
+                        json.dumps(finding["evidence_ids"]),
+                        created_at,
+                    )
+                    for finding in diagnoses
+                ],
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'diagnosis.generate', 'product', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    product_id,
+                    f"生成 {len(diagnoses)} 条证据化诊断。",
+                    created_at,
+                ),
+            )
+        return self.list_diagnoses(workspace_id, product_id, cursor=None, limit=100)
+
+    def list_diagnoses(
+        self,
+        workspace_id: str,
+        product_id: str,
+        *,
+        cursor: str | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        self.initialize()
+        params: list[Any] = [workspace_id, product_id]
+        cursor_clause = ""
+        if cursor:
+            cursor_clause = "AND d.id > ?"
+            params.append(cursor)
+        params.append(limit + 1)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT d.* FROM product_diagnoses d
+                WHERE d.workspace_id = ? AND d.product_id = ?
+                  AND d.run_id = (
+                      SELECT id FROM diagnosis_runs
+                      WHERE workspace_id = ? AND product_id = ?
+                      ORDER BY created_at DESC LIMIT 1
+                  )
+                  {cursor_clause}
+                ORDER BY d.opportunity_score DESC, d.id
+                LIMIT ?
+                """,
+                [workspace_id, product_id, workspace_id, product_id, *params[2:]],
+            ).fetchall()
+        has_more = len(rows) > limit
+        items = [self._diagnosis_to_dict(row) for row in rows[:limit]]
+        return {
+            "items": items,
+            "nextCursor": items[-1]["id"] if has_more and items else None,
+        }
+
+    def get_evidence(self, workspace_id: str, evidence_id: str) -> dict[str, Any]:
+        self.initialize()
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM evidence_refs WHERE workspace_id = ? AND id = ?",
+                (workspace_id, evidence_id),
+            ).fetchone()
+        if row is None:
+            raise StoreBrainServiceError("NOT_FOUND", "证据不存在。", status=404)
+        return {
+            "capturedAt": row["captured_at"],
+            "id": row["id"],
+            "label": row["label"],
+            "source": row["source"],
+        }
+
+    def create_peer_sample(
+        self, workspace_id: str, sample: dict[str, Any]
+    ) -> dict[str, Any]:
+        self.initialize()
+        if not is_public_https_url(sample["source_url"]):
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "同行来源必须是公开 HTTPS 地址。", status=400
+            )
+        created_at = _iso_now()
+        fingerprint_input = (
+            f"{workspace_id}:{sample['product_id']}:{sample['source_url']}"
+        )
+        sample_id = (
+            f"peer_{hashlib.sha256(fingerprint_input.encode()).hexdigest()[:24]}"
+        )
+        score = quality_score(sample)
+        with self.database.transaction() as conn:
+            product = conn.execute(
+                "SELECT id FROM products WHERE workspace_id = ? AND id = ?",
+                (workspace_id, sample["product_id"]),
+            ).fetchone()
+            if product is None:
+                raise StoreBrainServiceError("NOT_FOUND", "商品不存在。", status=404)
+            conn.execute(
+                """
+                INSERT INTO peer_samples(
+                    id, workspace_id, product_id, source_label, source_url,
+                    store_name, title, summary, price_fen, city,
+                    distance_meters, tags_json, quality_score, captured_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(workspace_id, product_id, source_url) DO UPDATE SET
+                    source_label = excluded.source_label,
+                    store_name = excluded.store_name,
+                    title = excluded.title,
+                    summary = excluded.summary,
+                    price_fen = excluded.price_fen,
+                    city = excluded.city,
+                    distance_meters = excluded.distance_meters,
+                    tags_json = excluded.tags_json,
+                    quality_score = excluded.quality_score,
+                    captured_at = excluded.captured_at
+                """,
+                (
+                    sample_id,
+                    workspace_id,
+                    sample["product_id"],
+                    sample["source_label"],
+                    sample["source_url"],
+                    sample["store_name"],
+                    sample["title"],
+                    sample["summary"],
+                    sample.get("price_fen"),
+                    sample.get("city"),
+                    sample.get("distance_meters"),
+                    json.dumps(sample["tags"], ensure_ascii=False),
+                    score,
+                    sample["captured_at"],
+                    created_at,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM peer_samples WHERE workspace_id = ? AND id = ?",
+                (workspace_id, sample_id),
+            ).fetchone()
+        return self._peer_sample_to_dict(row)
+
+    def list_peer_samples(
+        self,
+        workspace_id: str,
+        *,
+        product_id: str,
+        cursor: str | None,
+        limit: int,
+        city: str | None = None,
+        max_distance_meters: int | None = None,
+        max_price_fen: int | None = None,
+        min_price_fen: int | None = None,
+        query: str | None = None,
+    ) -> dict[str, Any]:
+        self.initialize()
+        clauses = ["workspace_id = ?", "product_id = ?"]
+        params: list[Any] = [workspace_id, product_id]
+        if cursor:
+            clauses.append("id > ?")
+            params.append(cursor)
+        if city:
+            clauses.append("city = ?")
+            params.append(city)
+        if max_distance_meters is not None:
+            clauses.append("distance_meters <= ?")
+            params.append(max_distance_meters)
+        if max_price_fen is not None:
+            clauses.append("price_fen <= ?")
+            params.append(max_price_fen)
+        if min_price_fen is not None:
+            clauses.append("price_fen >= ?")
+            params.append(min_price_fen)
+        if query:
+            clauses.append("(store_name LIKE ? OR title LIKE ? OR summary LIKE ?)")
+            params.extend([f"%{query}%"] * 3)
+        params.append(limit + 1)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM peer_samples
+                WHERE {' AND '.join(clauses)}
+                ORDER BY quality_score DESC, id LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        has_more = len(rows) > limit
+        items = [self._peer_sample_to_dict(row) for row in rows[:limit]]
+        return {
+            "items": items,
+            "nextCursor": items[-1]["id"] if has_more and items else None,
+        }
+
+    def save_peer_group(
+        self,
+        workspace_id: str,
+        *,
+        product_id: str,
+        name: str,
+        sample_ids: list[str],
+    ) -> dict[str, Any]:
+        self.initialize()
+        unique_ids = list(dict.fromkeys(sample_ids))
+        if not 2 <= len(unique_ids) <= 5:
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "同行样本组必须选择 2 到 5 个样本。", status=400
+            )
+        now = _iso_now()
+        group_id = f"peer_group_{uuid.uuid4().hex}"
+        placeholders = ",".join("?" for _ in unique_ids)
+        with self.database.transaction() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id FROM peer_samples
+                WHERE workspace_id = ? AND product_id = ? AND id IN ({placeholders})
+                """,
+                [workspace_id, product_id, *unique_ids],
+            ).fetchall()
+            if len(rows) != len(unique_ids):
+                raise StoreBrainServiceError(
+                    "INVALID_REQUEST", "同行样本不属于当前商品。", status=400
+                )
+            conn.execute(
+                """
+                INSERT INTO peer_groups(
+                    id, workspace_id, product_id, name, sample_ids_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    group_id,
+                    workspace_id,
+                    product_id,
+                    name,
+                    json.dumps(unique_ids),
+                    now,
+                    now,
+                ),
+            )
+        return {
+            "createdAt": now,
+            "id": group_id,
+            "name": name,
+            "productId": product_id,
+            "sampleIds": unique_ids,
+            "updatedAt": now,
+        }
+
+    def generate_peer_comparison(
+        self, workspace_id: str, peer_group_id: str
+    ) -> dict[str, Any]:
+        self.initialize()
+        created_at = _iso_now()
+        with self.database.transaction() as conn:
+            group = conn.execute(
+                "SELECT * FROM peer_groups WHERE workspace_id = ? AND id = ?",
+                (workspace_id, peer_group_id),
+            ).fetchone()
+            if group is None:
+                raise StoreBrainServiceError("NOT_FOUND", "同行样本组不存在。", status=404)
+            sample_ids = json.loads(group["sample_ids_json"])
+            if not 2 <= len(sample_ids) <= 5:
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION",
+                    "同行样本组必须包含 2 到 5 个样本。",
+                    status=409,
+                )
+            placeholders = ",".join("?" for _ in sample_ids)
+            samples = conn.execute(
+                f"SELECT * FROM peer_samples WHERE workspace_id = ? AND id IN ({placeholders})",
+                [workspace_id, *sample_ids],
+            ).fetchall()
+            product = conn.execute(
+                "SELECT * FROM products WHERE workspace_id = ? AND id = ?",
+                (workspace_id, group["product_id"]),
+            ).fetchone()
+            if product is None or len(samples) != len(sample_ids):
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "同行样本组数据不完整。", status=409
+                )
+            sample_payloads = [
+                {**dict(row), "tags": json.loads(row["tags_json"])}
+                for row in samples
+            ]
+            synthesized = synthesize_comparison(dict(product), sample_payloads)
+            comparison_id = f"peer_comparison_{uuid.uuid4().hex}"
+            conn.execute(
+                """
+                INSERT INTO peer_comparisons(
+                    id, workspace_id, peer_group_id, product_id, sample_count,
+                    median_peer_price_fen, common_tags_json, gap_summary_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    comparison_id,
+                    workspace_id,
+                    peer_group_id,
+                    group["product_id"],
+                    len(samples),
+                    synthesized["median_peer_price_fen"],
+                    json.dumps(synthesized["common_tags"], ensure_ascii=False),
+                    json.dumps(synthesized["gap_summary"], ensure_ascii=False),
+                    created_at,
+                ),
+            )
+        return {
+            "commonTags": synthesized["common_tags"],
+            "createdAt": created_at,
+            "gapSummary": synthesized["gap_summary"],
+            "id": comparison_id,
+            "medianPeerPriceFen": synthesized["median_peer_price_fen"],
+            "peerGroupId": peer_group_id,
+            "productId": group["product_id"],
+            "sampleCount": len(samples),
+        }
+
+    def create_optimization_plan(
+        self,
+        workspace_id: str,
+        *,
+        product_id: str,
+        fields: list[str],
+        diagnosis_ids: list[str],
+        peer_group_id: str | None,
+        cost_fen: int | None,
+        min_margin_rate: float,
+        strategy: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create a draft against an immutable snapshot of the current product."""
+        self.initialize()
+        now = _iso_now()
+        plan_id = f"plan_{uuid.uuid4().hex}"
+        strategy_value = _normalized_strategy(strategy)
+        with self.database.transaction() as conn:
+            product = conn.execute(
+                "SELECT * FROM products WHERE workspace_id = ? AND id = ?",
+                (workspace_id, product_id),
+            ).fetchone()
+            if product is None:
+                raise StoreBrainServiceError("NOT_FOUND", "商品不存在。", status=404)
+            if diagnosis_ids:
+                placeholders = ",".join("?" for _ in diagnosis_ids)
+                count = conn.execute(
+                    f"""
+                    SELECT COUNT(*) FROM product_diagnoses
+                    WHERE workspace_id = ? AND product_id = ?
+                      AND id IN ({placeholders})
+                    """,
+                    [workspace_id, product_id, *diagnosis_ids],
+                ).fetchone()[0]
+                if count != len(set(diagnosis_ids)):
+                    raise StoreBrainServiceError(
+                        "INVALID_REQUEST", "诊断依据与当前商品不匹配。", status=400
+                    )
+            if peer_group_id:
+                peer_group = conn.execute(
+                    """
+                    SELECT 1 FROM peer_groups
+                    WHERE workspace_id = ? AND id = ? AND product_id = ?
+                    """,
+                    (workspace_id, peer_group_id, product_id),
+                ).fetchone()
+                if peer_group is None:
+                    raise StoreBrainServiceError(
+                        "INVALID_REQUEST", "同行样本组与当前商品不匹配。", status=400
+                    )
+
+            baseline_content = self._product_to_dict(product)["content"]
+            baseline_values = {
+                "benefits": baseline_content["benefits"],
+                "cover": baseline_content["coverImageUrl"],
+                "description": baseline_content["description"],
+                "price": baseline_content["priceFen"],
+                "tags": baseline_content["tags"],
+                "title": baseline_content["title"],
+            }
+            changes = [
+                {
+                    "field": field,
+                    "proposed_value": baseline_values[field],
+                    "rationale": "",
+                    "source_evidence_ids": [],
+                }
+                for field in fields
+            ]
+            conn.execute(
+                """
+                INSERT INTO optimization_plans(
+                    id, workspace_id, product_id, peer_group_id, status,
+                    baseline_fingerprint, baseline_captured_at, baseline_content_json,
+                    changes_json, validation_json, cost_fen, min_margin_rate,
+                    target_metric, expected_direction, suggested_experiment_days,
+                    stop_condition, rollback_point, risk_note,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    plan_id,
+                    workspace_id,
+                    product_id,
+                    peer_group_id,
+                    product["content_fingerprint"],
+                    product["freshness_at"],
+                    json.dumps(baseline_content, ensure_ascii=False, sort_keys=True),
+                    json.dumps(changes, ensure_ascii=False, sort_keys=True),
+                    cost_fen,
+                    min_margin_rate,
+                    strategy_value["target_metric"],
+                    strategy_value["expected_direction"],
+                    strategy_value["suggested_experiment_days"],
+                    strategy_value["stop_condition"],
+                    strategy_value["rollback_point"],
+                    strategy_value["risk_note"],
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'plan.create', 'optimization_plan', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    plan_id,
+                    f"创建包含 {len(fields)} 个字段的优化草稿。",
+                    now,
+                ),
+            )
+            row = self._plan_row(conn, workspace_id, plan_id)
+        return self._plan_to_dict(row)
+
+    def get_optimization_plan(
+        self, workspace_id: str, plan_id: str
+    ) -> dict[str, Any]:
+        self.initialize()
+        with self.database.connection() as conn:
+            return self._plan_to_dict(self._plan_row(conn, workspace_id, plan_id))
+
+    def update_optimization_plan(
+        self,
+        workspace_id: str,
+        plan_id: str,
+        *,
+        changes: list[dict[str, Any]],
+        expected_updated_at: str,
+        cost_fen: int | None,
+        min_margin_rate: float | None,
+        cost_supplied: bool,
+        strategy: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self.initialize()
+        now = _iso_now()
+        with self.database.transaction() as conn:
+            row = self._plan_row(conn, workspace_id, plan_id)
+            if row["updated_at"] != expected_updated_at:
+                raise StoreBrainServiceError(
+                    "BASELINE_CONFLICT",
+                    "方案已被其他操作更新，请刷新后重试。",
+                    status=409,
+                )
+            if row["status"] not in {"draft", "needs_revision", "ready_for_approval"}:
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "当前方案不能再编辑。", status=409
+                )
+            next_cost = cost_fen if cost_supplied else row["cost_fen"]
+            next_margin = (
+                min_margin_rate
+                if min_margin_rate is not None
+                else row["min_margin_rate"]
+            )
+            current_strategy = {
+                "expected_direction": row["expected_direction"],
+                "risk_note": row["risk_note"],
+                "rollback_point": row["rollback_point"],
+                "stop_condition": row["stop_condition"],
+                "suggested_experiment_days": row["suggested_experiment_days"],
+                "target_metric": row["target_metric"],
+            }
+            strategy_value = _normalized_strategy(strategy, current_strategy)
+            conn.execute(
+                """
+                UPDATE optimization_plans
+                SET changes_json = ?, validation_json = '[]', cost_fen = ?,
+                    min_margin_rate = ?, target_metric = ?, expected_direction = ?,
+                    suggested_experiment_days = ?, stop_condition = ?,
+                    rollback_point = ?, risk_note = ?, status = 'draft', updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    json.dumps(changes, ensure_ascii=False, sort_keys=True),
+                    next_cost,
+                    next_margin,
+                    strategy_value["target_metric"],
+                    strategy_value["expected_direction"],
+                    strategy_value["suggested_experiment_days"],
+                    strategy_value["stop_condition"],
+                    strategy_value["rollback_point"],
+                    strategy_value["risk_note"],
+                    now,
+                    workspace_id,
+                    plan_id,
+                ),
+            )
+            updated = self._plan_row(conn, workspace_id, plan_id)
+        return self._plan_to_dict(updated)
+
+    def validate_optimization_plan(
+        self, workspace_id: str, plan_id: str
+    ) -> dict[str, Any]:
+        self.initialize()
+        now = _iso_now()
+        with self.database.transaction() as conn:
+            row = self._plan_row(conn, workspace_id, plan_id)
+            if row["status"] not in {"draft", "needs_revision", "ready_for_approval"}:
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "当前方案不能执行校验。", status=409
+                )
+            findings = validate_changes(
+                json.loads(row["changes_json"]),
+                baseline=json.loads(row["baseline_content_json"]),
+                cost_fen=row["cost_fen"],
+                min_margin_rate=row["min_margin_rate"],
+            )
+            status = (
+                "needs_revision"
+                if any(finding["severity"] == "error" for finding in findings)
+                else "ready_for_approval"
+            )
+            conn.execute(
+                """
+                UPDATE optimization_plans
+                SET validation_json = ?, status = ?, updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    json.dumps(findings, ensure_ascii=False, sort_keys=True),
+                    status,
+                    now,
+                    workspace_id,
+                    plan_id,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'plan.validate', 'optimization_plan', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    plan_id,
+                    f"方案校验完成：{status}。",
+                    now,
+                ),
+            )
+            updated = self._plan_row(conn, workspace_id, plan_id)
+        return self._plan_to_dict(updated)
+
+    def create_generated_asset_task(
+        self,
+        workspace_id: str,
+        *,
+        plan_id: str,
+        prompt: str,
+        model_ref: str,
+        aspect_ratio: str,
+        count: int,
+        credit_confirmed: bool,
+    ) -> dict[str, Any]:
+        if not credit_confirmed:
+            raise StoreBrainServiceError(
+                "APPROVAL_REQUIRED",
+                "提交即梦前必须明确确认本次任务会消耗积分。",
+                status=409,
+            )
+        self.initialize()
+        task_id = f"asset_task_{uuid.uuid4().hex}"
+        created_at = _iso_now()
+        with self.database.transaction() as conn:
+            self._plan_row(conn, workspace_id, plan_id)
+            conn.execute(
+                """
+                INSERT INTO generated_asset_tasks(
+                    id, workspace_id, plan_id, provider, model_ref, prompt,
+                    aspect_ratio, generate_count, status, output_asset_ids_json,
+                    created_at
+                ) VALUES (?, ?, ?, 'dreamina_cli', ?, ?, ?, ?, 'queued', '[]', ?)
+                """,
+                (
+                    task_id,
+                    workspace_id,
+                    plan_id,
+                    model_ref,
+                    prompt,
+                    aspect_ratio,
+                    count,
+                    created_at,
+                ),
+            )
+        try:
+            result = self.dreamina.submit_text_to_image(
+                prompt=prompt,
+                model_ref=model_ref,
+                aspect_ratio=aspect_ratio,
+                count=count,
+            )
+            status = "succeeded" if result["gen_status"] == "success" else "submitted"
+            completed_at = _iso_now() if status == "succeeded" else None
+            with self.database.transaction() as conn:
+                conn.execute(
+                    """
+                    UPDATE generated_asset_tasks
+                    SET status = ?, submit_id = ?, completed_at = ?
+                    WHERE workspace_id = ? AND id = ?
+                    """,
+                    (status, result["submit_id"], completed_at, workspace_id, task_id),
+                )
+        except DreaminaAdapterError as error:
+            with self.database.transaction() as conn:
+                conn.execute(
+                    """
+                    UPDATE generated_asset_tasks
+                    SET status = 'failed', error_code = ?, error_message = ?, completed_at = ?
+                    WHERE workspace_id = ? AND id = ?
+                    """,
+                    (error.code, str(error), _iso_now(), workspace_id, task_id),
+                )
+            public_code = (
+                "DREAMINA_CAPABILITY_UNAVAILABLE"
+                if error.code in {"DREAMINA_UNAVAILABLE", "DREAMINA_MODEL_UNSUPPORTED"}
+                else "DREAMINA_SUBMISSION_FAILED"
+            )
+            raise StoreBrainServiceError(
+                public_code, str(error), status=503, retryable=True
+            ) from None
+        return self.get_generated_asset_task(workspace_id, task_id, refresh=False)
+
+    def get_generated_asset_task(
+        self, workspace_id: str, task_id: str, *, refresh: bool = True
+    ) -> dict[str, Any]:
+        self.initialize()
+        with self.database.connection() as conn:
+            row = self._asset_task_row(conn, workspace_id, task_id)
+        if refresh and row["status"] in {"submitted", "running"} and row["submit_id"]:
+            try:
+                result = self.dreamina.query_result(row["submit_id"])
+                status = {
+                    "fail": "failed",
+                    "querying": "running",
+                    "success": "succeeded",
+                }[result["gen_status"]]
+                outputs = result.get("outputs") or []
+                output_ids = [
+                    "asset_"
+                    + hashlib.sha256(
+                        json.dumps(output, ensure_ascii=False, sort_keys=True).encode()
+                    ).hexdigest()[:24]
+                    for output in outputs
+                ]
+                completed_at = _iso_now() if status in {"succeeded", "failed"} else None
+                with self.database.transaction() as conn:
+                    conn.execute(
+                        """
+                        UPDATE generated_asset_tasks
+                        SET status = ?, output_asset_ids_json = ?, error_code = ?,
+                            error_message = ?, completed_at = ?
+                        WHERE workspace_id = ? AND id = ?
+                        """,
+                        (
+                            status,
+                            json.dumps(output_ids),
+                            "DREAMINA_GENERATION_FAILED" if status == "failed" else None,
+                            str(result.get("fail_reason") or "")[:500] or None,
+                            completed_at,
+                            workspace_id,
+                            task_id,
+                        ),
+                    )
+                    row = self._asset_task_row(conn, workspace_id, task_id)
+            except DreaminaAdapterError as error:
+                public_code = (
+                    "DREAMINA_CAPABILITY_UNAVAILABLE"
+                    if error.code == "DREAMINA_UNAVAILABLE"
+                    else "DREAMINA_SUBMISSION_FAILED"
+                )
+                raise StoreBrainServiceError(
+                    public_code, str(error), status=503, retryable=True
+                ) from None
+        return self._asset_task_to_dict(row)
+
+    def submit_optimization_plan(
+        self, workspace_id: str, plan_id: str
+    ) -> dict[str, Any]:
+        validated = self.validate_optimization_plan(workspace_id, plan_id)
+        if validated["status"] != "ready_for_approval":
+            raise StoreBrainServiceError(
+                "VALIDATION_FAILED", "方案仍有必须修改的校验问题。", status=409
+            )
+        now = _iso_now()
+        expires_at = (datetime.now(UTC) + timedelta(hours=24)).isoformat().replace(
+            "+00:00", "Z"
+        )
+        with self.database.transaction() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM approvals
+                WHERE workspace_id = ? AND plan_id = ? AND status IN ('pending', 'approved')
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (workspace_id, plan_id),
+            ).fetchone()
+            if existing is not None:
+                return self._approval_to_dict(existing)
+            plan = self._plan_row(conn, workspace_id, plan_id)
+            approval_id = f"approval_{uuid.uuid4().hex}"
+            conn.execute(
+                """
+                INSERT INTO approvals(
+                    id, workspace_id, plan_id, status, expected_plan_fingerprint,
+                    expires_at, created_at
+                ) VALUES (?, ?, ?, 'pending', ?, ?, ?)
+                """,
+                (
+                    approval_id,
+                    workspace_id,
+                    plan_id,
+                    plan["baseline_fingerprint"],
+                    expires_at,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE optimization_plans SET status = 'pending_approval', updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (now, workspace_id, plan_id),
+            )
+            row = self._approval_row(conn, workspace_id, approval_id)
+        return self._approval_to_dict(row)
+
+    def list_approvals(
+        self,
+        workspace_id: str,
+        *,
+        cursor: str | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        self.initialize()
+        parameters: list[Any] = [workspace_id]
+        condition = ""
+        if cursor:
+            cursor_row = self.database.fetchone(
+                "SELECT created_at FROM approvals WHERE workspace_id = ? AND id = ?",
+                (workspace_id, cursor),
+            )
+            if cursor_row:
+                condition = " AND created_at < ?"
+                parameters.append(cursor_row["created_at"])
+        parameters.append(limit + 1)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM approvals
+                WHERE workspace_id = ?{condition}
+                ORDER BY created_at DESC, id DESC LIMIT ?
+                """,
+                parameters,
+            ).fetchall()
+        return {
+            "items": [self._approval_to_dict(row) for row in rows[:limit]],
+            "nextCursor": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
+
+    def get_approval(self, workspace_id: str, approval_id: str) -> dict[str, Any]:
+        self.initialize()
+        with self.database.connection() as conn:
+            return self._approval_to_dict(
+                self._approval_row(conn, workspace_id, approval_id)
+            )
+
+    def decide_approval(
+        self,
+        workspace_id: str,
+        approval_id: str,
+        *,
+        decision: str,
+        expected_plan_fingerprint: str,
+        confirmed: bool,
+        note: str | None,
+    ) -> dict[str, Any]:
+        self.initialize()
+        now = _iso_now()
+        with self.database.transaction() as conn:
+            approval = self._approval_row(conn, workspace_id, approval_id)
+            if approval["status"] != "pending":
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "审批已处理，不能重复决定。", status=409
+                )
+            if datetime.now(UTC) > _parse_datetime(approval["expires_at"]):
+                conn.execute(
+                    "UPDATE approvals SET status = 'expired' WHERE workspace_id = ? AND id = ?",
+                    (workspace_id, approval_id),
+                )
+                raise StoreBrainServiceError(
+                    "APPROVAL_EXPIRED", "审批已过期，请重新提交。", status=409
+                )
+            plan = self._plan_row(conn, workspace_id, approval["plan_id"])
+            if (
+                expected_plan_fingerprint != approval["expected_plan_fingerprint"]
+                or expected_plan_fingerprint != plan["baseline_fingerprint"]
+            ):
+                raise StoreBrainServiceError(
+                    "BASELINE_CONFLICT", "审批绑定的商品基线不一致。", status=409
+                )
+            if decision == "approve":
+                if not confirmed:
+                    raise StoreBrainServiceError(
+                        "APPROVAL_REQUIRED", "必须明确勾选审批确认。", status=409
+                    )
+                product = conn.execute(
+                    "SELECT content_fingerprint FROM products WHERE workspace_id = ? AND id = ?",
+                    (workspace_id, plan["product_id"]),
+                ).fetchone()
+                if (
+                    product is None
+                    or product["content_fingerprint"] != plan["baseline_fingerprint"]
+                ):
+                    raise StoreBrainServiceError(
+                        "BASELINE_CONFLICT",
+                        "线上商品已变化，请重新同步并生成方案。",
+                        status=409,
+                    )
+                approval_status = "approved"
+                plan_status = "approved"
+                approved_at = now
+            elif decision in {"reject", "request_revision"}:
+                if not str(note or "").strip():
+                    raise StoreBrainServiceError(
+                        "INVALID_REQUEST", "驳回或请求修改时必须填写原因。", status=400
+                    )
+                approval_status = "rejected"
+                plan_status = "rejected" if decision == "reject" else "draft"
+                approved_at = None
+            else:
+                raise StoreBrainServiceError(
+                    "INVALID_REQUEST", "不支持的审批决定。", status=400
+                )
+            conn.execute(
+                """
+                UPDATE approvals
+                SET status = ?, reviewer_note = ?, approved_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    approval_status,
+                    str(note or "").strip() or None,
+                    approved_at,
+                    workspace_id,
+                    approval_id,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE optimization_plans SET status = ?, updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (plan_status, now, workspace_id, plan["id"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, ?, 'approval', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    f"approval.{decision}",
+                    approval_id,
+                    f"审批决定：{decision}。",
+                    now,
+                ),
+            )
+            row = self._approval_row(conn, workspace_id, approval_id)
+        return self._approval_to_dict(row)
+
+    def prepare_plan_execution(
+        self, workspace_id: str, plan_id: str
+    ) -> dict[str, Any]:
+        """Return a short-lived plaintext grant once; only its digest is persisted."""
+        self.initialize()
+        now = datetime.now(UTC)
+        expires_at = now + timedelta(minutes=5)
+        token = secrets.token_urlsafe(48)
+        token_digest = hashlib.sha256(token.encode()).hexdigest()
+        with self.database.transaction() as conn:
+            plan = self._plan_row(conn, workspace_id, plan_id)
+            if plan["status"] != "approved":
+                raise StoreBrainServiceError(
+                    "APPROVAL_REQUIRED", "方案尚未通过审批。", status=409
+                )
+            approval = conn.execute(
+                """
+                SELECT * FROM approvals
+                WHERE workspace_id = ? AND plan_id = ? AND status = 'approved'
+                ORDER BY approved_at DESC LIMIT 1
+                """,
+                (workspace_id, plan_id),
+            ).fetchone()
+            if approval is None:
+                raise StoreBrainServiceError(
+                    "APPROVAL_REQUIRED", "没有可用的批准记录。", status=409
+                )
+            product = conn.execute(
+                "SELECT * FROM products WHERE workspace_id = ? AND id = ?",
+                (workspace_id, plan["product_id"]),
+            ).fetchone()
+            if (
+                product is None
+                or product["content_fingerprint"] != plan["baseline_fingerprint"]
+            ):
+                raise StoreBrainServiceError(
+                    "BASELINE_CONFLICT", "执行前发现线上商品已变化。", status=409
+                )
+            changes = json.loads(plan["changes_json"])
+            if not changes or any(change["field"] != "title" for change in changes):
+                raise StoreBrainServiceError(
+                    "CAPABILITY_NOT_ALLOWED",
+                    "真实写入当前只开放单个低风险标题字段。",
+                    status=403,
+                )
+            idempotency_key = hashlib.sha256(
+                f"{workspace_id}:{approval['id']}:{plan['baseline_fingerprint']}".encode()
+            ).hexdigest()
+            execution = conn.execute(
+                """
+                SELECT * FROM plan_executions
+                WHERE workspace_id = ? AND idempotency_key = ?
+                """,
+                (workspace_id, idempotency_key),
+            ).fetchone()
+            if execution is None:
+                execution_id = f"execution_{uuid.uuid4().hex}"
+                field_results = [
+                    {
+                        "error_code": None,
+                        "field": change["field"],
+                        "status": "pending",
+                        "verified_at": None,
+                    }
+                    for change in changes
+                ]
+                conn.execute(
+                    """
+                    INSERT INTO plan_executions(
+                        id, workspace_id, plan_id, approval_id, idempotency_key,
+                        baseline_fingerprint, status, field_results_json,
+                        rollback_snapshot_json, rollback_of_execution_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)
+                    """,
+                    (
+                        execution_id,
+                        workspace_id,
+                        plan_id,
+                        approval["id"],
+                        idempotency_key,
+                        plan["baseline_fingerprint"],
+                        json.dumps(field_results, ensure_ascii=False),
+                        plan["baseline_content_json"],
+                        plan["source_execution_id"]
+                        if plan["source_kind"] == "rollback"
+                        else None,
+                        now.isoformat().replace("+00:00", "Z"),
+                    ),
+                )
+                execution = self._execution_row(conn, workspace_id, execution_id)
+            elif execution["status"] != "queued":
+                raise StoreBrainServiceError(
+                    "EXECUTION_ALREADY_STARTED", "执行任务已经启动。", status=409
+                )
+            conn.execute(
+                """
+                UPDATE approvals SET token_digest = ?, token_expires_at = ?
+                WHERE workspace_id = ? AND id = ? AND status = 'approved'
+                """,
+                (
+                    token_digest,
+                    expires_at.isoformat().replace("+00:00", "Z"),
+                    workspace_id,
+                    approval["id"],
+                ),
+            )
+            prepared = self._execution_to_dict(execution)
+            plan_value = self._plan_to_dict(plan)
+            prepared["authorization"] = {
+                "approvalId": approval["id"],
+                "baseline": plan_value["baseline"],
+                "changes": plan_value["changes"],
+                "executionId": execution["id"],
+                "expiresAt": expires_at.isoformat().replace("+00:00", "Z"),
+                "idempotencyKey": idempotency_key,
+                "platformProductId": product["platform_product_id"],
+                "token": token,
+            }
+        return prepared
+
+    def authorize_plan_execution(
+        self,
+        workspace_id: str,
+        execution_id: str,
+        *,
+        authorization_token: str,
+        approval_id: str,
+        baseline_fingerprint: str,
+        idempotency_key: str,
+        platform_product_id: str,
+        changes: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Atomically consume a short-lived grant immediately before platform I/O."""
+        self.initialize()
+        now = datetime.now(UTC)
+        with self.database.transaction() as conn:
+            execution = self._execution_row(conn, workspace_id, execution_id)
+            approval = self._approval_row(
+                conn, workspace_id, execution["approval_id"]
+            )
+            if execution["status"] != "queued" or approval["status"] != "approved":
+                raise StoreBrainServiceError(
+                    "EXECUTION_ALREADY_STARTED", "执行授权已使用。", status=409
+                )
+            expires_at = _parse_datetime(approval["token_expires_at"] or "")
+            if now > expires_at:
+                conn.execute(
+                    "UPDATE approvals SET status = 'expired' WHERE workspace_id = ? AND id = ?",
+                    (workspace_id, approval["id"]),
+                )
+                raise StoreBrainServiceError(
+                    "APPROVAL_EXPIRED", "一次性执行授权已过期。", status=409
+                )
+            supplied_digest = hashlib.sha256(authorization_token.encode()).hexdigest()
+            if not secrets.compare_digest(
+                supplied_digest, str(approval["token_digest"] or "")
+            ):
+                raise StoreBrainServiceError(
+                    "APPROVAL_REQUIRED", "一次性执行授权无效。", status=403
+                )
+            if approval_id != approval["id"]:
+                raise StoreBrainServiceError(
+                    "APPROVAL_REQUIRED", "执行授权与审批记录不匹配。", status=403
+                )
+            if (
+                baseline_fingerprint != execution["baseline_fingerprint"]
+                or idempotency_key != execution["idempotency_key"]
+            ):
+                raise StoreBrainServiceError(
+                    "INVALID_REQUEST", "执行授权绑定信息不匹配。", status=400
+                )
+            plan = self._plan_row(conn, workspace_id, execution["plan_id"])
+            product = conn.execute(
+                "SELECT * FROM products WHERE workspace_id = ? AND id = ?",
+                (workspace_id, plan["product_id"]),
+            ).fetchone()
+            expected_changes = [
+                {
+                    "field": item["field"],
+                    "proposed_value": item["proposed_value"],
+                }
+                for item in json.loads(plan["changes_json"])
+            ]
+            normalized_changes = [
+                {
+                    "field": item.get("field"),
+                    "proposed_value": item.get("proposed_value"),
+                }
+                for item in changes
+            ]
+            if (
+                product is None
+                or product["platform_product_id"] != platform_product_id
+                or expected_changes != normalized_changes
+            ):
+                raise StoreBrainServiceError(
+                    "INVALID_REQUEST", "执行授权商品或变更内容不匹配。", status=400
+                )
+            conn.execute(
+                "UPDATE plan_executions SET status = 'running' WHERE workspace_id = ? AND id = ?",
+                (workspace_id, execution_id),
+            )
+            conn.execute(
+                "UPDATE approvals SET status = 'consumed' WHERE workspace_id = ? AND id = ?",
+                (workspace_id, approval["id"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'execution.authorized', 'plan_execution', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    execution_id,
+                    "一次性授权已在平台写入前核销。",
+                    now.isoformat().replace("+00:00", "Z"),
+                ),
+            )
+            updated = self._execution_row(conn, workspace_id, execution_id)
+        return self._execution_to_dict(updated)
+
+    def verify_plan_execution(
+        self,
+        workspace_id: str,
+        execution_id: str,
+        *,
+        authorization_token: str,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        self.initialize()
+        now = datetime.now(UTC)
+        with self.database.transaction() as conn:
+            execution = self._execution_row(conn, workspace_id, execution_id)
+            approval = self._approval_row(
+                conn, workspace_id, execution["approval_id"]
+            )
+            if execution["status"] == "queued" and approval["status"] == "approved":
+                raise StoreBrainServiceError(
+                    "EXECUTION_NOT_AUTHORIZED",
+                    "执行授权尚未在平台写入前核销。",
+                    status=409,
+                )
+            if execution["status"] != "running" or approval["status"] != "consumed":
+                raise StoreBrainServiceError(
+                    "EXECUTION_ALREADY_STARTED", "执行授权已使用。", status=409
+                )
+            supplied_digest = hashlib.sha256(authorization_token.encode()).hexdigest()
+            if not secrets.compare_digest(
+                supplied_digest, str(approval["token_digest"] or "")
+            ):
+                raise StoreBrainServiceError(
+                    "APPROVAL_REQUIRED", "一次性执行授权无效。", status=403
+                )
+            if (
+                result.get("execution_id") != execution_id
+                or result.get("idempotency_key") != execution["idempotency_key"]
+                or result.get("baseline_fingerprint")
+                != execution["baseline_fingerprint"]
+            ):
+                raise StoreBrainServiceError(
+                    "INVALID_REQUEST", "执行结果绑定信息不匹配。", status=400
+                )
+            plan = self._plan_row(conn, workspace_id, execution["plan_id"])
+            attempted = {item["field"] for item in json.loads(plan["changes_json"])}
+            field_results = result.get("field_results") or []
+            if {item.get("field") for item in field_results} != attempted:
+                raise StoreBrainServiceError(
+                    "INVALID_REQUEST", "逐字段执行结果不完整。", status=400
+                )
+            statuses = {item.get("status") for item in field_results}
+            if not statuses <= {"succeeded", "failed", "skipped", "unknown"}:
+                raise StoreBrainServiceError(
+                    "INVALID_REQUEST", "逐字段执行状态不受支持。", status=400
+                )
+            final_status = (
+                "succeeded"
+                if statuses == {"succeeded"}
+                else "partial"
+                if "succeeded" in statuses
+                else "verification_unknown"
+                if "unknown" in statuses
+                else "failed"
+            )
+            completed_at = now.isoformat().replace("+00:00", "Z")
+            post_content = result.get("post_write_content")
+            if final_status in {"succeeded", "partial"} and not isinstance(
+                post_content, dict
+            ):
+                raise StoreBrainServiceError(
+                    "EXECUTION_VERIFICATION_UNKNOWN",
+                    "执行后没有重新读取到线上商品内容。",
+                    status=409,
+                )
+            conn.execute(
+                """
+                UPDATE plan_executions
+                SET status = ?, field_results_json = ?, post_write_content_json = ?,
+                    completed_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    final_status,
+                    json.dumps(field_results, ensure_ascii=False, sort_keys=True),
+                    json.dumps(post_content, ensure_ascii=False, sort_keys=True)
+                    if post_content
+                    else None,
+                    completed_at,
+                    workspace_id,
+                    execution_id,
+                ),
+            )
+            next_plan_status = (
+                "executed" if final_status == "succeeded" else "partially_failed"
+            )
+            conn.execute(
+                "UPDATE optimization_plans SET status = ?, updated_at = ? WHERE workspace_id = ? AND id = ?",
+                (next_plan_status, completed_at, workspace_id, plan["id"]),
+            )
+            if post_content:
+                fingerprint = _content_fingerprint(post_content)
+                conn.execute(
+                    """
+                    UPDATE products SET title = ?, description = ?, cover_image_url = ?,
+                        tags_json = ?, benefits_json = ?, price_fen = ?,
+                        content_fingerprint = ?, freshness_at = ?, updated_at = ?
+                    WHERE workspace_id = ? AND id = ?
+                    """,
+                    (
+                        post_content["title"],
+                        post_content["description"],
+                        post_content.get("coverImageUrl"),
+                        json.dumps(post_content["tags"], ensure_ascii=False),
+                        json.dumps(post_content["benefits"], ensure_ascii=False),
+                        post_content["priceFen"],
+                        fingerprint,
+                        completed_at,
+                        completed_at,
+                        workspace_id,
+                        plan["product_id"],
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO product_versions(
+                        id, workspace_id, product_id, fingerprint, content_json, captured_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        f"version_{uuid.uuid4().hex}",
+                        workspace_id,
+                        plan["product_id"],
+                        fingerprint,
+                        json.dumps(post_content, ensure_ascii=False, sort_keys=True),
+                        completed_at,
+                    ),
+                )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'execution.verify', 'plan_execution', ?, ?, ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    execution_id,
+                    "success" if final_status == "succeeded" else "failure",
+                    f"逐字段重读验证结果：{final_status}。",
+                    completed_at,
+                ),
+            )
+            updated = self._execution_row(conn, workspace_id, execution_id)
+        return self._execution_to_dict(updated)
+
+    def get_plan_execution(
+        self, workspace_id: str, execution_id: str
+    ) -> dict[str, Any]:
+        self.initialize()
+        with self.database.connection() as conn:
+            return self._execution_to_dict(
+                self._execution_row(conn, workspace_id, execution_id)
+            )
+
+    def create_rollback_plan(
+        self, workspace_id: str, execution_id: str
+    ) -> dict[str, Any]:
+        self.initialize()
+        now = _iso_now()
+        with self.database.transaction() as conn:
+            execution = self._execution_row(conn, workspace_id, execution_id)
+            if execution["status"] not in {"succeeded", "partial"}:
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "当前执行不能创建回滚。", status=409
+                )
+            original = json.loads(execution["rollback_snapshot_json"])
+            current = json.loads(execution["post_write_content_json"] or "null")
+            if not current:
+                raise StoreBrainServiceError(
+                    "EXECUTION_VERIFICATION_UNKNOWN", "缺少已验证的线上版本。", status=409
+                )
+            source_plan = self._plan_row(conn, workspace_id, execution["plan_id"])
+            source_changes = json.loads(source_plan["changes_json"])
+            changes = []
+            baseline_keys = {
+                "benefits": "benefits",
+                "cover": "coverImageUrl",
+                "description": "description",
+                "price": "priceFen",
+                "tags": "tags",
+                "title": "title",
+            }
+            for change in source_changes:
+                field = change["field"]
+                changes.append(
+                    {
+                        "field": field,
+                        "proposed_value": original[baseline_keys[field]],
+                        "rationale": f"恢复执行 {execution_id} 前的已验证快照",
+                        "source_evidence_ids": [],
+                    }
+                )
+            plan_id = f"plan_{uuid.uuid4().hex}"
+            approval_id = f"approval_{uuid.uuid4().hex}"
+            baseline_fingerprint = _content_fingerprint(current)
+            findings = [
+                {
+                    "code": "READY",
+                    "field": None,
+                    "message": "回滚内容来自执行前快照，仍需重新审批。",
+                    "severity": "info",
+                }
+            ]
+            conn.execute(
+                """
+                INSERT INTO optimization_plans(
+                    id, workspace_id, product_id, status, baseline_fingerprint,
+                    baseline_captured_at, baseline_content_json, changes_json,
+                    validation_json, cost_fen, min_margin_rate, target_metric,
+                    expected_direction, suggested_experiment_days, stop_condition,
+                    rollback_point, risk_note, source_execution_id, source_kind,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'rollback', ?, ?)
+                """,
+                (
+                    plan_id,
+                    workspace_id,
+                    source_plan["product_id"],
+                    baseline_fingerprint,
+                    now,
+                    json.dumps(current, ensure_ascii=False, sort_keys=True),
+                    json.dumps(changes, ensure_ascii=False, sort_keys=True),
+                    json.dumps(findings, ensure_ascii=False, sort_keys=True),
+                    source_plan["cost_fen"],
+                    source_plan["min_margin_rate"],
+                    source_plan["target_metric"],
+                    source_plan["expected_direction"],
+                    source_plan["suggested_experiment_days"],
+                    source_plan["stop_condition"],
+                    source_plan["rollback_point"],
+                    source_plan["risk_note"],
+                    execution_id,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO approvals(
+                    id, workspace_id, plan_id, status,
+                    expected_plan_fingerprint, reviewer_note, expires_at, created_at
+                ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)
+                """,
+                (
+                    approval_id,
+                    workspace_id,
+                    plan_id,
+                    baseline_fingerprint,
+                    f"回滚执行 {execution_id}",
+                    (datetime.now(UTC) + timedelta(hours=24))
+                    .isoformat()
+                    .replace("+00:00", "Z"),
+                    now,
+                ),
+            )
+            row = self._plan_row(conn, workspace_id, plan_id)
+        return self._plan_to_dict(row)
+
+    def create_retry_plan(
+        self, workspace_id: str, execution_id: str
+    ) -> dict[str, Any]:
+        """Create one new approval containing only fields not verified successful."""
+        self.initialize()
+        now = _iso_now()
+        with self.database.transaction() as conn:
+            execution = self._execution_row(conn, workspace_id, execution_id)
+            if execution["status"] not in {"failed", "partial", "verification_unknown"}:
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "当前执行没有可重试字段。", status=409
+                )
+            existing = conn.execute(
+                """
+                SELECT * FROM optimization_plans
+                WHERE workspace_id = ? AND source_execution_id = ? AND source_kind = 'retry'
+                LIMIT 1
+                """,
+                (workspace_id, execution_id),
+            ).fetchone()
+            if existing is not None:
+                return self._plan_to_dict(existing)
+            failed_fields = {
+                item["field"]
+                for item in json.loads(execution["field_results_json"])
+                if item["status"] != "succeeded"
+            }
+            source_plan = self._plan_row(conn, workspace_id, execution["plan_id"])
+            changes = [
+                item
+                for item in json.loads(source_plan["changes_json"])
+                if item["field"] in failed_fields
+            ]
+            if not changes:
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "没有未成功字段可重试。", status=409
+                )
+            product = conn.execute(
+                "SELECT * FROM products WHERE workspace_id = ? AND id = ?",
+                (workspace_id, source_plan["product_id"]),
+            ).fetchone()
+            if product is None:
+                raise StoreBrainServiceError("NOT_FOUND", "商品不存在。", status=404)
+            baseline = self._product_to_dict(product)["content"]
+            plan_id = f"plan_{uuid.uuid4().hex}"
+            approval_id = f"approval_{uuid.uuid4().hex}"
+            findings = [
+                {
+                    "code": "READY",
+                    "field": None,
+                    "message": "仅重试上次未成功字段，仍需重新审批。",
+                    "severity": "info",
+                }
+            ]
+            conn.execute(
+                """
+                INSERT INTO optimization_plans(
+                    id, workspace_id, product_id, peer_group_id, status,
+                    baseline_fingerprint, baseline_captured_at, baseline_content_json,
+                    changes_json, validation_json, cost_fen, min_margin_rate,
+                    target_metric, expected_direction, suggested_experiment_days,
+                    stop_condition, rollback_point, risk_note,
+                    source_execution_id, source_kind, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'retry', ?, ?)
+                """,
+                (
+                    plan_id,
+                    workspace_id,
+                    source_plan["product_id"],
+                    source_plan["peer_group_id"],
+                    product["content_fingerprint"],
+                    product["freshness_at"],
+                    json.dumps(baseline, ensure_ascii=False, sort_keys=True),
+                    json.dumps(changes, ensure_ascii=False, sort_keys=True),
+                    json.dumps(findings, ensure_ascii=False, sort_keys=True),
+                    source_plan["cost_fen"],
+                    source_plan["min_margin_rate"],
+                    source_plan["target_metric"],
+                    source_plan["expected_direction"],
+                    source_plan["suggested_experiment_days"],
+                    source_plan["stop_condition"],
+                    source_plan["rollback_point"],
+                    source_plan["risk_note"],
+                    execution_id,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO approvals(
+                    id, workspace_id, plan_id, status,
+                    expected_plan_fingerprint, reviewer_note, expires_at, created_at
+                ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)
+                """,
+                (
+                    approval_id,
+                    workspace_id,
+                    plan_id,
+                    product["content_fingerprint"],
+                    f"重试执行 {execution_id} 的未成功字段",
+                    (datetime.now(UTC) + timedelta(hours=24))
+                    .isoformat()
+                    .replace("+00:00", "Z"),
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'execution.retry.request', 'plan_execution', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    execution_id,
+                    f"为 {len(changes)} 个未成功字段创建新的人工审批。",
+                    now,
+                ),
+            )
+            created = self._plan_row(conn, workspace_id, plan_id)
+        return self._plan_to_dict(created)
+
+    def verify_manual_execution(
+        self,
+        workspace_id: str,
+        execution_id: str,
+        *,
+        platform_product_id: str,
+        content: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Close an operator-handled task only after a fresh allowlisted platform read."""
+        self.initialize()
+        now = _iso_now()
+        with self.database.transaction() as conn:
+            execution = self._execution_row(conn, workspace_id, execution_id)
+            if execution["status"] not in {"failed", "partial", "verification_unknown"}:
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "当前执行不需要人工重读。", status=409
+                )
+            plan = self._plan_row(conn, workspace_id, execution["plan_id"])
+            product = conn.execute(
+                "SELECT * FROM products WHERE workspace_id = ? AND id = ?",
+                (workspace_id, plan["product_id"]),
+            ).fetchone()
+            if product is None or product["platform_product_id"] != platform_product_id:
+                raise StoreBrainServiceError(
+                    "INVALID_REQUEST", "重读商品与执行任务不匹配。", status=400
+                )
+            content_keys = {
+                "benefits": "benefits",
+                "cover": "coverImageUrl",
+                "description": "description",
+                "price": "priceFen",
+                "tags": "tags",
+                "title": "title",
+            }
+            changes = json.loads(plan["changes_json"])
+            mismatched = [
+                item["field"]
+                for item in changes
+                if content.get(content_keys[item["field"]]) != item["proposed_value"]
+            ]
+            if mismatched:
+                raise StoreBrainServiceError(
+                    "EXECUTION_VERIFICATION_UNKNOWN",
+                    f"线上重读仍未匹配已批准字段：{', '.join(mismatched)}。",
+                    status=409,
+                )
+            field_results = [
+                {
+                    "error_code": None,
+                    "field": item["field"],
+                    "status": "succeeded",
+                    "verified_at": now,
+                }
+                for item in changes
+            ]
+            fingerprint = _content_fingerprint(content)
+            conn.execute(
+                """
+                UPDATE plan_executions
+                SET status = 'succeeded', field_results_json = ?,
+                    post_write_content_json = ?, completed_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    json.dumps(field_results, ensure_ascii=False, sort_keys=True),
+                    json.dumps(content, ensure_ascii=False, sort_keys=True),
+                    now,
+                    workspace_id,
+                    execution_id,
+                ),
+            )
+            conn.execute(
+                "UPDATE optimization_plans SET status = 'executed', updated_at = ? WHERE workspace_id = ? AND id = ?",
+                (now, workspace_id, plan["id"]),
+            )
+            conn.execute(
+                """
+                UPDATE products SET title = ?, description = ?, cover_image_url = ?,
+                    tags_json = ?, benefits_json = ?, price_fen = ?,
+                    content_fingerprint = ?, freshness_at = ?, updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    content["title"],
+                    content["description"],
+                    content.get("coverImageUrl"),
+                    json.dumps(content["tags"], ensure_ascii=False),
+                    json.dumps(content["benefits"], ensure_ascii=False),
+                    content["priceFen"],
+                    fingerprint,
+                    now,
+                    now,
+                    workspace_id,
+                    plan["product_id"],
+                ),
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO product_versions(
+                    id, workspace_id, product_id, fingerprint, content_json, captured_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"version_{uuid.uuid4().hex}",
+                    workspace_id,
+                    plan["product_id"],
+                    fingerprint,
+                    json.dumps(content, ensure_ascii=False, sort_keys=True),
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'execution.manual_verify', 'plan_execution', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    execution_id,
+                    "人工处理后已通过专用会话重新读取并逐字段验证。",
+                    now,
+                ),
+            )
+            updated = self._execution_row(conn, workspace_id, execution_id)
+        return self._execution_to_dict(updated)
+
+    def get_patrol_schedule(
+        self, workspace_id: str, store_id: str
+    ) -> dict[str, Any] | None:
+        self.initialize()
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM patrol_schedules WHERE workspace_id = ? AND store_id = ?",
+                (workspace_id, store_id),
+            ).fetchone()
+        return self._schedule_to_dict(row) if row else None
+
+    def update_patrol_schedule(
+        self,
+        workspace_id: str,
+        store_id: str,
+        *,
+        cron_expression: str,
+        timezone: str,
+        enabled: bool,
+    ) -> dict[str, Any]:
+        self.initialize()
+        now = _iso_now()
+        with self.database.connection() as conn:
+            store = conn.execute(
+                "SELECT 1 FROM stores WHERE workspace_id = ? AND id = ?",
+                (workspace_id, store_id),
+            ).fetchone()
+            existing = conn.execute(
+                "SELECT * FROM patrol_schedules WHERE workspace_id = ? AND store_id = ?",
+                (workspace_id, store_id),
+            ).fetchone()
+        if store is None:
+            raise StoreBrainServiceError("NOT_FOUND", "门店不存在。", status=404)
+        try:
+            cron_result = self.cron.upsert(
+                cron_job_id=existing["cron_job_id"] if existing else None,
+                schedule=cron_expression,
+                store_id=store_id,
+                enabled=enabled,
+            )
+        except (ImportError, OSError, ValueError):
+            raise StoreBrainServiceError(
+                "AGENT_UNAVAILABLE", "Hermes Cron 当前无法保存巡店计划。", status=503
+            ) from None
+        schedule_id = (
+            existing["id"]
+            if existing
+            else "schedule_"
+            + hashlib.sha256(f"{workspace_id}:{store_id}".encode()).hexdigest()[:24]
+        )
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO patrol_schedules(
+                    id, workspace_id, store_id, cron_job_id, cron_expression,
+                    timezone, enabled, next_run_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(workspace_id, store_id) DO UPDATE SET
+                    cron_job_id = excluded.cron_job_id,
+                    cron_expression = excluded.cron_expression,
+                    timezone = excluded.timezone,
+                    enabled = excluded.enabled,
+                    next_run_at = excluded.next_run_at,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    schedule_id,
+                    workspace_id,
+                    store_id,
+                    cron_result["cron_job_id"],
+                    cron_expression,
+                    timezone,
+                    1 if enabled else 0,
+                    cron_result.get("next_run_at"),
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM patrol_schedules WHERE workspace_id = ? AND store_id = ?",
+                (workspace_id, store_id),
+            ).fetchone()
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'schedule.update', 'patrol_schedule', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    schedule_id,
+                    "巡店计划已映射到 Hermes Cron；自动动作仅限读取、分析、草稿和提醒。",
+                    now,
+                ),
+            )
+        return self._schedule_to_dict(row)
+
+    def delete_patrol_schedule(self, workspace_id: str, store_id: str) -> bool:
+        self.initialize()
+        now = _iso_now()
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM patrol_schedules WHERE workspace_id = ? AND store_id = ?",
+                (workspace_id, store_id),
+            ).fetchone()
+            active = (
+                conn.execute(
+                    """
+                    SELECT 1 FROM patrol_runs
+                    WHERE workspace_id = ? AND schedule_id = ? AND status IN ('queued', 'running')
+                    """,
+                    (workspace_id, row["id"]),
+                ).fetchone()
+                if row is not None
+                else None
+            )
+        if row is None:
+            return False
+        if active:
+            raise StoreBrainServiceError(
+                "INVALID_STATE_TRANSITION", "巡店运行中，不能删除计划。", status=409
+            )
+        cron_job_id = row["cron_job_id"]
+        if cron_job_id:
+            try:
+                self.cron.remove(cron_job_id)
+            except (ImportError, OSError, ValueError):
+                raise StoreBrainServiceError(
+                    "AGENT_UNAVAILABLE", "Hermes Cron 当前无法删除巡店计划。", status=503
+                ) from None
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE patrol_schedules
+                SET cron_job_id = NULL, enabled = 0, next_run_at = NULL,
+                    cron_expression = 'deleted', updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (now, workspace_id, row["id"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'schedule.delete', 'patrol_schedule', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    row["id"],
+                    "Hermes Cron 映射已删除；历史运行与审计保留。",
+                    now,
+                ),
+            )
+        return True
+
+    def start_patrol(self, workspace_id: str, store_id: str) -> dict[str, Any]:
+        self.initialize()
+        now = _iso_now()
+        with self.database.transaction() as conn:
+            schedule = conn.execute(
+                "SELECT * FROM patrol_schedules WHERE workspace_id = ? AND store_id = ?",
+                (workspace_id, store_id),
+            ).fetchone()
+            if schedule is None:
+                store = conn.execute(
+                    "SELECT 1 FROM stores WHERE workspace_id = ? AND id = ?",
+                    (workspace_id, store_id),
+                ).fetchone()
+                if store is None:
+                    raise StoreBrainServiceError("NOT_FOUND", "门店不存在。", status=404)
+                schedule_id = f"schedule_manual_{uuid.uuid4().hex}"
+                conn.execute(
+                    """
+                    INSERT INTO patrol_schedules(
+                        id, workspace_id, store_id, cron_expression, timezone,
+                        enabled, created_at, updated_at
+                    ) VALUES (?, ?, ?, 'manual', 'Asia/Shanghai', 0, ?, ?)
+                    """,
+                    (schedule_id, workspace_id, store_id, now, now),
+                )
+                schedule = conn.execute(
+                    "SELECT * FROM patrol_schedules WHERE id = ?", (schedule_id,)
+                ).fetchone()
+            active = conn.execute(
+                """
+                SELECT * FROM patrol_runs
+                WHERE workspace_id = ? AND schedule_id = ? AND status IN ('queued', 'running')
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (workspace_id, schedule["id"]),
+            ).fetchone()
+            if active:
+                return self._patrol_run_to_dict(active)
+            latest = conn.execute(
+                """
+                SELECT MAX(freshness_at) freshness_at FROM products
+                WHERE workspace_id = ? AND store_id = ?
+                """,
+                (workspace_id, store_id),
+            ).fetchone()["freshness_at"]
+            if not latest:
+                raise StoreBrainServiceError(
+                    "DATA_STALE", "门店尚未完成商品同步。", status=409
+                )
+            if self.clock() - _parse_datetime(latest) > timedelta(hours=24):
+                raise StoreBrainServiceError(
+                    "DATA_STALE",
+                    "最近一次商品同步已超过 24 小时；定时巡店已失败关闭，请先在 Desktop 验证登录并同步。",
+                    status=409,
+                )
+            run_id = f"patrol_run_{uuid.uuid4().hex}"
+            conn.execute(
+                """
+                INSERT INTO patrol_runs(
+                    id, workspace_id, schedule_id, status, created_at
+                ) VALUES (?, ?, ?, 'running', ?)
+                """,
+                (run_id, workspace_id, schedule["id"], now),
+            )
+
+        diagnoses_created = 0
+        try:
+            with self.database.connection() as conn:
+                product_ids = [
+                    row["id"]
+                    for row in conn.execute(
+                        "SELECT id FROM products WHERE workspace_id = ? AND store_id = ?",
+                        (workspace_id, store_id),
+                    ).fetchall()
+                ]
+            for product_id in product_ids:
+                diagnoses_created += len(
+                    self.regenerate_diagnoses(workspace_id, product_id)["items"]
+                )
+            final_status = "succeeded"
+            error_code = None
+        except StoreBrainServiceError as error:
+            final_status = "partial" if diagnoses_created else "failed"
+            error_code = error.code
+        completed_at = _iso_now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE patrol_runs
+                SET status = ?, diagnoses_created = ?, error_code = ?, completed_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    final_status,
+                    diagnoses_created,
+                    error_code,
+                    completed_at,
+                    workspace_id,
+                    run_id,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE patrol_schedules SET last_run_at = ?, updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (completed_at, completed_at, workspace_id, schedule["id"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'patrol.run', 'patrol_run', ?, ?, ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    run_id,
+                    "success" if final_status == "succeeded" else "failure",
+                    f"只读巡店完成，生成 {diagnoses_created} 条诊断；未配置任何自动平台写入。",
+                    completed_at,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM patrol_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+        return self._patrol_run_to_dict(row)
+
+    def list_patrol_runs(
+        self,
+        workspace_id: str,
+        schedule_id: str,
+        *,
+        cursor: str | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        self.initialize()
+        parameters: list[Any] = [workspace_id, schedule_id]
+        cursor_clause = ""
+        if cursor:
+            cursor_row = self.database.fetchone(
+                "SELECT created_at FROM patrol_runs WHERE workspace_id = ? AND id = ?",
+                (workspace_id, cursor),
+            )
+            if cursor_row:
+                cursor_clause = " AND created_at < ?"
+                parameters.append(cursor_row["created_at"])
+        parameters.append(limit + 1)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM patrol_runs
+                WHERE workspace_id = ? AND schedule_id = ?{cursor_clause}
+                ORDER BY created_at DESC LIMIT ?
+                """,
+                parameters,
+            ).fetchall()
+        return {
+            "items": [self._patrol_run_to_dict(row) for row in rows[:limit]],
+            "nextCursor": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
+
+    def start_experiment(
+        self, workspace_id: str, plan_id: str
+    ) -> dict[str, Any]:
+        self.initialize()
+        now = _iso_now()
+        with self.database.transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM store_experiments WHERE workspace_id = ? AND plan_id = ?",
+                (workspace_id, plan_id),
+            ).fetchone()
+            if existing:
+                return self._experiment_to_dict(existing)
+            plan = self._plan_row(conn, workspace_id, plan_id)
+            if plan["status"] not in {"executed", "partially_failed"}:
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "方案尚未完成验证执行。", status=409
+                )
+            metric = self._latest_metric_row(conn, workspace_id, plan["product_id"])
+            metric_name = plan["target_metric"]
+            metric_column = {
+                "conversion_rate": "conversion_rate",
+                "gmv": "gmv_fen",
+                "orders": "orders",
+                "unit_price": "unit_price_fen",
+            }[metric_name]
+            if metric is None or metric[metric_column] is None:
+                raise StoreBrainServiceError(
+                    "DATA_NOT_AUTHORIZED",
+                    "目标指标尚未授权或没有基线数据，不能开始效果实验。",
+                    status=409,
+                )
+            baseline = (
+                {
+                    "conversionRate": metric["conversion_rate"],
+                    "grossMerchandiseValueFen": metric["gmv_fen"],
+                    "orders": metric["orders"],
+                    "unitPriceFen": metric["unit_price_fen"],
+                }
+                if metric
+                else {}
+            )
+            baseline_range = {
+                "from": metric["range_from"],
+                "timezone": metric["timezone"],
+                "to": metric["range_to"],
+            }
+            variables = [item["field"] for item in json.loads(plan["changes_json"])]
+            experiment_id = f"experiment_{uuid.uuid4().hex}"
+            conn.execute(
+                """
+                INSERT INTO store_experiments(
+                    id, workspace_id, plan_id, product_id, metric, status,
+                    baseline_json, variables_json, baseline_range_json,
+                    duration_days, stop_condition, profit_guard_rate,
+                    target_direction, starts_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    experiment_id,
+                    workspace_id,
+                    plan_id,
+                    plan["product_id"],
+                    metric_name,
+                    json.dumps(baseline, ensure_ascii=False, sort_keys=True),
+                    json.dumps(variables, ensure_ascii=False, sort_keys=True),
+                    json.dumps(baseline_range, ensure_ascii=False, sort_keys=True),
+                    plan["suggested_experiment_days"],
+                    plan["stop_condition"],
+                    plan["min_margin_rate"],
+                    plan["expected_direction"],
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM store_experiments WHERE id = ?", (experiment_id,)
+            ).fetchone()
+        return self._experiment_to_dict(row)
+
+    def list_experiments(
+        self,
+        workspace_id: str,
+        product_id: str,
+        *,
+        cursor: str | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        self.initialize()
+        parameters: list[Any] = [workspace_id, product_id]
+        cursor_clause = ""
+        if cursor:
+            cursor_row = self.database.fetchone(
+                "SELECT created_at FROM store_experiments WHERE workspace_id = ? AND id = ?",
+                (workspace_id, cursor),
+            )
+            if cursor_row:
+                cursor_clause = " AND created_at < ?"
+                parameters.append(cursor_row["created_at"])
+        parameters.append(limit + 1)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM store_experiments
+                WHERE workspace_id = ? AND product_id = ?{cursor_clause}
+                ORDER BY created_at DESC LIMIT ?
+                """,
+                parameters,
+            ).fetchall()
+        return {
+            "items": [self._experiment_to_dict(row) for row in rows[:limit]],
+            "nextCursor": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
+
+    def complete_experiment(
+        self,
+        workspace_id: str,
+        experiment_id: str,
+        *,
+        decision: str,
+        note: str,
+    ) -> dict[str, Any]:
+        self.initialize()
+        if decision not in {"keep", "rerun", "rollback"} or not note.strip():
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "实验复盘必须选择决策并填写说明。", status=400
+            )
+        now = _iso_now()
+        rollback_execution_id: str | None = None
+        with self.database.transaction() as conn:
+            experiment = conn.execute(
+                "SELECT * FROM store_experiments WHERE workspace_id = ? AND id = ?",
+                (workspace_id, experiment_id),
+            ).fetchone()
+            if experiment is None:
+                raise StoreBrainServiceError("NOT_FOUND", "实验不存在。", status=404)
+            if experiment["status"] != "running":
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "实验已经结束。", status=409
+                )
+            metric = self._latest_metric_row(
+                conn, workspace_id, experiment["product_id"]
+            )
+            observed = (
+                {
+                    "conversionRate": metric["conversion_rate"],
+                    "grossMerchandiseValueFen": metric["gmv_fen"],
+                    "orders": metric["orders"],
+                    "unitPriceFen": metric["unit_price_fen"],
+                }
+                if metric
+                else {}
+            )
+            baseline = json.loads(experiment["baseline_json"])
+            baseline_range = json.loads(experiment["baseline_range_json"])
+            if (
+                metric is None
+                or not baseline_range
+                or _parse_datetime(metric["range_to"])
+                <= _parse_datetime(baseline_range["to"])
+            ):
+                raise StoreBrainServiceError(
+                    "DATA_STALE",
+                    "实验开始后尚无新的经营指标，请先同步实验期数据。",
+                    status=409,
+                )
+            interpretation = (
+                "当前只有前后相关性数据，不能证明本次改动造成了指标变化。"
+                if baseline and observed
+                else "经营指标尚未授权或实验期数据不足，不能判断效果。"
+            )
+            result = {
+                "decision": decision,
+                "interpretation": interpretation,
+                "note": note.strip(),
+                "observed": observed,
+            }
+            next_status = "running" if decision == "rerun" else "completed"
+            next_baseline = observed if decision == "rerun" else baseline
+            next_range = (
+                {
+                    "from": metric["range_from"],
+                    "timezone": metric["timezone"],
+                    "to": metric["range_to"],
+                }
+                if decision == "rerun"
+                else baseline_range
+            )
+            conn.execute(
+                """
+                UPDATE store_experiments
+                SET status = ?, result_json = ?, ends_at = ?, baseline_json = ?,
+                    baseline_range_json = ?, starts_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    next_status,
+                    json.dumps(result, ensure_ascii=False, sort_keys=True),
+                    None if decision == "rerun" else now,
+                    json.dumps(next_baseline, ensure_ascii=False, sort_keys=True),
+                    json.dumps(next_range, ensure_ascii=False, sort_keys=True),
+                    now if decision == "rerun" else experiment["starts_at"],
+                    workspace_id,
+                    experiment_id,
+                ),
+            )
+            if decision == "rollback":
+                execution = conn.execute(
+                    """
+                    SELECT id FROM plan_executions
+                    WHERE workspace_id = ? AND plan_id = ? AND status IN ('succeeded', 'partial')
+                    ORDER BY completed_at DESC LIMIT 1
+                    """,
+                    (workspace_id, experiment["plan_id"]),
+                ).fetchone()
+                rollback_execution_id = execution["id"] if execution else None
+                if rollback_execution_id is None:
+                    raise StoreBrainServiceError(
+                        "INVALID_STATE_TRANSITION", "实验没有可回滚的执行快照。", status=409
+                    )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'experiment.review', 'store_experiment', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    experiment_id,
+                    f"实验复盘决策：{decision}；未把相关性描述为因果。",
+                    now,
+                ),
+            )
+            updated = conn.execute(
+                "SELECT * FROM store_experiments WHERE id = ?", (experiment_id,)
+            ).fetchone()
+        if rollback_execution_id:
+            self.create_rollback_plan(workspace_id, rollback_execution_id)
+        return self._experiment_to_dict(updated)
+
+    def list_audit_events(
+        self,
+        workspace_id: str,
+        *,
+        cursor: str | None,
+        limit: int,
+        entity_id: str | None,
+        entity_type: str | None,
+        outcome: str | None,
+    ) -> dict[str, Any]:
+        self.initialize()
+        clauses = ["workspace_id = ?"]
+        parameters: list[Any] = [workspace_id]
+        for column, value in (
+            ("entity_id", entity_id),
+            ("entity_type", entity_type),
+            ("outcome", outcome),
+        ):
+            if value:
+                clauses.append(f"{column} = ?")
+                parameters.append(value)
+        if cursor:
+            cursor_row = self.database.fetchone(
+                "SELECT created_at FROM audit_events WHERE workspace_id = ? AND id = ?",
+                (workspace_id, cursor),
+            )
+            if cursor_row:
+                clauses.append("created_at < ?")
+                parameters.append(cursor_row["created_at"])
+        parameters.append(limit + 1)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM audit_events WHERE {' AND '.join(clauses)}
+                ORDER BY created_at DESC, id DESC LIMIT ?
+                """,
+                parameters,
+            ).fetchall()
+        return {
+            "items": [self._audit_to_dict(row) for row in rows[:limit]],
+            "nextCursor": rows[limit - 1]["id"] if len(rows) > limit else None,
         }
 
     @staticmethod
-    def _capabilities(read: bool) -> dict[str, bool]:
+    def _capabilities(
+        read: bool, *, business_metrics: bool = False
+    ) -> dict[str, bool]:
         return {
-            "canReadBusinessMetrics": False,
+            "canReadBusinessMetrics": read and business_metrics,
             "canReadProducts": read,
             "canWriteBenefits": False,
             "canWriteDescription": False,
@@ -500,6 +3124,54 @@ class StoreBrainService:
         ).fetchone()
         if row is None:
             raise StoreBrainServiceError("NOT_FOUND", "同步任务不存在。", status=404)
+        return row
+
+    @staticmethod
+    def _plan_row(
+        conn: sqlite3.Connection, workspace_id: str, plan_id: str
+    ) -> sqlite3.Row:
+        row = conn.execute(
+            "SELECT * FROM optimization_plans WHERE workspace_id = ? AND id = ?",
+            (workspace_id, plan_id),
+        ).fetchone()
+        if row is None:
+            raise StoreBrainServiceError("NOT_FOUND", "优化方案不存在。", status=404)
+        return row
+
+    @staticmethod
+    def _asset_task_row(
+        conn: sqlite3.Connection, workspace_id: str, task_id: str
+    ) -> sqlite3.Row:
+        row = conn.execute(
+            "SELECT * FROM generated_asset_tasks WHERE workspace_id = ? AND id = ?",
+            (workspace_id, task_id),
+        ).fetchone()
+        if row is None:
+            raise StoreBrainServiceError("NOT_FOUND", "生图任务不存在。", status=404)
+        return row
+
+    @staticmethod
+    def _approval_row(
+        conn: sqlite3.Connection, workspace_id: str, approval_id: str
+    ) -> sqlite3.Row:
+        row = conn.execute(
+            "SELECT * FROM approvals WHERE workspace_id = ? AND id = ?",
+            (workspace_id, approval_id),
+        ).fetchone()
+        if row is None:
+            raise StoreBrainServiceError("NOT_FOUND", "审批记录不存在。", status=404)
+        return row
+
+    @staticmethod
+    def _execution_row(
+        conn: sqlite3.Connection, workspace_id: str, execution_id: str
+    ) -> sqlite3.Row:
+        row = conn.execute(
+            "SELECT * FROM plan_executions WHERE workspace_id = ? AND id = ?",
+            (workspace_id, execution_id),
+        ).fetchone()
+        if row is None:
+            raise StoreBrainServiceError("NOT_FOUND", "执行记录不存在。", status=404)
         return row
 
     @staticmethod
@@ -535,12 +3207,36 @@ class StoreBrainService:
         }
 
     @staticmethod
-    def _product_to_dict(row: sqlite3.Row) -> dict[str, Any]:
-        range_value = {
-            "from": row["freshness_at"],
-            "to": row["freshness_at"],
-            "timezone": "Asia/Shanghai",
-        }
+    def _latest_metric_row(
+        conn: sqlite3.Connection, workspace_id: str, product_id: str
+    ) -> sqlite3.Row | None:
+        return conn.execute(
+            """
+            SELECT * FROM product_metrics
+            WHERE workspace_id = ? AND product_id = ?
+            ORDER BY freshness_at DESC, range_to DESC
+            LIMIT 1
+            """,
+            (workspace_id, product_id),
+        ).fetchone()
+
+    @staticmethod
+    def _product_to_dict(
+        row: sqlite3.Row, metric: sqlite3.Row | None = None
+    ) -> dict[str, Any]:
+        range_value = (
+            {
+                "from": metric["range_from"],
+                "to": metric["range_to"],
+                "timezone": metric["timezone"],
+            }
+            if metric is not None
+            else {
+                "from": row["freshness_at"],
+                "to": row["freshness_at"],
+                "timezone": "Asia/Shanghai",
+            }
+        )
         return {
             "content": {
                 "benefits": json.loads(row["benefits_json"]),
@@ -553,18 +3249,220 @@ class StoreBrainService:
             "freshnessAt": row["freshness_at"],
             "id": row["id"],
             "metrics": {
-                "conversionRate": None,
-                "grossMerchandiseValueFen": None,
-                "impressions": None,
-                "orders": None,
+                "conversionRate": metric["conversion_rate"] if metric else None,
+                "grossMerchandiseValueFen": metric["gmv_fen"] if metric else None,
+                "impressions": metric["impressions"] if metric else None,
+                "orders": metric["orders"] if metric else None,
                 "range": range_value,
-                "refunds": None,
-                "unitPriceFen": None,
-                "visitors": None,
+                "refunds": metric["refunds"] if metric else None,
+                "unitPriceFen": metric["unit_price_fen"] if metric else None,
+                "visitors": metric["visitors"] if metric else None,
             },
             "platformDisplayedSales": row["platform_displayed_sales"],
             "platformProductId": row["platform_product_id"],
             "status": row["status"],
             "storeId": row["store_id"],
             "updatedAt": row["updated_at"],
+        }
+
+    @staticmethod
+    def _diagnosis_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "createdAt": row["created_at"],
+            "dimension": row["dimension"],
+            "evidence": [
+                {
+                    "capturedAt": row["created_at"],
+                    "id": evidence_id,
+                    "label": "诊断证据",
+                    "source": "douyin_life",
+                }
+                for evidence_id in json.loads(row["evidence_ids_json"])
+            ],
+            "id": row["id"],
+            "opportunityScore": row["opportunity_score"],
+            "productId": row["product_id"],
+            "rationale": row["rationale"],
+            "recommendation": row["recommendation"],
+            "severity": row["severity"],
+        }
+
+    @staticmethod
+    def _peer_sample_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "capturedAt": row["captured_at"],
+            "city": row["city"],
+            "distanceMeters": row["distance_meters"],
+            "id": row["id"],
+            "priceFen": row["price_fen"],
+            "qualityScore": row["quality_score"],
+            "sourceLabel": row["source_label"],
+            "sourceUrl": row["source_url"],
+            "storeName": row["store_name"],
+            "summary": row["summary"],
+            "tags": json.loads(row["tags_json"]),
+            "title": row["title"],
+        }
+
+    @staticmethod
+    def _plan_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        changes = [
+            {
+                "field": item["field"],
+                "proposedValue": item.get("proposed_value"),
+                "rationale": item.get("rationale", ""),
+                "sourceEvidenceIds": item.get("source_evidence_ids", []),
+            }
+            for item in json.loads(row["changes_json"])
+        ]
+        validation = [
+            {
+                "code": item["code"],
+                "field": item.get("field"),
+                "message": item["message"],
+                "severity": item["severity"],
+            }
+            for item in json.loads(row["validation_json"])
+        ]
+        return {
+            "baseline": {
+                "capturedAt": row["baseline_captured_at"],
+                "content": json.loads(row["baseline_content_json"]),
+                "fingerprint": row["baseline_fingerprint"],
+                "productId": row["product_id"],
+            },
+            "changes": changes,
+            "createdAt": row["created_at"],
+            "economics": {
+                "costFen": row["cost_fen"],
+                "minMarginRate": row["min_margin_rate"],
+            },
+            "id": row["id"],
+            "peerGroupId": row["peer_group_id"],
+            "productId": row["product_id"],
+            "strategy": {
+                "expectedDirection": row["expected_direction"],
+                "riskNote": row["risk_note"],
+                "rollbackPoint": row["rollback_point"],
+                "stopCondition": row["stop_condition"],
+                "suggestedExperimentDays": row["suggested_experiment_days"],
+                "targetMetric": row["target_metric"],
+            },
+            "status": row["status"],
+            "updatedAt": row["updated_at"],
+            "validation": validation,
+        }
+
+    @staticmethod
+    def _asset_task_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "completedAt": row["completed_at"],
+            "costFen": row["cost_fen"],
+            "createdAt": row["created_at"],
+            "id": row["id"],
+            "modelRef": row["model_ref"],
+            "outputAssetIds": json.loads(row["output_asset_ids_json"]),
+            "planId": row["plan_id"],
+            "provider": row["provider"],
+            "status": row["status"],
+            "submitId": row["submit_id"],
+        }
+
+    @staticmethod
+    def _approval_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "approvedAt": row["approved_at"],
+            "createdAt": row["created_at"],
+            "expiresAt": row["expires_at"],
+            "id": row["id"],
+            "planId": row["plan_id"],
+            "reviewerNote": row["reviewer_note"],
+            "status": row["status"],
+        }
+
+    @staticmethod
+    def _execution_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        field_results = [
+            {
+                "errorCode": item.get("error_code"),
+                "field": item["field"],
+                "status": item["status"],
+                "verifiedAt": item.get("verified_at"),
+            }
+            for item in json.loads(row["field_results_json"])
+        ]
+        return {
+            "approvalId": row["approval_id"],
+            "baselineFingerprint": row["baseline_fingerprint"],
+            "completedAt": row["completed_at"],
+            "createdAt": row["created_at"],
+            "fieldResults": field_results,
+            "id": row["id"],
+            "planId": row["plan_id"],
+            "rollbackOfExecutionId": row["rollback_of_execution_id"],
+            "status": row["status"],
+        }
+
+    @staticmethod
+    def _schedule_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "cronExpression": row["cron_expression"],
+            "cronJobId": row["cron_job_id"],
+            "enabled": bool(row["enabled"]),
+            "id": row["id"],
+            "lastRunAt": row["last_run_at"],
+            "nextRunAt": row["next_run_at"],
+            "storeId": row["store_id"],
+            "timezone": row["timezone"],
+        }
+
+    @staticmethod
+    def _patrol_run_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "completedAt": row["completed_at"],
+            "createdAt": row["created_at"],
+            "diagnosesCreated": row["diagnoses_created"],
+            "id": row["id"],
+            "scheduleId": row["schedule_id"],
+            "status": row["status"],
+        }
+
+    @staticmethod
+    def _experiment_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "baseline": json.loads(row["baseline_json"]),
+            "baselineRange": (
+                json.loads(row["baseline_range_json"])
+                if row["baseline_range_json"] != "{}"
+                else None
+            ),
+            "createdAt": row["created_at"],
+            "endsAt": row["ends_at"],
+            "id": row["id"],
+            "metric": row["metric"],
+            "planId": row["plan_id"],
+            "result": json.loads(row["result_json"]) if row["result_json"] else None,
+            "startsAt": row["starts_at"],
+            "status": row["status"],
+            "strategy": {
+                "durationDays": row["duration_days"],
+                "profitGuardRate": row["profit_guard_rate"],
+                "stopCondition": row["stop_condition"],
+                "targetDirection": row["target_direction"],
+                "variables": json.loads(row["variables_json"]),
+            },
+        }
+
+    @staticmethod
+    def _audit_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "action": row["action"],
+            "actorLabel": "Hermes Desktop / AI 店脑",
+            "correlationId": row["correlation_id"],
+            "createdAt": row["created_at"],
+            "entityId": row["entity_id"],
+            "entityType": row["entity_type"],
+            "id": row["id"],
+            "outcome": row["outcome"],
+            "summary": row["summary"],
         }

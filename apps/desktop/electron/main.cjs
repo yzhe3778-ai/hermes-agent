@@ -131,7 +131,7 @@ const {
   resolveTimeoutMs
 } = require('./hardening.cjs')
 const { installHermesGuestHardening, installSessionPermissionPolicy } = require('./browser-session-policy.cjs')
-const { createAiStoreBrainSessionManager } = require('./ai-store-brain-session.cjs')
+const { createAiStoreBrainSessionManager, executeAuthorizedPlan } = require('./ai-store-brain-session.cjs')
 
 let nodePty = null
 let nodePtyDir = null
@@ -7020,6 +7020,31 @@ ipcMain.handle('hermes:store-brain:session:status', () => aiStoreBrainSessionMan
 ipcMain.handle('hermes:store-brain:session:open-login', () => aiStoreBrainSessionManager.openLogin())
 ipcMain.handle('hermes:store-brain:session:verify', () => aiStoreBrainSessionManager.verify())
 ipcMain.handle('hermes:store-brain:session:read-snapshot', () => aiStoreBrainSessionManager.readSnapshot())
+ipcMain.handle('hermes:store-brain:adapter:execute', async (_event, authorization) => {
+  return executeAuthorizedPlan(aiStoreBrainSessionManager, authorization, {
+    authorize: grant =>
+      requestJsonForProfile(
+        'ai-store-brain',
+        `/api/plugins/ai-store-brain/executions/${encodeURIComponent(grant.executionId)}/authorize`,
+        'POST',
+        {
+          approvalId: grant.approvalId,
+          authorizationToken: grant.token,
+          baselineFingerprint: grant.baseline.fingerprint,
+          changes: grant.changes,
+          idempotencyKey: grant.idempotencyKey,
+          platformProductId: grant.platformProductId
+        }
+      ),
+    verify: (grant, result) =>
+      requestJsonForProfile(
+        'ai-store-brain',
+        `/api/plugins/ai-store-brain/executions/${encodeURIComponent(grant.executionId)}/verify`,
+        'POST',
+        { authorizationToken: grant.token, result }
+      )
+  })
+})
 ipcMain.handle('hermes:store-brain:session:disconnect', () => aiStoreBrainSessionManager.disconnect())
 ipcMain.handle('hermes:store-brain:cookies:select', () => aiStoreBrainSessionManager.selectCookieFile())
 ipcMain.handle('hermes:store-brain:cookies:commit', (_event, importId) =>

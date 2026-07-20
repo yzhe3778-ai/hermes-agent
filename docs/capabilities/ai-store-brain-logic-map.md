@@ -2,7 +2,7 @@
 
 > 产品：Hermes Desktop「AI 店脑」  
 > 路由：`/ai-store-brain`  
-> 状态：实施前基线 v1.0  
+> 状态：生产实现与本地验收 v1.1（真实平台验收有外部阻塞）
 > PRD：`docs/superpowers/specs/2026-07-20-ai-store-brain-design.md`  
 > 原型：`.superpowers/ai-store-brain-prototype/`  
 > 维护要求：本地图是后续增删改查的强制变更索引；代码、测试和地图必须在同一开发批次同步更新。
@@ -32,8 +32,11 @@ AI 店脑统一使用领域码 `SB`（Store Brain），避免与仓库其他逻�
 | `PROTO-PASS`              | 交互原型已通过设计 QA，但尚不代表生产能力 |
 | `PLANNED-M0`~`PLANNED-M5` | 已纳入对应开发阶段，尚未完成              |
 | `IMPLEMENTED`             | 生产代码已完成，尚未通过全部验收          |
+| `LOCAL-VERIFIED`          | 生产代码及自动/隔离测试通过，待真实平台验收 |
 | `VERIFIED`                | 自动测试和规定的 E2E 已通过，有证据       |
-| `BLOCKED`                 | 存在外部授权、平台或环境阻塞              |
+| `PARTIAL`                 | 只完成安全子集，未开放的范围在证据表列明  |
+| `BLOCKED-EXTERNAL`        | 代码已就绪，但真实授权、积分或测试商品阻塞 |
+| `DEFERRED`                | 明确延期，编号与依赖保留                  |
 | `DEPRECATED`              | 已停止使用；编号永久保留，不得复用        |
 
 ### 0.3 强制维护规则
@@ -53,20 +56,20 @@ AI 店脑统一使用领域码 `SB`（Store Brain），避免与仓库其他逻�
 
 | ID           | 能力                       | 用户结果                                         | 页面                         | 主流程        | 关键测试                                                                  | 目标阶段 | 当前状态     |
 | ------------ | -------------------------- | ------------------------------------------------ | ---------------------------- | ------------- | ------------------------------------------------------------------------- | -------- | ------------ |
-| `CAP-SB-001` | AI 店脑入口与五 Tab 工作台 | 从 Hermes 一级导航进入完整经营工作台             | `PAGE-SB-001`~`PAGE-SB-006`  | `FLOW-SB-001` | `TEST-SB-001`~`TEST-SB-003`                                               | M0       | `PROTO-PASS` |
-| `CAP-SB-002` | 抖音来客授权登录           | 通过正常登录或本地 Cookie 文件连接授权门店       | `PAGE-SB-002`                | `FLOW-SB-002` | `TEST-SB-006`~`TEST-SB-012`                                               | M0       | `PROTO-PASS` |
-| `CAP-SB-003` | 会话健康与失效重连         | 清楚知道连接是否可用，失效后安全恢复             | `PAGE-SB-001`, `PAGE-SB-002` | `FLOW-SB-003` | `TEST-SB-008`, `TEST-SB-014`, `TEST-SB-080`                               | M0       | `PROTO-PASS` |
-| `CAP-SB-004` | 授权经营数据同步           | 读取门店、商品和聚合交易数据并显示新鲜度         | `PAGE-SB-001`, `PAGE-SB-003` | `FLOW-SB-004` | `TEST-SB-013`, `TEST-SB-015`, `TEST-SB-025`~`TEST-SB-028`                 | M0       | `PROTO-PASS` |
-| `CAP-SB-005` | 经营总览                   | 查看 GMV、毛利润、订单、转化、退款与优先动作     | `PAGE-SB-003`, `PAGE-SB-004` | `FLOW-SB-005` | `TEST-SB-016`, `TEST-SB-017`, `TEST-SB-029`~`TEST-SB-033`                 | M1       | `PROTO-PASS` |
-| `CAP-SB-006` | 商品诊断                   | 定位单个商品的问题、证据、机会值和建议动作       | `PAGE-SB-005`, `PAGE-SB-007` | `FLOW-SB-006` | `TEST-SB-018`, `TEST-SB-031`, `TEST-SB-034`                               | M1       | `PROTO-PASS` |
-| `CAP-SB-007` | 同行对标                   | 基于公开/授权样本分析封面、标题、权益和价格差距  | `PAGE-SB-006`, `PAGE-SB-008` | `FLOW-SB-007` | `TEST-SB-039`, `TEST-SB-040`, `TEST-SB-042`, `TEST-SB-044`, `TEST-SB-049` | M2       | `PROTO-PASS` |
-| `CAP-SB-008` | 商品优化草稿               | 编辑封面、标题、简介、标签、价格和权益并实时预览 | `PAGE-SB-009`                | `FLOW-SB-008` | `TEST-SB-037`, `TEST-SB-038`, `TEST-SB-047`, `TEST-SB-052`~`TEST-SB-055`  | M3       | `PROTO-PASS` |
-| `CAP-SB-009` | Dreamina 封面生成          | 使用本店素材生成可审核的商品封面候选             | `PAGE-SB-010`                | `FLOW-SB-009` | `TEST-SB-045`, `TEST-SB-046`, `TEST-SB-050`, `TEST-SB-051`                | M3       | `PROTO-PASS` |
-| `CAP-SB-010` | 人工审批                   | 对字段 Diff、证据、利润和风险做明确决策          | `PAGE-SB-011`, `PAGE-SB-012` | `FLOW-SB-010` | `TEST-SB-056`, `TEST-SB-061`, `TEST-SB-063`, `TEST-SB-074`                | M4       | `PROTO-PASS` |
-| `CAP-SB-011` | 受控执行与回滚             | 审批后修改平台并验证结果，异常时可回滚           | `PAGE-SB-011`, `PAGE-SB-013` | `FLOW-SB-011` | `TEST-SB-062`, `TEST-SB-072`~`TEST-SB-079`                                | M4       | `PROTO-PASS` |
-| `CAP-SB-012` | 专用 AI 店脑 Agent         | 交互式追问经营报告、诊断和方案                   | `PAGE-SB-001`, `PAGE-SB-014` | `FLOW-SB-012` | `TEST-SB-019`, `TEST-SB-020`, `TEST-SB-041`                               | M1       | `PROTO-PASS` |
-| `CAP-SB-013` | 定时巡店                   | 使用 Hermes Cron 定时同步、诊断、生成草稿和提醒  | `PAGE-SB-011`, `PAGE-SB-015` | `FLOW-SB-013` | `TEST-SB-057`~`TEST-SB-059`, `TEST-SB-064`~`TEST-SB-066`                  | M5       | `PROTO-PASS` |
-| `CAP-SB-014` | 实验复盘与审计             | 验证改动是否提升转化和毛利润，并追溯所有动作     | `PAGE-SB-011`, `PAGE-SB-013` | `FLOW-SB-014` | `TEST-SB-067`~`TEST-SB-071`                                               | M5       | `PROTO-PASS` |
+| `CAP-SB-001` | AI 店脑入口与五 Tab 工作台 | 从 Hermes 一级导航进入完整经营工作台             | `PAGE-SB-001`~`PAGE-SB-006`  | `FLOW-SB-001` | `TEST-SB-001`~`TEST-SB-003`                                               | M0       | `LOCAL-VERIFIED` |
+| `CAP-SB-002` | 抖音来客授权登录           | 通过正常登录或本地 Cookie 文件连接授权门店       | `PAGE-SB-002`                | `FLOW-SB-002` | `TEST-SB-006`~`TEST-SB-012`                                               | M0       | `BLOCKED-EXTERNAL` |
+| `CAP-SB-003` | 会话健康与失效重连         | 清楚知道连接是否可用，失效后安全恢复             | `PAGE-SB-001`, `PAGE-SB-002` | `FLOW-SB-003` | `TEST-SB-008`, `TEST-SB-014`, `TEST-SB-080`                               | M0       | `LOCAL-VERIFIED` |
+| `CAP-SB-004` | 授权经营数据同步           | 读取门店、商品和聚合交易数据并显示新鲜度         | `PAGE-SB-001`, `PAGE-SB-003` | `FLOW-SB-004` | `TEST-SB-013`, `TEST-SB-015`, `TEST-SB-025`~`TEST-SB-028`                 | M0       | `BLOCKED-EXTERNAL` |
+| `CAP-SB-005` | 经营总览                   | 查看 GMV、订单、转化、退款与优先动作             | `PAGE-SB-003`, `PAGE-SB-004` | `FLOW-SB-005` | `TEST-SB-016`, `TEST-SB-017`, `TEST-SB-029`~`TEST-SB-033`                 | M1       | `LOCAL-VERIFIED` |
+| `CAP-SB-006` | 商品诊断                   | 定位单个商品的问题、证据、机会值和建议动作       | `PAGE-SB-005`, `PAGE-SB-007` | `FLOW-SB-006` | `TEST-SB-018`, `TEST-SB-031`, `TEST-SB-034`                               | M1       | `LOCAL-VERIFIED` |
+| `CAP-SB-007` | 同行对标                   | 基于公开/授权样本分析封面、标题、权益和价格差距  | `PAGE-SB-006`, `PAGE-SB-008` | `FLOW-SB-007` | `TEST-SB-039`, `TEST-SB-040`, `TEST-SB-042`, `TEST-SB-044`, `TEST-SB-049` | M2       | `PARTIAL` |
+| `CAP-SB-008` | 商品优化草稿               | 编辑封面、标题、简介、标签、价格和权益并实时预览 | `PAGE-SB-009`                | `FLOW-SB-008` | `TEST-SB-037`, `TEST-SB-038`, `TEST-SB-047`, `TEST-SB-052`~`TEST-SB-055`  | M3       | `LOCAL-VERIFIED` |
+| `CAP-SB-009` | Dreamina 封面生成          | 使用本店素材生成可审核的商品封面候选             | `PAGE-SB-010`                | `FLOW-SB-009` | `TEST-SB-045`, `TEST-SB-046`, `TEST-SB-050`, `TEST-SB-051`                | M3       | `BLOCKED-EXTERNAL` |
+| `CAP-SB-010` | 人工审批                   | 对字段 Diff、证据、利润和风险做明确决策          | `PAGE-SB-011`, `PAGE-SB-012` | `FLOW-SB-010` | `TEST-SB-056`, `TEST-SB-061`, `TEST-SB-063`, `TEST-SB-074`                | M4       | `LOCAL-VERIFIED` |
+| `CAP-SB-011` | 受控执行与回滚             | 审批后修改平台并验证结果，异常时可回滚           | `PAGE-SB-011`, `PAGE-SB-013` | `FLOW-SB-011` | `TEST-SB-062`, `TEST-SB-072`~`TEST-SB-079`                                | M4       | `BLOCKED-EXTERNAL` |
+| `CAP-SB-012` | 专用 AI 店脑 Agent         | 交互式追问经营报告、诊断和方案                   | `PAGE-SB-001`, `PAGE-SB-014` | `FLOW-SB-012` | `TEST-SB-019`, `TEST-SB-020`, `TEST-SB-041`                               | M1       | `LOCAL-VERIFIED` |
+| `CAP-SB-013` | 定时巡店                   | 使用 Hermes Cron 定时分析已同步数据、生成诊断和提醒 | `PAGE-SB-011`, `PAGE-SB-015` | `FLOW-SB-013` | `TEST-SB-057`~`TEST-SB-059`, `TEST-SB-064`~`TEST-SB-066`                  | M5       | `PARTIAL` |
+| `CAP-SB-014` | 实验复盘与审计             | 验证改动是否提升转化和毛利润，并追溯所有动作     | `PAGE-SB-011`, `PAGE-SB-013` | `FLOW-SB-014` | `TEST-SB-067`~`TEST-SB-071`                                               | M5       | `LOCAL-VERIFIED` |
 
 ---
 
@@ -74,21 +77,21 @@ AI 店脑统一使用领域码 `SB`（Store Brain），避免与仓库其他逻�
 
 | ID            | 页面/区域                         | 建议生产文件                                                            | 关键按钮                   | 读写数据                     | 当前状态     |
 | ------------- | --------------------------------- | ----------------------------------------------------------------------- | -------------------------- | ---------------------------- | ------------ |
-| `PAGE-SB-001` | AI 店脑页面壳、顶部连接栏、五 Tab | `apps/desktop/src/app/ai-store-brain/index.tsx`                         | `BTN-SB-001`~`BTN-SB-008`  | `DATA-SB-001`, `DATA-SB-002` | `PROTO-PASS` |
-| `PAGE-SB-002` | 抖音来客连接 Drawer               | `apps/desktop/src/app/ai-store-brain/connection/connection-drawer.tsx`  | `BTN-SB-009`~`BTN-SB-016`  | `DATA-SB-002`, `DATA-SB-003` | `PROTO-PASS` |
-| `PAGE-SB-003` | 经营总览 Tab                      | `apps/desktop/src/app/ai-store-brain/overview/overview-tab.tsx`         | `BTN-SB-017`~`BTN-SB-024`  | `DATA-SB-004`, `DATA-SB-005` | `PROTO-PASS` |
-| `PAGE-SB-004` | 指标详情/巡店报告 Drawer          | `apps/desktop/src/app/ai-store-brain/overview/report-drawer.tsx`        | `BTN-SB-025`~`BTN-SB-027`  | `DATA-SB-005`, `DATA-SB-006` | `PROTO-PASS` |
-| `PAGE-SB-005` | 商品诊断 Tab                      | `apps/desktop/src/app/ai-store-brain/diagnosis/diagnosis-tab.tsx`       | `BTN-SB-028`~`BTN-SB-035`  | `DATA-SB-007`, `DATA-SB-008` | `PROTO-PASS` |
-| `PAGE-SB-006` | 同行对标 Tab                      | `apps/desktop/src/app/ai-store-brain/benchmark/benchmark-tab.tsx`       | `BTN-SB-036`~`BTN-SB-043`  | `DATA-SB-009`, `DATA-SB-010` | `PROTO-PASS` |
-| `PAGE-SB-007` | 证据与版本历史 Drawer             | `apps/desktop/src/app/ai-store-brain/diagnosis/evidence-drawer.tsx`     | `BTN-SB-044`~`BTN-SB-046`  | `DATA-SB-008`, `DATA-SB-011` | `PROTO-PASS` |
-| `PAGE-SB-008` | 同行详情 Modal                    | `apps/desktop/src/app/ai-store-brain/benchmark/peer-detail-dialog.tsx`  | `BTN-SB-047`, `BTN-SB-048` | `DATA-SB-009`                | `PROTO-PASS` |
-| `PAGE-SB-009` | 优化方案 Tab 与商品预览           | `apps/desktop/src/app/ai-store-brain/optimization/optimization-tab.tsx` | `BTN-SB-049`~`BTN-SB-061`  | `DATA-SB-011`, `DATA-SB-012` | `PROTO-PASS` |
-| `PAGE-SB-010` | Dreamina 生成 Modal               | `apps/desktop/src/app/ai-store-brain/optimization/dreamina-dialog.tsx`  | `BTN-SB-062`~`BTN-SB-067`  | `DATA-SB-013`                | `PROTO-PASS` |
-| `PAGE-SB-011` | 巡店与审批 Tab                    | `apps/desktop/src/app/ai-store-brain/patrol/patrol-tab.tsx`             | `BTN-SB-068`~`BTN-SB-076`  | `DATA-SB-014`~`DATA-SB-018`  | `PROTO-PASS` |
-| `PAGE-SB-012` | 审批 Modal                        | `apps/desktop/src/app/ai-store-brain/approval/approval-dialog.tsx`      | `BTN-SB-077`~`BTN-SB-081`  | `DATA-SB-012`, `DATA-SB-015` | `PROTO-PASS` |
-| `PAGE-SB-013` | 执行详情、实验与审计 Drawer       | `apps/desktop/src/app/ai-store-brain/patrol/run-detail-drawer.tsx`      | `BTN-SB-082`~`BTN-SB-087`  | `DATA-SB-016`~`DATA-SB-019`  | `PROTO-PASS` |
-| `PAGE-SB-014` | AI 店脑 Agent 会话入口            | 复用 Desktop Chat + `ai-store-brain` profile                            | `BTN-SB-008`               | `DATA-SB-020`                | `PLANNED-M1` |
-| `PAGE-SB-015` | 巡店计划 Modal                    | `apps/desktop/src/app/ai-store-brain/patrol/schedule-dialog.tsx`        | `BTN-SB-088`~`BTN-SB-092`  | `DATA-SB-017`                | `PROTO-PASS` |
+| `PAGE-SB-001` | AI 店脑页面壳、顶部连接栏、五 Tab | `apps/desktop/src/app/ai-store-brain/index.tsx`            | `BTN-SB-001`~`BTN-SB-008`  | `DATA-SB-001`, `DATA-SB-002` | `LOCAL-VERIFIED` |
+| `PAGE-SB-002` | 抖音来客连接区                    | `apps/desktop/src/app/ai-store-brain/index.tsx`            | `BTN-SB-009`~`BTN-SB-016`  | `DATA-SB-002`, `DATA-SB-003` | `LOCAL-VERIFIED` |
+| `PAGE-SB-003` | 经营总览 Tab                      | `apps/desktop/src/app/ai-store-brain/overview-tab.tsx`     | `BTN-SB-017`~`BTN-SB-024`  | `DATA-SB-004`, `DATA-SB-005` | `LOCAL-VERIFIED` |
+| `PAGE-SB-004` | 指标详情/巡店报告区               | `apps/desktop/src/app/ai-store-brain/overview-tab.tsx`     | `BTN-SB-025`~`BTN-SB-027`  | `DATA-SB-005`, `DATA-SB-006` | `PARTIAL` |
+| `PAGE-SB-005` | 商品诊断 Tab                      | `apps/desktop/src/app/ai-store-brain/diagnosis-tab.tsx`    | `BTN-SB-028`~`BTN-SB-035`  | `DATA-SB-007`, `DATA-SB-008` | `LOCAL-VERIFIED` |
+| `PAGE-SB-006` | 同行对标 Tab                      | `apps/desktop/src/app/ai-store-brain/peer-tab.tsx`         | `BTN-SB-036`~`BTN-SB-043`  | `DATA-SB-009`, `DATA-SB-010` | `LOCAL-VERIFIED` |
+| `PAGE-SB-007` | 证据与版本历史区                  | `apps/desktop/src/app/ai-store-brain/diagnosis-tab.tsx`    | `BTN-SB-044`~`BTN-SB-046`  | `DATA-SB-008`, `DATA-SB-011` | `PARTIAL` |
+| `PAGE-SB-008` | 同行详情区                        | `apps/desktop/src/app/ai-store-brain/peer-tab.tsx`         | `BTN-SB-047`, `BTN-SB-048` | `DATA-SB-009`                | `LOCAL-VERIFIED` |
+| `PAGE-SB-009` | 优化方案 Tab 与商品预览           | `apps/desktop/src/app/ai-store-brain/optimizer-tab.tsx`    | `BTN-SB-049`~`BTN-SB-061`  | `DATA-SB-011`, `DATA-SB-012` | `LOCAL-VERIFIED` |
+| `PAGE-SB-010` | Dreamina 生成区                   | `apps/desktop/src/app/ai-store-brain/optimizer-tab.tsx`    | `BTN-SB-062`~`BTN-SB-067`  | `DATA-SB-013`                | `LOCAL-VERIFIED` |
+| `PAGE-SB-011` | 巡店与审批 Tab                    | `apps/desktop/src/app/ai-store-brain/patrol-tab.tsx`       | `BTN-SB-068`~`BTN-SB-076`  | `DATA-SB-014`~`DATA-SB-018`  | `LOCAL-VERIFIED` |
+| `PAGE-SB-012` | 审批卡片区                        | `apps/desktop/src/app/ai-store-brain/patrol-tab.tsx`       | `BTN-SB-077`~`BTN-SB-081`  | `DATA-SB-012`, `DATA-SB-015` | `PARTIAL` |
+| `PAGE-SB-013` | 执行详情、实验与审计区            | `apps/desktop/src/app/ai-store-brain/patrol-tab.tsx`       | `BTN-SB-082`~`BTN-SB-087`  | `DATA-SB-016`~`DATA-SB-019`  | `LOCAL-VERIFIED` |
+| `PAGE-SB-014` | AI 店脑 Agent 会话入口            | 复用 Desktop Chat + `ai-store-brain` profile               | `BTN-SB-008`               | `DATA-SB-020`                | `LOCAL-VERIFIED` |
+| `PAGE-SB-015` | 巡店计划区                        | `apps/desktop/src/app/ai-store-brain/patrol-tab.tsx`       | `BTN-SB-088`~`BTN-SB-092`  | `DATA-SB-017`                | `LOCAL-VERIFIED` |
 
 ---
 
@@ -275,9 +278,9 @@ AI 店脑统一使用领域码 `SB`（Store Brain），避免与仓库其他逻�
 | `ACT-SB-061` | 批准并预约执行          | approval id + time             | scheduled execution | `API-SB-026`, `API-SB-030`     | `FLOW-SB-011`                |
 | `ACT-SB-062` | 驳回方案                | approval id + reason           | rejected            | `API-SB-026`                   | `FLOW-SB-010`                |
 | `ACT-SB-063` | 请求修改                | approval id + notes            | draft revision      | `API-SB-026`                   | `FLOW-SB-010`                |
-| `ACT-SB-064` | 重试失败字段            | execution id + fields          | result              | `API-SB-030`, `API-SB-031`     | `FLOW-SB-011`                |
+| `ACT-SB-064` | 重试失败字段            | execution id                   | new approval plan   | `API-SB-035`                   | `FLOW-SB-011`                |
 | `ACT-SB-065` | 创建回滚审批            | execution id                   | rollback approval   | `API-SB-032`                   | `FLOW-SB-011`                |
-| `ACT-SB-066` | 标记人工处理并复核      | execution id                   | verified state      | `API-SB-031`                   | `FLOW-SB-011`                |
+| `ACT-SB-066` | 标记人工处理并复核      | execution id + fresh snapshot  | verified state      | `API-SB-036`                   | `FLOW-SB-011`                |
 | `ACT-SB-067` | 结束实验                | experiment id                  | closed result       | `API-SB-028`                   | `FLOW-SB-014`                |
 | `ACT-SB-068` | 筛选运行/审计           | filters                        | page                | local query/API                | `FLOW-SB-014`                |
 | `ACT-SB-069` | 读取执行字段 Diff       | execution id                   | diff                | `API-SB-027`                   | `FLOW-SB-011`                |
@@ -383,10 +386,11 @@ ACT-SB-046 → DATA-SB-015 pending
 
 ```text
 approved → 执行前重验登录 + 权限 + baselineVersion + 利润线
-→ API-SB-030 创建幂等执行 → API-SB-005 白名单站点动作
-→ API-SB-031 重新读取线上版本逐字段验证
+→ API-SB-030 创建幂等执行 → API-SB-034 后端原子核销一次性授权
+→ API-SB-005 编译期白名单站点动作 → 主进程重读线上值
+→ API-SB-031 主进程回传逐字段验证结果
 → success: verified + rollback snapshot
-→ partial: 只重试失败字段
+→ partial/failed: API-SB-035 只把未成功字段生成新审批；或 API-SB-036 人工处理后重读
 → rollback: ACT-SB-065 → 新审批 → 受控恢复
 ```
 
@@ -402,17 +406,18 @@ BTN-SB-008/BTN-SB-027 → ai-store-brain profile 新会话
 ### `FLOW-SB-013` 定时巡店
 
 ```text
-PAGE-SB-015 → ACT-SB-070 → ACT-SB-071
-→ Hermes Cron job → 到期先 FLOW-SB-003 会话检查
-→ FLOW-SB-004 同步 → FLOW-SB-006 诊断 → 可选 FLOW-SB-007
-→ 只生成草稿和提醒；永不无审批写平台
+PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
+→ Desktop 立即巡店：FLOW-SB-003 会话检查 → FLOW-SB-004 同步 → FLOW-SB-006
+→ Headless Cron：只读取最近脱敏同步；超过 24 小时失败关闭并提醒回 Desktop 同步
+→ 只生成诊断/草稿/提醒；永不无审批写平台
 ```
 
 ### `FLOW-SB-014` 实验与审计
 
 ```text
-执行 verified → 创建 DATA-SB-018 实验
-→ 基线期 vs 实验期 + 利润保护线 + 停止条件
+执行 verified + 目标指标已授权 → 创建 DATA-SB-018 实验
+→ 保存变量、基线区间、实验周期、利润保护线、停止条件
+→ 只有同步到晚于基线期的新经营数据才允许复盘
 → ACT-SB-055 复盘 → 保留 / 再实验 / 回滚
 → 所有阶段写 DATA-SB-019 审计事件
 ```
@@ -454,13 +459,13 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071
 
 | ID           | 接口                                  | 方法/动作 | 输入                                           | 输出                     | 状态            |
 | ------------ | ------------------------------------- | --------- | ---------------------------------------------- | ------------------------ | --------------- |
-| `API-SB-001` | `storeBrain.session.openLogin`        | IPC       | return URL                                     | window state             | `PLANNED-M0`    |
-| `API-SB-002` | `storeBrain.session.verify`           | IPC       | store hint                                     | `DATA-SB-002`            | `PLANNED-M0`    |
-| `API-SB-003` | `storeBrain.session.selectCookieFile` | IPC       | 无                                             | main-process file handle | `PLANNED-M0`    |
-| `API-SB-004` | `storeBrain.session.importCookies`    | IPC       | file handle + confirm                          | sanitized summary        | `PLANNED-M0`    |
-| `API-SB-005` | `storeBrain.adapter.execute`          | IPC       | registered action + params + optional approval | `DATA-SB-021`            | `PLANNED-M0/M4` |
-| `API-SB-006` | `storeBrain.session.selectStore`      | IPC       | store id                                       | connection summary       | `PLANNED-M0`    |
-| `API-SB-007` | `storeBrain.session.disconnect`       | IPC       | delete-data flag                               | disconnected result      | `PLANNED-M0`    |
+| `API-SB-001` | `storeBrain.session.openLogin`        | IPC       | 固定登录 URL                                   | window state             | `LOCAL-VERIFIED`    |
+| `API-SB-002` | `storeBrain.session.verify`           | IPC       | 无                                             | `DATA-SB-002`            | `LOCAL-VERIFIED`    |
+| `API-SB-003` | `storeBrain.session.selectCookieFile` | IPC       | 无                                             | import ID + 脱敏摘要      | `LOCAL-VERIFIED`    |
+| `API-SB-004` | `storeBrain.cookies.commit/cancel`    | IPC       | import ID + confirm                            | sanitized status         | `LOCAL-VERIFIED`    |
+| `API-SB-005` | `storeBrain.adapter.execute`          | IPC       | 编译期 title action + 一次性授权               | `DATA-SB-021`            | `LOCAL-VERIFIED`    |
+| `API-SB-006` | `PUT /stores/{id}/select`             | HTTP      | store id                                       | connection summary       | `LOCAL-VERIFIED`    |
+| `API-SB-007` | `storeBrain.session.disconnect`       | IPC       | 无                                             | disconnected result      | `LOCAL-VERIFIED`    |
 
 `API-SB-005` 只接受编译期注册的 action ID，不允许 Renderer、Agent 或后端提交任意 JavaScript。
 
@@ -470,32 +475,35 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071
 
 | ID           | 方法与路径                         | 用途                          | 主要数据                     | 状态            |
 | ------------ | ---------------------------------- | ----------------------------- | ---------------------------- | --------------- |
-| `API-SB-008` | `POST /sync-runs`                  | 创建同步运行                  | `DATA-SB-014`                | `PLANNED-M0`    |
-| `API-SB-009` | `POST /sync-runs/{id}/batches`     | 接收脱敏同步批次              | `DATA-SB-004`                | `PLANNED-M0`    |
-| `API-SB-010` | `GET /connection`                  | 获取业务侧连接摘要            | `DATA-SB-002`                | `PLANNED-M0`    |
-| `API-SB-011` | `GET /overview`                    | 获取总览与指标详情            | `DATA-SB-005`, `DATA-SB-006` | `PLANNED-M1`    |
-| `API-SB-012` | `GET /reports/{id}` / export       | 读取/导出巡店报告             | `DATA-SB-006`                | `PLANNED-M1`    |
-| `API-SB-013` | `GET /evidence/{id}`               | 读取脱敏证据                  | `DATA-SB-008`                | `PLANNED-M1`    |
-| `API-SB-014` | `GET /products`                    | 商品列表、搜索、筛选、排序    | `DATA-SB-007`                | `PLANNED-M1`    |
-| `API-SB-015` | `GET /products/{id}/diagnosis`     | 读取商品诊断                  | `DATA-SB-008`                | `PLANNED-M1`    |
-| `API-SB-016` | `POST /products/{id}/diagnoses`    | 重新诊断                      | `DATA-SB-008`                | `PLANNED-M1`    |
-| `API-SB-017` | `GET /products/{id}/versions`      | 版本历史与 Diff               | `DATA-SB-011`                | `PLANNED-M1`    |
-| `API-SB-018` | `GET/POST /peer-samples`           | 查询同行、详情、保存样本组    | `DATA-SB-009`, `DATA-SB-010` | `PLANNED-M2`    |
-| `API-SB-019` | `POST /analysis/generate`          | 对标结论、标题候选、方案 seed | `DATA-SB-010`, `DATA-SB-012` | `PLANNED-M2/M3` |
-| `API-SB-020` | `POST/PATCH /plans`                | 创建、保存、恢复草稿          | `DATA-SB-012`                | `PLANNED-M3`    |
-| `API-SB-021` | `GET/POST /assets`                 | 本店素材选择与导入            | asset refs                   | `PLANNED-M3`    |
-| `API-SB-022` | `POST /plans/{id}/submit`          | 事实/利润/规则检查并提交审批  | `DATA-SB-015`                | `PLANNED-M4`    |
-| `API-SB-023` | `POST/GET /assets/dreamina`        | Dreamina 提交和查询           | `DATA-SB-013`                | `PLANNED-M3`    |
-| `API-SB-024` | `GET/POST/PATCH /runs`             | 巡店运行、暂停、恢复          | `DATA-SB-014`                | `PLANNED-M5`    |
-| `API-SB-025` | `GET/POST/PATCH/DELETE /schedules` | 巡店计划                      | `DATA-SB-017`                | `PLANNED-M5`    |
-| `API-SB-026` | `GET/POST /approvals`              | 审批详情与决定                | `DATA-SB-015`                | `PLANNED-M4`    |
-| `API-SB-027` | `GET /executions/{id}`             | 执行详情和字段 Diff           | `DATA-SB-016`                | `PLANNED-M4`    |
-| `API-SB-028` | `GET/POST /experiments`            | 实验创建、复盘、结束          | `DATA-SB-018`                | `PLANNED-M5`    |
-| `API-SB-029` | `GET /audit-events` / export       | 审计查询与导出                | `DATA-SB-019`                | `PLANNED-M4/M5` |
-| `API-SB-030` | `POST /executions`                 | 从有效审批创建幂等执行        | `DATA-SB-016`                | `PLANNED-M4`    |
-| `API-SB-031` | `POST /executions/{id}/verify`     | 重新读取并逐字段验证          | `DATA-SB-016`                | `PLANNED-M4`    |
-| `API-SB-032` | `POST /executions/{id}/rollback`   | 创建回滚审批                  | `DATA-SB-022`                | `PLANNED-M4`    |
-| `API-SB-033` | Hermes Cron jobs API               | 创建/更新/停用巡店 job        | `DATA-SB-017`                | `PLANNED-M5`    |
+| `API-SB-008` | `POST /sync-runs`                    | 创建同步运行                    | `DATA-SB-014`                | `LOCAL-VERIFIED` |
+| `API-SB-009` | `POST /sync-runs/{id}/ingest`        | 接收编译适配器脱敏快照          | `DATA-SB-004`                | `LOCAL-VERIFIED` |
+| `API-SB-010` | `GET /connection`                    | 获取业务侧连接摘要              | `DATA-SB-002`                | `LOCAL-VERIFIED` |
+| `API-SB-011` | `GET /overview`                      | 获取总览与指标详情              | `DATA-SB-005`, `DATA-SB-006` | `LOCAL-VERIFIED` |
+| `API-SB-012` | `GET /reports/{id}` / export         | 读取/导出巡店报告               | `DATA-SB-006`                | `DEFERRED` |
+| `API-SB-013` | `GET /evidence/{id}`                 | 读取脱敏证据摘要                | `DATA-SB-008`                | `LOCAL-VERIFIED` |
+| `API-SB-014` | `GET /products`                      | 商品列表、搜索、筛选、排序      | `DATA-SB-007`                | `LOCAL-VERIFIED` |
+| `API-SB-015` | `GET /products/{id}/diagnoses`       | 读取商品诊断                    | `DATA-SB-008`                | `LOCAL-VERIFIED` |
+| `API-SB-016` | `POST /products/{id}/diagnoses`      | 重新诊断                        | `DATA-SB-008`                | `LOCAL-VERIFIED` |
+| `API-SB-017` | `GET /products/{id}/versions`        | 版本历史                        | `DATA-SB-011`                | `LOCAL-VERIFIED` |
+| `API-SB-018` | `/peer-samples` + `/peer-groups`     | 公开样本、筛选和样本组          | `DATA-SB-009`, `DATA-SB-010` | `LOCAL-VERIFIED` |
+| `API-SB-019` | `POST /analysis/generate`            | 生成结构化对标结论              | `DATA-SB-010`, `DATA-SB-012` | `LOCAL-VERIFIED` |
+| `API-SB-020` | `POST/PATCH /plans`                  | 创建、保存和策略化草稿          | `DATA-SB-012`                | `LOCAL-VERIFIED` |
+| `API-SB-021` | 本店素材选择与导入                   | 本店素材库                      | asset refs                   | `DEFERRED` |
+| `API-SB-022` | `POST /plans/{id}/submit`            | 校验并提交审批                  | `DATA-SB-015`                | `LOCAL-VERIFIED` |
+| `API-SB-023` | `POST/GET /assets/dreamina`          | Dreamina 提交和查询             | `DATA-SB-013`                | `LOCAL-VERIFIED` |
+| `API-SB-024` | `GET/POST /runs`                     | 只读巡店运行与记录              | `DATA-SB-014`                | `LOCAL-VERIFIED` |
+| `API-SB-025` | `GET/PUT/DELETE /schedules/{store}`  | 巡店计划                        | `DATA-SB-017`                | `LOCAL-VERIFIED` |
+| `API-SB-026` | `/approvals` + `/{id}/decision`      | 审批详情、批准、驳回、请求修改  | `DATA-SB-015`                | `LOCAL-VERIFIED` |
+| `API-SB-027` | `GET /executions/{id}`               | 执行详情和字段状态              | `DATA-SB-016`                | `LOCAL-VERIFIED` |
+| `API-SB-028` | `GET/POST /experiments` + complete   | 实验创建、复盘、再实验和结束    | `DATA-SB-018`                | `LOCAL-VERIFIED` |
+| `API-SB-029` | `GET /audit-events` + UI export      | 审计查询与脱敏导出              | `DATA-SB-019`                | `LOCAL-VERIFIED` |
+| `API-SB-030` | `POST /executions`                   | 从有效审批创建幂等执行          | `DATA-SB-016`                | `LOCAL-VERIFIED` |
+| `API-SB-031` | `POST /executions/{id}/verify`       | 主进程回传逐字段重读验证        | `DATA-SB-016`                | `LOCAL-VERIFIED` |
+| `API-SB-032` | `POST /executions/{id}/rollback`     | 创建回滚审批                    | `DATA-SB-022`                | `LOCAL-VERIFIED` |
+| `API-SB-033` | Hermes Cron jobs API                 | 创建/更新/停用巡店 job          | `DATA-SB-017`                | `LOCAL-VERIFIED` |
+| `API-SB-034` | `POST /executions/{id}/authorize`    | 写入前原子核销一次性授权        | `DATA-SB-015`, `DATA-SB-016` | `LOCAL-VERIFIED` |
+| `API-SB-035` | `POST /executions/{id}/retry`        | 仅为未成功字段创建新审批        | `DATA-SB-012`, `DATA-SB-015` | `LOCAL-VERIFIED` |
+| `API-SB-036` | `POST /executions/{id}/manual-verify`| 人工处理后用新快照逐字段复核    | `DATA-SB-016`                | `LOCAL-VERIFIED` |
 
 ### 7.3 Dreamina CLI 边界
 
@@ -562,6 +570,10 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071
 | `RULE-SB-048` | 行为配置进 `config.yaml`，只有凭证进 `.env`，不新增非凭证 `HERMES_*`                 | 配置                         | `TEST-SB-083`                               |
 | `RULE-SB-049` | feature-owned shared state 使用小型 nanostores，不建 monolithic hook                 | Desktop UI                   | `TEST-SB-084`                               |
 | `RULE-SB-050` | 视觉遵循 Hermes 设计系统、Codicons、键盘和 reduced-motion 规范                       | 全 UI                        | `TEST-SB-085`~`TEST-SB-088`                 |
+| `RULE-SB-051` | 一次性授权必须由 Electron 主进程在平台点击前向后端原子核销；核销失败不得触发写入     | `API-SB-005`, `API-SB-034`  | `TEST-SB-090`                               |
+| `RULE-SB-052` | 所有分页游标必须在隔离业务库中解析；不能依赖不存在或跨库的隐式读取                  | 列表 API                     | `TEST-SB-091`                               |
+| `RULE-SB-053` | 重试只能复制未成功字段并重新审批；人工关单必须通过专用会话新快照匹配批准值           | `API-SB-035`, `API-SB-036`  | `TEST-SB-092`                               |
+| `RULE-SB-054` | 实验必须有目标指标基线、变量、区间、周期、利润线和停止条件；无新实验期数据不得复盘   | `DATA-SB-012`, `DATA-SB-018`| `TEST-SB-093`                               |
 
 ---
 
@@ -670,6 +682,10 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071
 | `TEST-SB-087` | 键盘焦点、Escape、ARIA、reduced motion | a11y/manual + component                                 | `RULE-SB-050` | 每阶段   | 原型 `VERIFIED` |
 | `TEST-SB-088` | 同状态参考图对照且 P0/P1/P2 清零       | Product Design QA                                       | `RULE-SB-050` | 每阶段   | 原型 `VERIFIED` |
 | `TEST-SB-089` | 逻辑地图关系与实施计划引用审计         | `node scripts/check-ai-store-brain-logic-map.mjs`       | 地图治理      | 每阶段   | `VERIFIED`      |
+| `TEST-SB-090` | 主进程写前核销、写后验真；无授权不点击 | Electron + API integration                              | `RULE-SB-051` | M4       | `LOCAL-VERIFIED` |
+| `TEST-SB-091` | 审批/运行/实验/审计游标分页           | API integration                                        | `RULE-SB-052` | M4/M5    | `LOCAL-VERIFIED` |
+| `TEST-SB-092` | 失败字段新审批、幂等重试、人工重读关单 | service/API integration                                | `RULE-SB-053` | M4       | `LOCAL-VERIFIED` |
+| `TEST-SB-093` | 方案策略、指标基线、新实验期门禁       | service/API/component                                  | `RULE-SB-054` | M3/M5    | `LOCAL-VERIFIED` |
 
 ---
 
@@ -737,3 +753,51 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071
 | 实施计划引用但地图未定义的编号 | 0     |
 
 此记录只证明地图结构完整，不代表生产功能已经实现。生产完成度以每个编号的状态和验收证据为准。
+
+## 14. 生产实施与验收记录
+
+### 14.1 2026-07-20 本地生产实现审计
+
+结论：`GO WITH BLOCKERS`。M0—M5 的本地业务骨架、安全边界、五 Tab、插件库、专用 Agent、审批、单字段执行、Cron 映射、实验和审计已实现；真实登录、经营指标、Dreamina 付费生成和真实平台写回仍需外部授权验收。
+
+| 证据 | 结果 |
+| ---- | ---- |
+| `python -m pytest -q plugins/ai_store_brain/tests` | 20 passed；临时 `HERMES_HOME` 隔离数据库 |
+| `ruff check plugins/ai_store_brain` | PASS |
+| `apps/shared` typecheck + contract tests | PASS；5 tests |
+| Desktop AI 店脑目标 Vitest | PASS；含路由 9 files / 19 tests |
+| Electron session/hardening/policy tests | PASS；33 tests |
+| BrowserPane 独立回归 | PASS；39 tests |
+| AI 店脑目标 ESLint | PASS |
+| Desktop 全量 typecheck | AI 店脑无错误；被既有 `src/components/chat/intro.test.tsx` 的 `onQuickStart` 类型错误阻塞 |
+| `node scripts/check-ai-store-brain-logic-map.mjs` | PASS；14 CAP / 15 PAGE / 92 BTN / 72 ACT / 14 FLOW / 22 DATA / 36 API / 54 RULE / 93 TEST |
+
+### 14.2 已验证安全边界
+
+1. 固定专用分区 `persist:hermes-browser-ai-store-brain`；断开只清该分区。
+2. Cookie 文件两阶段预览/确认，值不回传；格式、域名、过期、风控和失败回滚有测试。
+3. 站点动作是编译期标题 action，不接受 Renderer/Agent/HTTP 提交任意 JavaScript。
+4. 一次性授权只保存摘要；Electron 主进程在平台点击前调用 `API-SB-034` 原子核销，失败不点击；主进程在重读后调用 `API-SB-031` 验真。
+5. 无授权、错误令牌、篡改变更、重放、基线冲突、页面漂移、零/多匹配、验证码/风控都失败关闭。
+6. 回滚从执行前快照生成新方案、再次审批，并通过 `rollbackOfExecutionId` 绑定原执行。
+7. 失败字段重试只产生新审批，不复用成功副作用；人工处理只有专用会话新快照与批准值一致才能关单。
+8. Cron 提示和 CLI 明确只读；超过 24 小时的数据失败关闭；没有任何无审批写平台配置。
+9. 实验需要已授权目标指标基线，保存变量/区间/周期/利润线/停止条件；没有晚于基线的新数据不能复盘，结论明确不宣称因果。
+10. 审计表由 SQLite trigger 阻止更新/删除，导出不含 Cookie/Token/DOM。
+
+### 14.3 外部阻塞与恢复动作
+
+| 阻塞 | 当前证据 | 恢复动作 | 对应编号 |
+| ---- | -------- | -------- | -------- |
+| 专用分区真实登录 | 用户提供的 Cookie 文件在隔离 Electron E2E 中返回 `SESSION_EXPIRED`，导入已回滚清理 | 在 AI 店脑专用登录窗口手动完成登录，或提供仍有效 Cookie 后重跑 E2E | `CAP-SB-002`, `TEST-SB-080` |
+| 生意经经营指标 | 已识别真实门店“鑫沅轩茶府”和 6 个在售商品，但 `life-data.cn` 指标授权未成立 | 店长在抖音来客完成生意经授权，再同步至少一个完整 7 天区间 | `CAP-SB-004`, `CAP-SB-005` |
+| Dreamina 实际生成 | 已按 skill 执行 help-first 并固定 5.0；未提交扣积分任务 | 用户明确确认一次 1:1 单张 2K 测试生成后执行并记录 `submit_id` | `CAP-SB-009`, `TEST-SB-050` |
+| 真实写入与回滚 | 本地完整闭环通过；尚未获得专用低风险测试商品和真实写入确认 | 指定测试商品，批准“标题 A→B→重读→回滚 A→重读”一次 | `CAP-SB-011`, `TEST-SB-078` |
+| 到期 Cron 联机同步 | Headless Cron 无权读取 Electron 专用登录分区，当前只分析 24 小时内已同步数据 | 保持只读失败关闭；后续需要 Desktop 在线事件桥才能做“到期先同步” | `CAP-SB-013`, `TEST-SB-065` |
+
+### 14.4 明确未冒充完成的范围
+
+- `API-SB-012` 独立巡店报告接口、`API-SB-021` 通用本店素材库为 `DEFERRED`；当前由总览/运行记录和 Dreamina 任务区承担安全子集。
+- 同行对标当前支持公开 HTTPS 样本录入、筛选、2—5 样本组和结构化结论；自动搜索/抓取同行仍需合法公开来源适配器，因此 `CAP-SB-007` 为 `PARTIAL`。
+- 审批执行当前只开放一个低风险标题字段；封面、简介、标签、价格、有效期、上下架未经过真实页面逐字段验证前保持关闭。
+- `批准并预约` 不会在缺少 Desktop 在线会话桥时伪装成可执行能力；当前仅支持明确确认后的立即执行。

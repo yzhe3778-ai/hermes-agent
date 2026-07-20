@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator, Sequence
 
 from .migrations import apply_migrations
 
@@ -27,6 +27,13 @@ class StoreBrainDatabase:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as conn:
             apply_migrations(conn)
+
+    def fetchone(
+        self, query: str, parameters: Sequence[Any] = ()
+    ) -> sqlite3.Row | None:
+        """Run a read-only single-row query with the same connection policy."""
+        with self.connection() as conn:
+            return conn.execute(query, parameters).fetchone()
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:

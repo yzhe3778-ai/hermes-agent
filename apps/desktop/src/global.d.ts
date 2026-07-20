@@ -1,4 +1,9 @@
-import type { CookieImportPreview, StoreBrainConnectionStatus, StoreBrainReadSnapshot } from '@hermes/shared'
+import type {
+  CookieImportPreview,
+  StoreBrainConnectionStatus,
+  StoreBrainReadSnapshot,
+  StoreBrainSessionBridge
+} from '@hermes/shared'
 
 import type {
   PetOverlayBounds,
@@ -68,6 +73,7 @@ declare global {
         cancelCookieImport: (importId: string) => Promise<boolean>
         commitCookieImport: (importId: string) => Promise<StoreBrainConnectionStatus>
         disconnect: () => Promise<StoreBrainConnectionStatus>
+        executeApprovedPlan: StoreBrainSessionBridge['executeApprovedPlan']
         openLogin: () => Promise<StoreBrainConnectionStatus>
         readSnapshot: () => Promise<StoreBrainReadSnapshot>
         selectCookieFile: () => Promise<CookieImportPreview | null>

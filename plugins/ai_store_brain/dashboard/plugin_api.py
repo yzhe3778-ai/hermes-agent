@@ -91,9 +91,10 @@ class MetricRead(ApiModel):
     gross_merchandise_value_fen: int | None = Field(default=None, ge=0)
     impressions: int | None = Field(default=None, ge=0)
     orders: int | None = Field(default=None, ge=0)
-    product_id: str = Field(min_length=1, max_length=200)
+    platform_product_id: str = Field(min_length=1, max_length=200)
     range: TimeRange
     refunds: int | None = Field(default=None, ge=0)
+    store_id: str = Field(min_length=1, max_length=200)
     unit_price_fen: int | None = Field(default=None, ge=0)
     visitors: int | None = Field(default=None, ge=0)
 
@@ -115,7 +116,167 @@ class ReadSnapshot(ApiModel):
             raise ValueError("every store must reference the supplied account")
         if any(product.store_id not in store_ids for product in self.products):
             raise ValueError("every product must reference a supplied store")
+        product_keys = {
+            (product.store_id, product.platform_product_id)
+            for product in self.products
+        }
+        if any(metric.store_id not in store_ids for metric in self.metrics):
+            raise ValueError("every metric must reference a supplied store")
+        if any(
+            (metric.store_id, metric.platform_product_id) not in product_keys
+            for metric in self.metrics
+        ):
+            raise ValueError("every metric must reference a supplied product")
         return self
+
+
+class CreatePeerSampleRequest(ApiModel):
+    captured_at: datetime
+    city: str | None = Field(default=None, max_length=80)
+    distance_meters: int | None = Field(default=None, ge=0, le=1_000_000)
+    price_fen: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    product_id: str = Field(min_length=1, max_length=200)
+    source_label: str = Field(min_length=1, max_length=120)
+    source_url: str = Field(min_length=8, max_length=2_000)
+    store_name: str = Field(min_length=1, max_length=120)
+    summary: str = Field(min_length=1, max_length=500)
+    tags: list[str] = Field(default_factory=list, max_length=20)
+    title: str = Field(min_length=1, max_length=240)
+
+
+class SavePeerGroupRequest(ApiModel):
+    name: str = Field(min_length=1, max_length=120)
+    product_id: str = Field(min_length=1, max_length=200)
+    sample_ids: list[str] = Field(min_length=2, max_length=5)
+
+
+class GeneratePeerComparisonRequest(ApiModel):
+    peer_group_id: str = Field(min_length=1, max_length=200)
+
+
+OptimizationField = Literal[
+    "cover", "title", "description", "tags", "price", "benefits"
+]
+
+
+class FieldChangeRequest(ApiModel):
+    field: OptimizationField
+    proposed_value: Any
+    rationale: str = Field(max_length=1_000)
+    source_evidence_ids: list[str] = Field(default_factory=list, max_length=100)
+
+
+class OptimizationStrategyRequest(ApiModel):
+    expected_direction: Literal["decrease", "increase", "maintain"] | None = None
+    risk_note: str | None = Field(default=None, min_length=1, max_length=1_000)
+    rollback_point: str | None = Field(default=None, min_length=1, max_length=1_000)
+    stop_condition: str | None = Field(default=None, min_length=1, max_length=1_000)
+    suggested_experiment_days: int | None = Field(default=None, ge=1, le=90)
+    target_metric: Literal["gmv", "orders", "conversion_rate", "unit_price"] | None = None
+
+
+class CreateOptimizationPlanRequest(ApiModel):
+    cost_fen: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    diagnosis_ids: list[str] = Field(default_factory=list, max_length=100)
+    fields: list[OptimizationField] = Field(min_length=1, max_length=6)
+    min_margin_rate: float = Field(default=0.3, ge=0, lt=1)
+    peer_group_id: str | None = Field(default=None, max_length=200)
+    product_id: str = Field(min_length=1, max_length=200)
+    strategy: OptimizationStrategyRequest | None = None
+
+    @model_validator(mode="after")
+    def validate_unique_fields(self) -> "CreateOptimizationPlanRequest":
+        if len(self.fields) != len(set(self.fields)):
+            raise ValueError("fields must be unique")
+        return self
+
+
+class UpdateOptimizationPlanRequest(ApiModel):
+    changes: list[FieldChangeRequest] = Field(min_length=1, max_length=6)
+    cost_fen: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    expected_updated_at: datetime
+    min_margin_rate: float | None = Field(default=None, ge=0, lt=1)
+    strategy: OptimizationStrategyRequest | None = None
+
+
+class CreateGeneratedAssetTaskRequest(ApiModel):
+    aspect_ratio: str = Field(min_length=1, max_length=20)
+    count: int = Field(ge=1, le=10)
+    credit_confirmed: bool
+    model_ref: str = Field(default="5.0", min_length=1, max_length=30)
+    plan_id: str = Field(min_length=1, max_length=200)
+    prompt: str = Field(min_length=1, max_length=4_000)
+    reference_asset_ids: list[str] = Field(default_factory=list, max_length=10)
+
+
+class ApprovalDecisionRequest(ApiModel):
+    confirmed: bool = False
+    decision: Literal["approve", "reject", "request_revision"]
+    expected_plan_fingerprint: str = Field(min_length=1, max_length=200)
+    note: str | None = Field(default=None, max_length=2_000)
+
+
+class CreateExecutionRequest(ApiModel):
+    plan_id: str = Field(min_length=1, max_length=200)
+
+
+class FieldExecutionResultRequest(ApiModel):
+    error_code: str | None = Field(default=None, max_length=200)
+    field: OptimizationField
+    status: Literal["succeeded", "failed", "skipped", "unknown"]
+    verified_at: datetime | None = None
+
+
+class PlatformExecutionResultRequest(ApiModel):
+    baseline_fingerprint: str = Field(min_length=1, max_length=200)
+    execution_id: str = Field(min_length=1, max_length=200)
+    field_results: list[FieldExecutionResultRequest] = Field(min_length=1, max_length=6)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+    post_write_content: dict[str, Any] | None
+    pre_write_content: dict[str, Any]
+
+
+class VerifyExecutionRequest(ApiModel):
+    authorization_token: str = Field(min_length=32, max_length=500)
+    result: PlatformExecutionResultRequest
+
+
+class ManualExecutionVerificationRequest(ApiModel):
+    content: ProductContentRead
+    platform_product_id: str = Field(min_length=1, max_length=200)
+
+
+class AuthorizedChangeRequest(ApiModel):
+    field: OptimizationField
+    proposed_value: Any
+
+
+class AuthorizeExecutionRequest(ApiModel):
+    approval_id: str = Field(min_length=1, max_length=200)
+    authorization_token: str = Field(min_length=32, max_length=500)
+    baseline_fingerprint: str = Field(min_length=1, max_length=200)
+    changes: list[AuthorizedChangeRequest] = Field(min_length=1, max_length=6)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+    platform_product_id: str = Field(min_length=1, max_length=200)
+
+
+class UpdatePatrolScheduleRequest(ApiModel):
+    cron_expression: str = Field(min_length=3, max_length=120)
+    enabled: bool
+    timezone: str = Field(min_length=1, max_length=80)
+
+
+class StartPatrolRequest(ApiModel):
+    store_id: str = Field(min_length=1, max_length=200)
+
+
+class StartExperimentRequest(ApiModel):
+    plan_id: str = Field(min_length=1, max_length=200)
+
+
+class ReviewExperimentRequest(ApiModel):
+    decision: Literal["keep", "rerun", "rollback"]
+    note: str = Field(min_length=1, max_length=2_000)
 
 
 SENSITIVE_KEY_PARTS = (
@@ -170,6 +331,8 @@ def _problem(error: StoreBrainServiceError) -> JSONResponse:
 def _snapshot_payload(model: ReadSnapshot) -> dict[str, Any]:
     value = model.model_dump(by_alias=False, mode="json")
     value["captured_at"] = model.captured_at.isoformat().replace("+00:00", "Z")
+    for metric in value["metrics"]:
+        metric["range"]["from"] = metric["range"].pop("from_")
     return value
 
 
@@ -263,6 +426,39 @@ def get_product(product_id: str, request: Request):
         return _problem(error)
 
 
+@router.get("/products/{product_id}/versions")
+def list_product_versions(product_id: str, request: Request):
+    return _service().list_product_versions(_workspace_id(request), product_id)
+
+
+@router.get("/products/{product_id}/diagnosis")
+def list_product_diagnoses(
+    product_id: str,
+    request: Request,
+    cursor: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    return _service().list_diagnoses(
+        _workspace_id(request), product_id, cursor=cursor, limit=limit
+    )
+
+
+@router.post("/products/{product_id}/diagnoses")
+def regenerate_product_diagnoses(product_id: str, request: Request):
+    try:
+        return _service().regenerate_diagnoses(_workspace_id(request), product_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/evidence/{evidence_id}")
+def get_evidence(evidence_id: str, request: Request):
+    try:
+        return _service().get_evidence(_workspace_id(request), evidence_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
 @router.get("/overview")
 def get_overview(
     request: Request,
@@ -275,4 +471,417 @@ def get_overview(
         _workspace_id(request),
         store_id=store_id,
         range_value={"from": range_from, "to": range_to, "timezone": timezone},
+    )
+
+
+@router.post("/peer-samples", status_code=201)
+def create_peer_sample(payload: CreatePeerSampleRequest, request: Request):
+    try:
+        value = payload.model_dump(by_alias=False, mode="json")
+        value["captured_at"] = payload.captured_at.isoformat().replace(
+            "+00:00", "Z"
+        )
+        return _service().create_peer_sample(_workspace_id(request), value)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/peer-samples")
+def list_peer_samples(
+    request: Request,
+    product_id: str = Query(alias="productId", min_length=1, max_length=200),
+    cursor: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=100),
+    city: str | None = Query(default=None, max_length=80),
+    max_distance_meters: int | None = Query(
+        default=None, alias="maxDistanceMeters", ge=0, le=1_000_000
+    ),
+    max_price_fen: int | None = Query(
+        default=None, alias="maxPriceFen", ge=0, le=1_000_000_000
+    ),
+    min_price_fen: int | None = Query(
+        default=None, alias="minPriceFen", ge=0, le=1_000_000_000
+    ),
+    query: str | None = Query(default=None, max_length=200),
+):
+    return _service().list_peer_samples(
+        _workspace_id(request),
+        product_id=product_id,
+        cursor=cursor,
+        limit=limit,
+        city=city,
+        max_distance_meters=max_distance_meters,
+        max_price_fen=max_price_fen,
+        min_price_fen=min_price_fen,
+        query=query,
+    )
+
+
+@router.post("/peer-groups", status_code=201)
+def save_peer_group(payload: SavePeerGroupRequest, request: Request):
+    try:
+        return _service().save_peer_group(
+            _workspace_id(request),
+            product_id=payload.product_id,
+            name=payload.name,
+            sample_ids=list(payload.sample_ids),
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/analysis/generate")
+def generate_peer_comparison(
+    payload: GeneratePeerComparisonRequest, request: Request
+):
+    try:
+        return _service().generate_peer_comparison(
+            _workspace_id(request), payload.peer_group_id
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/plans", status_code=201)
+def create_optimization_plan(
+    payload: CreateOptimizationPlanRequest, request: Request
+):
+    try:
+        return _service().create_optimization_plan(
+            _workspace_id(request),
+            product_id=payload.product_id,
+            fields=list(payload.fields),
+            diagnosis_ids=list(payload.diagnosis_ids),
+            peer_group_id=payload.peer_group_id,
+            cost_fen=payload.cost_fen,
+            min_margin_rate=payload.min_margin_rate,
+            strategy=(
+                payload.strategy.model_dump(exclude_none=True)
+                if payload.strategy
+                else {}
+            ),
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/plans/{plan_id}")
+def get_optimization_plan(plan_id: str, request: Request):
+    try:
+        return _service().get_optimization_plan(_workspace_id(request), plan_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.patch("/plans/{plan_id}")
+def update_optimization_plan(
+    plan_id: str, payload: UpdateOptimizationPlanRequest, request: Request
+):
+    try:
+        changes = payload.model_dump(by_alias=False, mode="json")["changes"]
+        expected_updated_at = payload.expected_updated_at.isoformat().replace(
+            "+00:00", "Z"
+        )
+        return _service().update_optimization_plan(
+            _workspace_id(request),
+            plan_id,
+            changes=changes,
+            expected_updated_at=expected_updated_at,
+            cost_fen=payload.cost_fen,
+            min_margin_rate=payload.min_margin_rate,
+            cost_supplied="cost_fen" in payload.model_fields_set,
+            strategy=(
+                payload.strategy.model_dump(exclude_none=True)
+                if payload.strategy
+                else None
+            ),
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/plans/{plan_id}/validate")
+def validate_optimization_plan(plan_id: str, request: Request):
+    try:
+        return _service().validate_optimization_plan(_workspace_id(request), plan_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/assets/dreamina", status_code=201)
+def create_generated_asset_task(
+    payload: CreateGeneratedAssetTaskRequest, request: Request
+):
+    try:
+        return _service().create_generated_asset_task(
+            _workspace_id(request),
+            plan_id=payload.plan_id,
+            prompt=payload.prompt,
+            model_ref=payload.model_ref,
+            aspect_ratio=payload.aspect_ratio,
+            count=payload.count,
+            credit_confirmed=payload.credit_confirmed,
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/assets/dreamina/{task_id}")
+def get_generated_asset_task(task_id: str, request: Request):
+    try:
+        return _service().get_generated_asset_task(_workspace_id(request), task_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/plans/{plan_id}/submit", status_code=201)
+def submit_optimization_plan(plan_id: str, request: Request):
+    try:
+        return _service().submit_optimization_plan(_workspace_id(request), plan_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/approvals")
+def list_approvals(
+    request: Request,
+    cursor: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    return _service().list_approvals(
+        _workspace_id(request), cursor=cursor, limit=limit
+    )
+
+
+@router.get("/approvals/{approval_id}")
+def get_approval(approval_id: str, request: Request):
+    try:
+        return _service().get_approval(_workspace_id(request), approval_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/approvals/{approval_id}/decision")
+def decide_approval(
+    approval_id: str, payload: ApprovalDecisionRequest, request: Request
+):
+    try:
+        return _service().decide_approval(
+            _workspace_id(request),
+            approval_id,
+            decision=payload.decision,
+            expected_plan_fingerprint=payload.expected_plan_fingerprint,
+            confirmed=payload.confirmed,
+            note=payload.note,
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/executions", status_code=201)
+def create_execution(payload: CreateExecutionRequest, request: Request):
+    try:
+        return _service().prepare_plan_execution(
+            _workspace_id(request), payload.plan_id
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/executions/{execution_id}")
+def get_execution(execution_id: str, request: Request):
+    try:
+        return _service().get_plan_execution(_workspace_id(request), execution_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/executions/{execution_id}/authorize")
+def authorize_execution(
+    execution_id: str, payload: AuthorizeExecutionRequest, request: Request
+):
+    try:
+        return _service().authorize_plan_execution(
+            _workspace_id(request),
+            execution_id,
+            authorization_token=payload.authorization_token,
+            approval_id=payload.approval_id,
+            baseline_fingerprint=payload.baseline_fingerprint,
+            idempotency_key=payload.idempotency_key,
+            platform_product_id=payload.platform_product_id,
+            changes=payload.model_dump(by_alias=False)["changes"],
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/executions/{execution_id}/verify")
+def verify_execution(
+    execution_id: str, payload: VerifyExecutionRequest, request: Request
+):
+    try:
+        result = payload.result.model_dump(by_alias=False, mode="json")
+        for item in result["field_results"]:
+            if item["verified_at"]:
+                item["verified_at"] = item["verified_at"].replace("+00:00", "Z")
+        return _service().verify_plan_execution(
+            _workspace_id(request),
+            execution_id,
+            authorization_token=payload.authorization_token,
+            result=result,
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/executions/{execution_id}/rollback", status_code=201)
+def create_rollback(execution_id: str, request: Request):
+    try:
+        return _service().create_rollback_plan(
+            _workspace_id(request), execution_id
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/executions/{execution_id}/retry", status_code=201)
+def create_retry(execution_id: str, request: Request):
+    try:
+        return _service().create_retry_plan(_workspace_id(request), execution_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/executions/{execution_id}/manual-verify")
+def verify_manual_execution(
+    execution_id: str,
+    payload: ManualExecutionVerificationRequest,
+    request: Request,
+):
+    try:
+        value = payload.content.model_dump(by_alias=False)
+        content = {
+            "benefits": value["benefits"],
+            "coverImageUrl": value["cover_image_url"],
+            "description": value["description"],
+            "priceFen": value["price_fen"],
+            "tags": value["tags"],
+            "title": value["title"],
+        }
+        return _service().verify_manual_execution(
+            _workspace_id(request),
+            execution_id,
+            platform_product_id=payload.platform_product_id,
+            content=content,
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/schedules/{store_id}")
+def get_patrol_schedule(store_id: str, request: Request):
+    return _service().get_patrol_schedule(_workspace_id(request), store_id)
+
+
+@router.put("/schedules/{store_id}")
+def update_patrol_schedule(
+    store_id: str, payload: UpdatePatrolScheduleRequest, request: Request
+):
+    try:
+        return _service().update_patrol_schedule(
+            _workspace_id(request),
+            store_id,
+            cron_expression=payload.cron_expression,
+            timezone=payload.timezone,
+            enabled=payload.enabled,
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.delete("/schedules/{store_id}")
+def delete_patrol_schedule(store_id: str, request: Request):
+    try:
+        return _service().delete_patrol_schedule(_workspace_id(request), store_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/runs", status_code=201)
+def start_patrol(payload: StartPatrolRequest, request: Request):
+    try:
+        return _service().start_patrol(_workspace_id(request), payload.store_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/runs")
+def list_patrol_runs(
+    request: Request,
+    schedule_id: str = Query(alias="scheduleId", min_length=1, max_length=200),
+    cursor: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    return _service().list_patrol_runs(
+        _workspace_id(request),
+        schedule_id,
+        cursor=cursor,
+        limit=limit,
+    )
+
+
+@router.post("/experiments", status_code=201)
+def start_experiment(payload: StartExperimentRequest, request: Request):
+    try:
+        return _service().start_experiment(_workspace_id(request), payload.plan_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/experiments")
+def list_experiments(
+    request: Request,
+    product_id: str = Query(alias="productId", min_length=1, max_length=200),
+    cursor: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    return _service().list_experiments(
+        _workspace_id(request),
+        product_id,
+        cursor=cursor,
+        limit=limit,
+    )
+
+
+@router.post("/experiments/{experiment_id}/complete")
+def complete_experiment(
+    experiment_id: str, payload: ReviewExperimentRequest, request: Request
+):
+    try:
+        return _service().complete_experiment(
+            _workspace_id(request),
+            experiment_id,
+            decision=payload.decision,
+            note=payload.note,
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/audit-events")
+def list_audit_events(
+    request: Request,
+    cursor: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=100),
+    entity_id: str | None = Query(default=None, alias="entityId", max_length=200),
+    entity_type: str | None = Query(default=None, alias="entityType", max_length=120),
+    outcome: str | None = Query(default=None, max_length=40),
+):
+    return _service().list_audit_events(
+        _workspace_id(request),
+        cursor=cursor,
+        limit=limit,
+        entity_id=entity_id,
+        entity_type=entity_type,
+        outcome=outcome,
     )

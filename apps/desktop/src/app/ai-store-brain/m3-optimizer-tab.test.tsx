@@ -1,0 +1,165 @@
+import type { OptimizationPlan, ProductSummary } from '@hermes/shared'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { ProductOptimizerTab } from './optimizer-tab'
+
+afterEach(() => cleanup())
+
+const capturedAt = '2026-07-20T00:00:00Z'
+
+const product: ProductSummary = {
+  content: {
+    benefits: [],
+    coverImageUrl: null,
+    description: '下午功夫茶',
+    priceFen: 8800,
+    tags: [],
+    title: '双人下午茶'
+  },
+  freshnessAt: capturedAt,
+  id: 'product-1',
+  metrics: {
+    conversionRate: null,
+    grossMerchandiseValueFen: null,
+    impressions: null,
+    orders: null,
+    range: { from: capturedAt, timezone: 'Asia/Shanghai', to: capturedAt },
+    refunds: null,
+    unitPriceFen: null,
+    visitors: null
+  },
+  platformDisplayedSales: 32,
+  platformProductId: 'platform-1',
+  status: 'active',
+  storeId: 'store-1',
+  updatedAt: capturedAt
+}
+
+const plan: OptimizationPlan = {
+  baseline: {
+    capturedAt,
+    content: product.content,
+    fingerprint: 'baseline-1',
+    productId: product.id
+  },
+  changes: [],
+  createdAt: capturedAt,
+  economics: { costFen: null, minMarginRate: 0.3 },
+  id: 'plan-1',
+  peerGroupId: null,
+  productId: product.id,
+  strategy: {
+    expectedDirection: 'increase',
+    riskNote: '先验证单一变量',
+    rollbackPoint: '恢复执行前快照',
+    stopCondition: '转化连续两天下降时停止',
+    suggestedExperimentDays: 7,
+    targetMetric: 'conversion_rate'
+  },
+  status: 'draft',
+  updatedAt: capturedAt,
+  validation: []
+}
+
+describe('优化方案页', () => {
+  it('保存可校验草稿，并且只有明确确认积分后才提交即梦 5.0', async () => {
+    const client = {
+      createAssetTask: vi.fn(async () => ({
+        completedAt: null,
+        costFen: null,
+        createdAt: capturedAt,
+        id: 'asset-task-1',
+        modelRef: '5.0',
+        outputAssetIds: [],
+        planId: plan.id,
+        provider: 'dreamina_cli' as const,
+        status: 'submitted' as const,
+        submitId: 'submit-1'
+      })),
+      createOptimizationPlan: vi.fn(async () => plan),
+      getAssetTask: vi.fn(async () => ({
+        completedAt: capturedAt,
+        costFen: null,
+        createdAt: capturedAt,
+        id: 'asset-task-1',
+        modelRef: '5.0',
+        outputAssetIds: ['asset-owned-1'],
+        planId: plan.id,
+        provider: 'dreamina_cli' as const,
+        status: 'succeeded' as const,
+        submitId: 'submit-1'
+      })),
+      updateOptimizationPlan: vi.fn(async (_id, input) => ({
+        ...plan,
+        changes: input.changes,
+        updatedAt: '2026-07-20T00:01:00Z'
+      })),
+      validateOptimizationPlan: vi.fn(async () => ({
+        ...plan,
+        status: 'ready_for_approval' as const,
+        updatedAt: '2026-07-20T00:02:00Z',
+        validation: [
+          {
+            code: 'READY',
+            field: null,
+            message: '事实、格式和利润保护检查通过，可提交审批。',
+            severity: 'info' as const
+          }
+        ]
+      }))
+    }
+
+    render(<ProductOptimizerTab client={client as never} products={[product]} />)
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '封面' }))
+    fireEvent.click(screen.getByRole('button', { name: '建立优化草稿' }))
+    await waitFor(() => expect(client.createOptimizationPlan).toHaveBeenCalledOnce())
+    expect(client.createOptimizationPlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fields: ['title', 'description', 'tags', 'price', 'cover'],
+        minMarginRate: 0.3,
+        productId: product.id,
+        strategy: expect.objectContaining({
+          suggestedExperimentDays: 7,
+          targetMetric: 'conversion_rate'
+        })
+      })
+    )
+
+    expect(screen.getByRole('button', { name: '确认并生成 1 张' }).hasAttribute('disabled')).toBe(true)
+    expect(client.createAssetTask).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('checkbox', { name: /我确认本次将调用即梦 5.0/ }))
+    fireEvent.click(screen.getByRole('button', { name: '确认并生成 1 张' }))
+    await waitFor(() => expect(client.createAssetTask).toHaveBeenCalledOnce())
+    expect(client.createAssetTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        creditConfirmed: true,
+        modelRef: '5.0',
+        planId: plan.id
+      })
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '刷新生图结果' }))
+    expect(await screen.findByText(/asset-owned-1/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('checkbox', { name: /人工选用此素材进入方案/ }))
+
+    fireEvent.change(screen.getByLabelText('优化标题'), { target: { value: '杭州双人功夫茶体验' } })
+    fireEvent.change(screen.getByLabelText('商品成本'), { target: { value: '60' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+    await waitFor(() => expect(client.updateOptimizationPlan).toHaveBeenCalledOnce())
+    expect(client.updateOptimizationPlan).toHaveBeenCalledWith(
+      plan.id,
+      expect.objectContaining({
+        changes: expect.arrayContaining([expect.objectContaining({ field: 'cover', proposedValue: 'asset-owned-1' })]),
+        costFen: 6000,
+        expectedUpdatedAt: capturedAt,
+        strategy: expect.objectContaining({ stopCondition: expect.any(String), targetMetric: 'conversion_rate' })
+      })
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '检查事实与利润' }))
+    expect(await screen.findByText('事实、格式和利润保护检查通过，可提交审批。')).toBeTruthy()
+    expect(client.validateOptimizationPlan).toHaveBeenCalledWith(plan.id)
+  })
+})

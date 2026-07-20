@@ -2,7 +2,9 @@ import type {
   Approval,
   StoreBrainAuditEvent,
   CreateGeneratedAssetTaskInput,
+  CreatePeerSampleInput,
   CreateOptimizationPlanInput,
+  EvidenceRef,
   StoreBrainCursorPage,
   StoreBrainCursorPagination,
   EntityId,
@@ -10,15 +12,20 @@ import type {
   ListAuditEventsInput,
   ListPeerSamplesInput,
   ListProductsInput,
+  ManualExecutionVerificationInput,
   OptimizationPlan,
   PatrolRun,
   PatrolSchedule,
   PeerGroup,
+  PeerComparison,
   PeerSample,
   PlanExecution,
+  PreparedPlanExecution,
   ProductDiagnosis,
   ProductSummary,
+  ProductVersion,
   ReviewApprovalInput,
+  ReviewExperimentInput,
   SavePeerGroupInput,
   StartSyncInput,
   StoreBrainConnectionStatus,
@@ -30,21 +37,27 @@ import type {
   SyncRun,
   TimeRange,
   UpdateOptimizationPlanInput,
-  UpdatePatrolScheduleInput
+  UpdatePatrolScheduleInput,
+  VerifyExecutionInput
 } from './types'
 
 export interface StoreBrainClient {
   approveApproval(approvalId: EntityId, input: ReviewApprovalInput): Promise<Approval>
+  completeExperiment(experimentId: EntityId, input: ReviewExperimentInput): Promise<StoreExperiment>
   createAssetTask(input: CreateGeneratedAssetTaskInput): Promise<GeneratedAssetTask>
   createOptimizationPlan(input: CreateOptimizationPlanInput): Promise<OptimizationPlan>
+  createPeerSample(input: CreatePeerSampleInput): Promise<PeerSample>
   createRollback(executionId: EntityId): Promise<OptimizationPlan>
-  executePlan(planId: EntityId): Promise<PlanExecution>
+  deletePatrolSchedule(storeId: EntityId): Promise<boolean>
+  executePlan(planId: EntityId): Promise<PreparedPlanExecution>
   getApproval(approvalId: EntityId): Promise<Approval>
   getAssetTask(taskId: EntityId): Promise<GeneratedAssetTask>
   getConnection(): Promise<StoreBrainConnectionStatus>
   getExecution(executionId: EntityId): Promise<PlanExecution>
+  getEvidence(evidenceId: EntityId): Promise<EvidenceRef>
   getHealth(): Promise<StoreBrainHealth>
   getOptimizationPlan(planId: EntityId): Promise<OptimizationPlan>
+  generatePeerComparison(peerGroupId: EntityId): Promise<PeerComparison>
   getOverview(storeId: EntityId, range: TimeRange): Promise<StoreOverview>
   getPatrolSchedule(storeId: EntityId): Promise<null | PatrolSchedule>
   getProduct(productId: EntityId): Promise<ProductSummary>
@@ -65,9 +78,13 @@ export interface StoreBrainClient {
   ): Promise<StoreBrainCursorPage<PatrolRun>>
   listPeerSamples(input: ListPeerSamplesInput): Promise<StoreBrainCursorPage<PeerSample>>
   listProducts(input: ListProductsInput): Promise<StoreBrainCursorPage<ProductSummary>>
+  listProductVersions(productId: EntityId): Promise<ProductVersion[]>
   listStores(): Promise<StoreSummary[]>
   ingestReadSnapshot(syncRunId: EntityId, snapshot: StoreBrainReadSnapshot): Promise<SyncRun>
   rejectApproval(approvalId: EntityId, input: ReviewApprovalInput): Promise<Approval>
+  requestApprovalRevision(approvalId: EntityId, input: ReviewApprovalInput): Promise<Approval>
+  regenerateDiagnoses(productId: EntityId): Promise<StoreBrainCursorPage<ProductDiagnosis>>
+  retryExecution(executionId: EntityId): Promise<OptimizationPlan>
   requestApproval(planId: EntityId): Promise<Approval>
   savePeerGroup(input: SavePeerGroupInput): Promise<PeerGroup>
   selectStore(storeId: EntityId): Promise<StoreBrainConnectionStatus>
@@ -80,5 +97,9 @@ export interface StoreBrainClient {
   ): Promise<OptimizationPlan>
   updatePatrolSchedule(storeId: EntityId, input: UpdatePatrolScheduleInput): Promise<PatrolSchedule>
   validateOptimizationPlan(planId: EntityId): Promise<OptimizationPlan>
-  verifyExecution(executionId: EntityId): Promise<PlanExecution>
+  verifyExecution(executionId: EntityId, input: VerifyExecutionInput): Promise<PlanExecution>
+  verifyManualExecution(
+    executionId: EntityId,
+    input: ManualExecutionVerificationInput
+  ): Promise<PlanExecution>
 }

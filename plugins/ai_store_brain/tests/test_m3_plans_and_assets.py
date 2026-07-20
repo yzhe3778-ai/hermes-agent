@@ -1,0 +1,280 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from plugins.ai_store_brain.adapters.dreamina import (
+    CommandResult,
+    DreaminaAdapterError,
+    DreaminaCliAdapter,
+)
+from plugins.ai_store_brain.dashboard import plugin_api
+from plugins.ai_store_brain.domain.service import StoreBrainService, default_database
+
+from .test_m0_api import client, create_sync, snapshot_payload
+
+
+def seed_product(client: TestClient) -> dict:
+    run = create_sync(client, include_metrics=False)
+    response = client.post(
+        f"/api/plugins/ai-store-brain/sync-runs/{run['id']}/ingest",
+        json=snapshot_payload(),
+    )
+    assert response.status_code == 200
+    return client.get(
+        "/api/plugins/ai-store-brain/products", params={"storeId": "store-1"}
+    ).json()["items"][0]
+
+
+def create_plan(client: TestClient, product_id: str, **overrides: object) -> dict:
+    payload: dict[str, object] = {
+        "costFen": 6_000,
+        "diagnosisIds": [],
+        "fields": ["title", "price"],
+        "minMarginRate": 0.3,
+        "productId": product_id,
+        "strategy": {
+            "expectedDirection": "increase",
+            "riskNote": "先验证单一变量",
+            "rollbackPoint": "恢复执行前快照",
+            "stopCondition": "转化连续两天下降时停止",
+            "suggestedExperimentDays": 7,
+            "targetMetric": "conversion_rate",
+        },
+    }
+    payload.update(overrides)
+    response = client.post("/api/plugins/ai-store-brain/plans", json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def update_plan(
+    client: TestClient, plan: dict, changes: list[dict], **overrides: object
+) -> dict:
+    payload: dict[str, object] = {
+        "changes": changes,
+        "expectedUpdatedAt": plan["updatedAt"],
+    }
+    payload.update(overrides)
+    response = client.patch(
+        f"/api/plugins/ai-store-brain/plans/{plan['id']}", json=payload
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_plan_keeps_immutable_baseline_and_rejects_stale_updates(
+    client: TestClient,
+) -> None:
+    product = seed_product(client)
+    plan = create_plan(client, product["id"])
+    assert plan["baseline"]["content"]["title"] == "双人下午茶"
+    assert plan["strategy"]["targetMetric"] == "conversion_rate"
+    assert plan["strategy"]["suggestedExperimentDays"] == 7
+
+    changed = snapshot_payload()
+    changed["products"][0]["content"]["title"] = "线上标题后来已更新"
+    second_run = create_sync(client, include_metrics=False)
+    assert (
+        client.post(
+            f"/api/plugins/ai-store-brain/sync-runs/{second_run['id']}/ingest",
+            json=changed,
+        ).status_code
+        == 200
+    )
+    fetched = client.get(
+        f"/api/plugins/ai-store-brain/plans/{plan['id']}"
+    ).json()
+    assert fetched["baseline"] == plan["baseline"]
+
+    saved = update_plan(
+        client,
+        fetched,
+        [
+            {
+                "field": "title",
+                "proposedValue": "杭州双人功夫茶体验",
+                "rationale": "名称更明确",
+                "sourceEvidenceIds": [],
+            }
+        ],
+        strategy={
+            "expectedDirection": "increase",
+            "riskNote": "标题变化需观察",
+            "rollbackPoint": "恢复执行前快照",
+            "stopCondition": "订单连续两天下降时停止",
+            "suggestedExperimentDays": 10,
+            "targetMetric": "orders",
+        },
+    )
+    assert saved["strategy"]["targetMetric"] == "orders"
+    assert saved["strategy"]["suggestedExperimentDays"] == 10
+    conflict = client.patch(
+        f"/api/plugins/ai-store-brain/plans/{plan['id']}",
+        json={
+            "changes": saved["changes"],
+            "expectedUpdatedAt": fetched["updatedAt"],
+        },
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "BASELINE_CONFLICT"
+
+
+def test_plan_validation_enforces_claim_and_margin_rules(client: TestClient) -> None:
+    product = seed_product(client)
+    plan = create_plan(client, product["id"])
+    unsafe = update_plan(
+        client,
+        plan,
+        [
+            {
+                "field": "title",
+                "proposedValue": "杭州百分百第一名下午茶",
+                "rationale": "希望提高点击",
+                "sourceEvidenceIds": [],
+            },
+            {
+                "field": "price",
+                "proposedValue": 7_000,
+                "rationale": "尝试降价",
+                "sourceEvidenceIds": [],
+            },
+        ],
+    )
+    validated = client.post(
+        f"/api/plugins/ai-store-brain/plans/{plan['id']}/validate"
+    ).json()
+    assert validated["status"] == "needs_revision"
+    assert {item["code"] for item in validated["validation"]} >= {
+        "MARGIN_FLOOR",
+        "RISK_TERM",
+    }
+
+    safe = update_plan(
+        client,
+        validated,
+        [
+            {
+                "field": "title",
+                "proposedValue": "杭州双人功夫茶体验",
+                "rationale": "突出城市、人数和体验内容",
+                "sourceEvidenceIds": [],
+            },
+            {
+                "field": "price",
+                "proposedValue": 10_000,
+                "rationale": "覆盖可核实成本并守住最低毛利率",
+                "sourceEvidenceIds": [],
+            },
+        ],
+    )
+    validated = client.post(
+        f"/api/plugins/ai-store-brain/plans/{safe['id']}/validate"
+    ).json()
+    assert validated["status"] == "ready_for_approval"
+    assert validated["validation"] == [
+        {
+            "code": "READY",
+            "field": None,
+            "message": "事实、格式和利润保护检查通过，可提交审批。",
+            "severity": "info",
+        }
+    ]
+
+
+class FakeDreamina:
+    def __init__(self) -> None:
+        self.submissions: list[dict] = []
+        self.queries: list[str] = []
+
+    def health(self) -> str:
+        return "ready"
+
+    def submit_text_to_image(self, **input_value: object) -> dict:
+        self.submissions.append(input_value)
+        return {"gen_status": "querying", "submit_id": "submit-m3-1"}
+
+    def query_result(self, submit_id: str) -> dict:
+        self.queries.append(submit_id)
+        return {
+            "fail_reason": None,
+            "gen_status": "success",
+            "outputs": [{"image_url": "https://example.com/owned-cover.png"}],
+            "submit_id": submit_id,
+        }
+
+
+def test_dreamina_requires_credit_confirmation_and_tracks_async_result(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    product = seed_product(client)
+    plan = create_plan(client, product["id"])
+    fake = FakeDreamina()
+    service = StoreBrainService(default_database(), dreamina=fake)  # type: ignore[arg-type]
+    monkeypatch.setattr(plugin_api, "_service", lambda: service)
+
+    denied = client.post(
+        "/api/plugins/ai-store-brain/assets/dreamina",
+        json={
+            "aspectRatio": "1:1",
+            "count": 1,
+            "creditConfirmed": False,
+            "modelRef": "5.0",
+            "planId": plan["id"],
+            "prompt": "茶室双人下午茶商品封面",
+            "referenceAssetIds": [],
+        },
+    )
+    assert denied.status_code == 409
+    assert denied.json()["code"] == "APPROVAL_REQUIRED"
+    assert fake.submissions == []
+
+    created = client.post(
+        "/api/plugins/ai-store-brain/assets/dreamina",
+        json={
+            "aspectRatio": "1:1",
+            "count": 1,
+            "creditConfirmed": True,
+            "modelRef": "5.0",
+            "planId": plan["id"],
+            "prompt": "茶室双人下午茶商品封面",
+            "referenceAssetIds": [],
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["status"] == "submitted"
+    assert fake.submissions[0]["model_ref"] == "5.0"
+
+    completed = client.get(
+        f"/api/plugins/ai-store-brain/assets/dreamina/{created.json()['id']}"
+    )
+    assert completed.status_code == 200
+    assert completed.json()["status"] == "succeeded"
+    assert completed.json()["outputAssetIds"][0].startswith("asset_")
+    assert fake.queries == ["submit-m3-1"]
+
+
+def test_dreamina_adapter_is_help_first_and_rejects_ambiguous_submission() -> None:
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str]) -> CommandResult:
+        calls.append(argv)
+        if argv[-2:] == ["text2image", "-h"]:
+            return CommandResult(0, "model_version: 4.7, 5.0, 5.0Pro", "")
+        return CommandResult(0, json.dumps({"gen_status": "querying"}), "")
+
+    adapter = DreaminaCliAdapter(executable="dreamina", runner=runner)
+    with pytest.raises(DreaminaAdapterError) as raised:
+        adapter.submit_text_to_image(
+            prompt="安全测试",
+            model_ref="5.0",
+            aspect_ratio="1:1",
+            count=1,
+        )
+
+    assert raised.value.code == "DREAMINA_SUBMIT_FAILED"
+    assert calls[0] == ["dreamina", "text2image", "-h"]
+    assert calls[1][1] == "text2image"
+    assert "--resolution_type=2k" in calls[1]

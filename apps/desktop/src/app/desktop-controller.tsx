@@ -1284,7 +1284,7 @@ export function DesktopController() {
           <Route
             element={
               <Suspense fallback={null}>
-                <AiStoreBrainView />
+                <AiStoreBrainView cwd={currentCwd} onLaunchAgent={launchLeadAgent} />
               </Suspense>
             }
             path="ai-store-brain"
