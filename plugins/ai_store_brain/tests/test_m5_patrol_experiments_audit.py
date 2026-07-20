@@ -428,7 +428,8 @@ def test_cron_adapter_uses_existing_profile_scoped_jobs_and_read_only_prompt(
     )
 
     assert result["cron_job_id"] == "cron-1"
-    assert captured["skills"] == ["ai-store-brain-analysis"]
+    assert captured["skills"] == ["ai-store-brain:ai-store-brain-analysis"]
     assert captured["deliver"] == "local"
+    assert "ai-store-brain:ai-store-brain-analysis" in str(captured["prompt"])
     assert "Never write to Douyin Life" in str(captured["prompt"])
     assert "--store-id store-1" in str(captured["prompt"])

@@ -588,6 +588,8 @@ class TestHermesBinDirOnPath:
     def test_resolves_via_which(self, monkeypatch):
         from tools.environments import local as local_mod
         self._reset_cache()
+        monkeypatch.setattr(local_mod.sys, "argv", ["python"])
+        monkeypatch.setattr(local_mod.sys, "executable", "/nonexistent/python")
         monkeypatch.setattr(local_mod.shutil, "which",
                             lambda name: "/opt/hermes/bin/hermes" if name == "hermes" else None)
         monkeypatch.setattr(local_mod.os.path, "isdir", lambda p: p == "/opt/hermes/bin")
@@ -599,11 +601,27 @@ class TestHermesBinDirOnPath:
         venv_bin = tmp_path / "venv" / "bin"
         venv_bin.mkdir(parents=True)
         (venv_bin / "hermes").write_text("#!/bin/sh\n")
-        monkeypatch.setattr(local_mod.shutil, "which", lambda name: None)
+        monkeypatch.setattr(local_mod.shutil, "which", lambda name: "/old/bin/hermes")
         monkeypatch.setattr(local_mod.sys, "argv", ["python"])
         monkeypatch.setattr(local_mod.sys, "executable", str(venv_bin / "python"))
         monkeypatch.setattr(local_mod, "_IS_WINDOWS", False)
         assert local_mod._resolve_hermes_bin_dir() == str(venv_bin)
+
+    def test_resolves_relative_running_hermes_before_path(self, monkeypatch, tmp_path):
+        from tools.environments import local as local_mod
+        self._reset_cache()
+        runtime_bin = tmp_path / "runtime" / "bin"
+        runtime_bin.mkdir(parents=True)
+        runtime_hermes = runtime_bin / "hermes"
+        runtime_hermes.write_text("#!/bin/sh\n")
+        relative_hermes = runtime_hermes.relative_to(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(local_mod.sys, "argv", [str(relative_hermes)])
+        monkeypatch.setattr(local_mod.sys, "executable", "/old/python")
+        monkeypatch.setattr(local_mod.shutil, "which", lambda name: "/old/bin/hermes")
+        monkeypatch.setattr(local_mod, "_IS_WINDOWS", False)
+
+        assert local_mod._resolve_hermes_bin_dir() == str(runtime_bin)
 
     def test_returns_none_when_unresolvable(self, monkeypatch):
         from tools.environments import local as local_mod
@@ -629,6 +647,21 @@ class TestHermesBinDirOnPath:
         twice = local_mod._prepend_hermes_bin_dir(once)
         assert twice == once
         assert once.split(os.pathsep).count("/opt/hermes/bin") == 1
+
+    def test_prepend_moves_running_runtime_ahead_of_old_path_shim(self, monkeypatch):
+        from tools.environments import local as local_mod
+        self._reset_cache()
+        local_mod._HERMES_BIN_DIR = "/opt/hermes/bin"
+
+        out = local_mod._prepend_hermes_bin_dir(
+            "/old/hermes/bin:/opt/hermes/bin:/usr/bin"
+        )
+
+        assert out.split(os.pathsep) == [
+            "/opt/hermes/bin",
+            "/old/hermes/bin",
+            "/usr/bin",
+        ]
 
     def test_prepend_noop_when_unresolved(self, monkeypatch):
         from tools.environments import local as local_mod

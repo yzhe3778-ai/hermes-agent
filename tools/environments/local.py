@@ -641,11 +641,16 @@ def _resolve_hermes_bin_dir() -> str | None:
     regardless of how the gateway was started.
 
     Resolution order (cheap, no heavy imports):
-      1. ``shutil.which("hermes")`` — normal PATH-installed shim.
-      2. The directory of ``sys.argv[0]`` when it's an absolute path to a
-         real ``hermes`` executable (covers nix-store / venv wrappers).
-      3. The directory of ``sys.executable`` — the running interpreter's
+      1. The directory of ``sys.argv[0]`` when it resolves to a real
+         ``hermes`` executable (covers relative/absolute venv wrappers).
+      2. The directory of ``sys.executable`` — the running interpreter's
          venv ``bin``/``Scripts`` is where its console-scripts live.
+      3. ``shutil.which("hermes")`` — normal PATH-installed shim fallback.
+
+    The running runtime must win over PATH. A developer checkout or managed
+    desktop can otherwise launch a newer Hermes while the user's PATH still
+    points at an older global shim; plugin CLI commands would then execute in
+    the wrong version.
     """
     global _HERMES_BIN_DIR
     if _HERMES_BIN_DIR is not _SENTINEL:
@@ -653,19 +658,15 @@ def _resolve_hermes_bin_dir() -> str | None:
 
     candidate: str | None = None
 
-    which = shutil.which("hermes")
-    if which:
-        candidate = os.path.dirname(which)
-
-    if candidate is None:
-        argv0 = sys.argv[0] if sys.argv else ""
-        base = os.path.basename(argv0).lower()
+    argv0 = sys.argv[0] if sys.argv else ""
+    if argv0:
+        resolved_argv0 = os.path.abspath(os.path.expanduser(argv0))
+        base = os.path.basename(resolved_argv0).lower()
         if (
-            os.path.isabs(argv0)
-            and (base == "hermes" or base.startswith("hermes."))
-            and os.path.isfile(argv0)
+            (base == "hermes" or base.startswith("hermes."))
+            and os.path.isfile(resolved_argv0)
         ):
-            candidate = os.path.dirname(argv0)
+            candidate = os.path.dirname(resolved_argv0)
 
     if candidate is None:
         exe_dir = os.path.dirname(sys.executable) if sys.executable else ""
@@ -673,6 +674,11 @@ def _resolve_hermes_bin_dir() -> str | None:
             shim = "hermes.exe" if _IS_WINDOWS else "hermes"
             if os.path.isfile(os.path.join(exe_dir, shim)):
                 candidate = exe_dir
+
+    if candidate is None:
+        which = shutil.which("hermes")
+        if which:
+            candidate = os.path.dirname(which)
 
     if candidate and not os.path.isdir(candidate):
         candidate = None
@@ -692,9 +698,7 @@ def _prepend_hermes_bin_dir(existing_path: str) -> str:
     if not bin_dir:
         return existing_path
     sep = os.pathsep
-    entries = [e for e in existing_path.split(sep) if e] if existing_path else []
-    if bin_dir in entries:
-        return existing_path
+    entries = [e for e in existing_path.split(sep) if e and e != bin_dir] if existing_path else []
     return sep.join([bin_dir, *entries])
 
 

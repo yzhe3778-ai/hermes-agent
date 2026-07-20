@@ -2,7 +2,7 @@
 
 > 日期：2026-07-20
 > 模式：UX + 可访问性联合审计
-> 结论：`VERIFIED`；生产组件与真实 Electron IPC 主窗口均完成复核，未发现未解决的 P0/P1/P2 阻断。
+> 结论：`VERIFIED`；生产组件、真实 Electron IPC 主窗口与正式专用 Agent/profile 均完成复核，未发现未解决的 P0/P1/P2 前端阻断。
 
 ## 1. 审计范围
 
@@ -84,4 +84,6 @@
 - P1：0
 - P2：0
 - 建议级改进：2 项（1024 头部按钮扩展策略；同行筛选未来改折叠面板）
-- 当前发布判断：`GO WITH BLOCKERS`。前端生产组件、正式草稿利润保护和高风险审批达到验收标准；真实标题写回/回滚和正式 Cron 首次自然到点继续按逻辑地图外部阻塞项处理。
+- 正式 `ai-store-brain` profile、稳定 SOUL/员工元数据和迁移后的业务历史已就位；专用 Agent 真实只读对话返回 evidence ID 和三项建议，并拒绝 Cookie、Token、LocalStorage、DOM 等越界数据。
+- 每日 09:00 调度已迁移为专用 profile job `2f707cbb61be`，使用完整技能名 `ai-store-brain:ai-store-brain-analysis`；旧 default job `80de39445861` 已暂停避免重复运行。
+- 当前发布判断：`GO WITH BLOCKERS`。前端生产组件、正式专用 Agent、正式草稿利润保护和高风险审批达到验收标准；真实标题写回/回滚和正式 Cron 首次自然到点继续按逻辑地图外部阻塞项处理。

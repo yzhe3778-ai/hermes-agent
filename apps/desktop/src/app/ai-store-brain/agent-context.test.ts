@@ -38,8 +38,19 @@ describe('AI 店脑 Agent 安全上下文', () => {
   it('通用分析提示词保持只读边界稳定', () => {
     const prompt = buildStoreBrainAgentPrompt({ tabLabel: '经营总览' })
 
-    expect(prompt).toContain('ai-store-brain-analysis skill')
+    expect(prompt).toContain('ai-store-brain:ai-store-brain-analysis skill')
     expect(prompt).toContain('最多 3 个优先动作')
     expect(prompt).toContain('不要执行任何抖音来客写入')
+  })
+
+  it('同行发现也使用插件技能的完整命名空间', () => {
+    const prompt = buildPeerDiscoveryPrompt({
+      priceFen: 8800,
+      productId: 'product-1',
+      storeId: 'store-1',
+      title: '双人功夫茶'
+    })
+
+    expect(prompt).toContain('ai-store-brain:ai-store-brain-analysis skill')
   })
 })

@@ -6,6 +6,9 @@ import re
 from typing import Any
 
 
+AI_STORE_BRAIN_SKILL = "ai-store-brain:ai-store-brain-analysis"
+
+
 class HermesCronAdapter:
     def remove(self, cron_job_id: str) -> bool:
         from cron.jobs import remove_job
@@ -26,7 +29,7 @@ class HermesCronAdapter:
 
         prompt = (
             "Run a read-only AI Store Brain patrol for store "
-            f"{store_id}. Use the ai-store-brain-analysis skill and the command "
+            f"{store_id}. Use the {AI_STORE_BRAIN_SKILL} skill and the command "
             f"hermes ai-store-brain patrol --store-id {store_id}. "
             "Never write to Douyin Life, never request browser credentials, and "
             "only create local diagnoses, drafts, audit records, and reminders."
@@ -34,7 +37,7 @@ class HermesCronAdapter:
         if cron_job_id:
             job = update_job(
                 cron_job_id,
-                {"prompt": prompt, "schedule": schedule, "skills": ["ai-store-brain-analysis"]},
+                {"prompt": prompt, "schedule": schedule, "skills": [AI_STORE_BRAIN_SKILL]},
             )
             if job is None:
                 cron_job_id = None
@@ -44,7 +47,7 @@ class HermesCronAdapter:
                 schedule=schedule,
                 name=f"AI 店脑巡店 · {store_id}",
                 deliver="local",
-                skills=["ai-store-brain-analysis"],
+                skills=[AI_STORE_BRAIN_SKILL],
             )
             cron_job_id = str(job["id"])
         if enabled:

@@ -14,6 +14,7 @@ description: 分析 AI 店脑已经同步并脱敏的抖音来客门店、商品
 3. 运行 `hermes ai-store-brain products` 获取商品 ID；只分析用户选择或机会最明确的商品。
 4. 需要诊断时先运行 `hermes ai-store-brain diagnoses <product_id>`；为空时才运行 `hermes ai-store-brain diagnose <product_id>`。
 5. 如果任务明确要求执行“只读巡店”，运行 `hermes ai-store-brain patrol --store-id <store_id>`；它只使用已同步数据生成本地诊断与审计记录。数据超过 24 小时会失败关闭，应提醒用户回到 Desktop 验证登录并同步。
+6. 如果 `hermes ai-store-brain` 子命令不存在、来自不匹配的旧 Hermes 运行时或返回 `AGENT_UNAVAILABLE`，立即停止并报告运行时需要更新。不要改用 `sqlite3`、数据库文件、Python 脚本或其他旁路读取业务库。
 
 ## 公开同行发现
 
