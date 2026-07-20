@@ -9,11 +9,16 @@ state.  The public surface contains only navigation and live-watch reads.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
+from time import sleep
 from typing import Any, Callable, Mapping
+from urllib.parse import urlsplit
 
 
 DesktopBrowserCallback = Callable[[str, dict[str, Any]], object]
 DesktopBrowserActionCallback = Callable[[dict[str, Any]], object]
+
+logger = logging.getLogger(__name__)
 
 
 class DesktopBrowserUnavailable(RuntimeError):
@@ -22,6 +27,15 @@ class DesktopBrowserUnavailable(RuntimeError):
 
 class DesktopBrowserReadError(RuntimeError):
     """Raised when the Desktop browser returns a failed or malformed read."""
+
+
+class DesktopBrowserLiveWatchError(DesktopBrowserReadError):
+    """Raised when a well-formed Desktop live watcher reports a failure."""
+
+    def __init__(self, message: str, *, status: str, url: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.url = url
 
 
 @dataclass(frozen=True)
@@ -38,6 +52,21 @@ def _bounded_text(value: object, *, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
+def _same_browser_location(expected: str, actual: str) -> bool:
+    try:
+        expected_url = urlsplit(expected)
+        actual_url = urlsplit(actual)
+        return (
+            expected_url.scheme.lower() == actual_url.scheme.lower()
+            and (expected_url.hostname or "").lower()
+            == (actual_url.hostname or "").lower()
+            and expected_url.port == actual_url.port
+            and expected_url.path.rstrip("/") == actual_url.path.rstrip("/")
+        )
+    except ValueError:
+        return expected.rstrip("/") == actual.rstrip("/")
+
+
 class DesktopBrowserLiveAdapter:
     """Narrow callback wrapper that cannot dispatch browser write actions."""
 
@@ -52,6 +81,7 @@ class DesktopBrowserLiveAdapter:
         try:
             raw = self._callback(name, args)
         except Exception as exc:
+            logger.warning("Desktop browser %s callback failed: %s", name, exc)
             raise DesktopBrowserReadError(
                 f"Hermes Desktop browser read failed: {exc}"
             ) from exc
@@ -61,14 +91,37 @@ class DesktopBrowserLiveAdapter:
             )
         if raw.get("success") is not True or raw.get("desktop_browser") is not True:
             message = _bounded_text(raw.get("error"), limit=500)
+            logger.warning(
+                "Desktop browser %s returned an unsuccessful read: %s",
+                name,
+                message or "unknown error",
+            )
             raise DesktopBrowserReadError(
                 message or "Hermes Desktop browser read was not successful"
             )
         return raw
 
     def navigate(self, room_url: str) -> str:
-        result = self._read("browser_navigate", {"url": room_url})
-        return _bounded_text(result.get("url"), limit=8_000)
+        try:
+            result = self._read("browser_navigate", {"url": room_url})
+            return _bounded_text(result.get("url"), limit=8_000)
+        except DesktopBrowserReadError as navigation_error:
+            # Electron can finish the actual navigation before the renderer's
+            # post-navigation snapshot confirmation settles. Treat that narrow
+            # race as success only after a fresh read proves the webview reached
+            # the requested location; a different page still preserves the
+            # original navigation error.
+            for delay_seconds in (0.0, 0.35, 0.65, 1.1, 1.8):
+                if delay_seconds:
+                    sleep(delay_seconds)
+                try:
+                    snapshot = self._read("browser_snapshot", {})
+                except DesktopBrowserReadError:
+                    continue
+                current_url = _bounded_text(snapshot.get("url"), limit=8_000)
+                if _same_browser_location(room_url, current_url):
+                    return current_url
+            raise navigation_error
 
     def _watch(self, command: str, *, max_events: int) -> DesktopLiveBatch:
         if command not in {"start", "poll", "stop"}:
@@ -81,9 +134,22 @@ class DesktopBrowserLiveAdapter:
         )
         watch = result.get("live_watch")
         events = result.get("live_events")
-        if not isinstance(watch, Mapping) or watch.get("ok") is not True:
+        if not isinstance(watch, Mapping):
             raise DesktopBrowserReadError(
                 "Hermes Desktop live watcher returned a malformed response"
+            )
+        if watch.get("ok") is not True:
+            message = _bounded_text(watch.get("error"), limit=500)
+            status = _bounded_text(watch.get("status"), limit=100) or "error"
+            logger.warning(
+                "Desktop browser live watcher reported status %s: %s",
+                status,
+                message or "unknown error",
+            )
+            raise DesktopBrowserLiveWatchError(
+                message or "Hermes Desktop live watcher did not start",
+                status=status,
+                url=_bounded_text(watch.get("url") or result.get("url"), limit=8_000),
             )
         if not isinstance(events, list):
             raise DesktopBrowserReadError(

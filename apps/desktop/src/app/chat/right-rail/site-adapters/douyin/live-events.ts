@@ -79,17 +79,21 @@ function douyinLiveWatchRuntime(request: DouyinLiveWatchRequest, config: Runtime
   const roomId = () => location.pathname.split('/').filter(Boolean)[0] || undefined
 
   const eventKind = (element: Element, text: string): DouyinLiveEventKind => {
-    const marker = clean(element.getAttribute('data-e2e')).toLowerCase()
+    const marker = clean(`${element.getAttribute('data-e2e') || ''} ${element.className || ''}`).toLowerCase()
 
     if (marker.includes('gift') || /送出|礼物|钻石|支付|充值|打赏/.test(text)) {return 'gift'}
 
     if (marker.includes('follow') || text.includes('关注了主播')) {return 'follow'}
 
-    if (marker.includes('enter') || text.includes('进入直播间')) {return 'enter'}
+    if (marker.includes('enter') || /^(?:进入直播间|来了)$/.test(text)) {return 'enter'}
 
-    if (marker.includes('system')) {return 'system'}
+    if (marker.includes('system') || text.includes('抖音严禁未成年人直播')) {return 'system'}
 
-    if (marker.includes('comment') || marker.includes('chat-message')) {return 'comment'}
+    if (
+      marker.includes('comment') ||
+      marker.includes('chat-message') ||
+      marker.includes('webcast-chatroom___item')
+    ) {return 'comment'}
 
     return 'unknown'
   }
@@ -127,13 +131,33 @@ function douyinLiveWatchRuntime(request: DouyinLiveWatchRequest, config: Runtime
 
   const parseEvent = (element: Element, observedAt: number): RuntimeEvent | null => {
     const userElement = element.querySelector(config.userSelector)
-    const rawUserName = clean(userElement?.textContent)
-    const explicitText = clean(element.querySelector(config.textSelector)?.textContent)
+
+    const explicitText = clean(
+      Array.from(element.querySelectorAll(config.textSelector))
+        .map(textElement => textElement.textContent || '')
+        .join('')
+    )
+
     const wholeText = clean(element.textContent)
 
-    const rawText =
+    let rawUserName = clean(userElement?.textContent)
+
+    if (!rawUserName && explicitText && wholeText.endsWith(explicitText)) {
+      rawUserName = clean(wholeText.slice(0, -explicitText.length).replace(/[：:]\s*$/, ''))
+    }
+
+    let rawText =
       explicitText ||
       (rawUserName && wholeText.startsWith(rawUserName) ? clean(wholeText.slice(rawUserName.length)) : wholeText)
+
+    if (!rawUserName && !explicitText) {
+      const entry = wholeText.match(/^(.+?)\s*(进入直播间|来了)$/)
+
+      if (entry) {
+        rawUserName = clean(entry[1])
+        rawText = clean(entry[2])
+      }
+    }
 
     if (!rawText) {return null}
 

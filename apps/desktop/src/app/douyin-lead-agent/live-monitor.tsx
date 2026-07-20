@@ -16,6 +16,7 @@ export type LiveMonitorClient = Pick<DouyinLeadClient, 'createLiveSession' | 'li
 interface LiveMonitorProps {
   className?: string
   client: LiveMonitorClient
+  onMonitorError?: () => void
   onOpenOperatorBrowser?: () => void
   operatorBrowserCheck?: ReadinessCheck | null
 }
@@ -78,7 +79,13 @@ function mergeEvents(current: LiveEvent[], incoming: LiveEvent[]): LiveEvent[] {
   return [...byId.values()].sort((left, right) => left.observedAt.localeCompare(right.observedAt)).slice(-100)
 }
 
-export function LiveMonitor({ className, client, onOpenOperatorBrowser, operatorBrowserCheck }: LiveMonitorProps) {
+export function LiveMonitor({
+  className,
+  client,
+  onMonitorError,
+  onOpenOperatorBrowser,
+  operatorBrowserCheck
+}: LiveMonitorProps) {
   const [roomUrl, setRoomUrl] = useState('')
   const [keywordsText, setKeywordsText] = useState('')
   const [session, setSession] = useState<LiveSession | null>(null)
@@ -111,6 +118,12 @@ export function LiveMonitor({ className, client, onOpenOperatorBrowser, operator
     }
   }, [cursor, eventsQuery.data])
 
+  useEffect(() => {
+    if (eventsQuery.error) {
+      onMonitorError?.()
+    }
+  }, [eventsQuery.error, onMonitorError])
+
   const startMutation = useMutation({
     mutationFn: async () => {
       const normalizedUrl = roomUrl.trim().replace(/\/$/, '')
@@ -126,7 +139,10 @@ export function LiveMonitor({ className, client, onOpenOperatorBrowser, operator
 
       return client.createLiveSession({ keywords, roomUrl: normalizedUrl })
     },
-    onError: error => setValidationError(douyinLeadErrorState(error, '直播监听暂时不可用。')),
+    onError: error => {
+      setValidationError(douyinLeadErrorState(error, '直播监听暂时不可用。'))
+      onMonitorError?.()
+    },
     onMutate: () => setValidationError(null),
     onSuccess: nextSession => {
       setCursor(undefined)
@@ -137,7 +153,10 @@ export function LiveMonitor({ className, client, onOpenOperatorBrowser, operator
 
   const stopMutation = useMutation({
     mutationFn: (sessionId: string) => client.stopLiveSession(sessionId),
-    onError: error => setValidationError(douyinLeadErrorState(error, '直播监听暂时不可用。')),
+    onError: error => {
+      setValidationError(douyinLeadErrorState(error, '直播监听暂时不可用。'))
+      onMonitorError?.()
+    },
     onMutate: () => setValidationError(null),
     onSuccess: setSession
   })
@@ -152,6 +171,7 @@ export function LiveMonitor({ className, client, onOpenOperatorBrowser, operator
   const visibleError = validationError || queryError
   const operatorBrowserReady = !operatorBrowserCheck || operatorBrowserCheck.state === 'ready'
   const operatorBrowserUnavailable = visibleError?.code === 'OPERATOR_BROWSER_UNAVAILABLE'
+  const liveRoomNotReady = visibleError?.code === 'LIVE_ROOM_NOT_READY'
 
   return (
     <section
@@ -219,12 +239,26 @@ export function LiveMonitor({ className, client, onOpenOperatorBrowser, operator
         {visibleError && (
           <Alert variant="destructive">
             <Codicon name="error" />
-            <AlertTitle>{operatorBrowserUnavailable ? '操作浏览器连接已断开' : '直播监听未继续'}</AlertTitle>
+            <AlertTitle>
+              {operatorBrowserUnavailable
+                ? '操作浏览器连接已断开'
+                : liveRoomNotReady
+                  ? '直播评论区尚未就绪'
+                  : '直播监听未继续'}
+            </AlertTitle>
             <AlertDescription>
               <p>{visibleError.message}</p>
+              {liveRoomNotReady && (
+                <p>下一步：确认直播正在进行，并在右侧操作浏览器里看到公屏评论；页面稳定后点击“重新检测评论区”。</p>
+              )}
               {operatorBrowserUnavailable && onOpenOperatorBrowser && (
                 <Button onClick={onOpenOperatorBrowser} size="inline" variant="textStrong">
                   重新打开操作浏览器
+                </Button>
+              )}
+              {liveRoomNotReady && (
+                <Button onClick={() => startMutation.mutate()} size="inline" variant="textStrong">
+                  重新检测评论区
                 </Button>
               )}
             </AlertDescription>
@@ -249,7 +283,7 @@ export function LiveMonitor({ className, client, onOpenOperatorBrowser, operator
               size="sm"
             >
               <Codicon name={startMutation.isPending ? 'loading' : 'play'} spinning={startMutation.isPending} />
-              开始只读监听
+              {startMutation.isPending ? '正在检测直播评论区' : '开始只读监听'}
             </Button>
           )}
         </div>

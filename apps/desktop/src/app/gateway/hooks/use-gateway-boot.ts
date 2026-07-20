@@ -38,6 +38,7 @@ import {
   setCurrentCwd,
   setSessionsLoading
 } from '@/store/session'
+import { sessionWindowProfile } from '@/store/windows'
 import type { RpcEvent } from '@/types/hermes'
 
 // After this many consecutive failed reconnects (≈45s with the 1→15s backoff)
@@ -83,6 +84,12 @@ export function useGatewayBoot({
   useEffect(() => {
     let cancelled = false
     const desktop = window.hermesDesktop
+    const profileOverride = sessionWindowProfile()
+    const bootProfile = profileOverride ? normalizeProfileKey(profileOverride) : null
+
+    if (bootProfile) {
+      $activeGatewayProfile.set(bootProfile)
+    }
 
     const publish = (next: HermesConnection | null) => {
       callbacksRef.current.onConnectionReady(next)
@@ -235,7 +242,7 @@ export function useGatewayBoot({
 
     const gateway = new HermesGateway()
     callbacksRef.current.onGatewayReady(gateway)
-    setPrimaryGateway(gateway, normalizeProfileKey($activeGatewayProfile.get()))
+    setPrimaryGateway(gateway, bootProfile ?? normalizeProfileKey($activeGatewayProfile.get()))
     // Secondary (background-profile) sockets funnel into the same handler.
     configureGatewayRegistry({ onEvent: event => callbacksRef.current.handleGatewayEvent(event) })
 
@@ -333,7 +340,7 @@ export function useGatewayBoot({
 
     async function boot() {
       try {
-        const conn = await desktop.getConnection()
+        const conn = await desktop.getConnection(bootProfile)
 
         if (cancelled) {
           return
@@ -361,8 +368,8 @@ export function useGatewayBoot({
         // same-profile resumes are no-op swaps and any reconnect targets the
         // right backend. Best-effort: a missing preference means "default".
         try {
-          const pref = await desktop.profile?.get?.()
-          const profileKey = (pref?.profile ?? '').trim() || 'default'
+          const pref = bootProfile ? null : await desktop.profile?.get?.()
+          const profileKey = bootProfile ?? ((pref?.profile ?? '').trim() || 'default')
           $activeGatewayProfile.set(profileKey)
           setPrimaryGateway(gateway, profileKey)
           void ensureGatewayForProfile(profileKey)

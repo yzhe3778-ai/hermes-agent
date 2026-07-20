@@ -1,4 +1,4 @@
-import type { LiveEventPage, LiveSession, ReadinessCheck } from '@hermes/shared'
+import { DouyinLeadApiError, type LiveEventPage, type LiveSession, type ReadinessCheck } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -51,9 +51,11 @@ const eventPage: LiveEventPage = {
 }
 
 function renderMonitor({
+  onMonitorError,
   onOpenOperatorBrowser,
   operatorBrowserCheck
 }: {
+  onMonitorError?: () => void
   onOpenOperatorBrowser?: () => void
   operatorBrowserCheck?: ReadinessCheck
 } = {}) {
@@ -65,6 +67,7 @@ function renderMonitor({
     <QueryClientProvider client={queryClient}>
       <LiveMonitor
         client={{ createLiveSession, listLiveEvents, stopLiveSession }}
+        onMonitorError={onMonitorError}
         onOpenOperatorBrowser={onOpenOperatorBrowser}
         operatorBrowserCheck={operatorBrowserCheck}
       />
@@ -118,6 +121,41 @@ describe('LiveMonitor', () => {
 
     expect(await screen.findByText('请输入 HTTPS 抖音直播间地址，例如 https://live.douyin.com/123456。')).toBeTruthy()
     expect(createLiveSession).not.toHaveBeenCalled()
+  })
+
+  it('explains when the browser is connected but the live comment area is not ready', async () => {
+    const onMonitorError = vi.fn()
+    createLiveSession.mockRejectedValue(
+      new DouyinLeadApiError(
+        {
+          code: 'LIVE_ROOM_NOT_READY',
+          message: '已打开直播间，但还没有找到可监听的评论区。',
+          retryable: true
+        },
+        409
+      )
+    )
+
+    renderMonitor({
+      onMonitorError,
+      onOpenOperatorBrowser: vi.fn(),
+      operatorBrowserCheck: {
+        code: 'OPERATOR_BROWSER_READY',
+        message: 'Hermes 内置浏览器已连接抖音。',
+        state: 'ready'
+      }
+    })
+
+    fireEvent.change(screen.getByLabelText('直播间地址'), {
+      target: { value: 'https://live.douyin.com/123456' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '开始只读监听' }))
+
+    expect(await screen.findByText('直播评论区尚未就绪')).toBeTruthy()
+    expect(screen.getByText(/确认直播正在进行/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '重新打开操作浏览器' })).toBeNull()
+    expect(screen.getByRole('button', { name: '重新检测评论区' })).toBeTruthy()
+    expect(onMonitorError).toHaveBeenCalledOnce()
   })
 
   it('shows connection, persisted dedupe, keyword matches, last event, and stop control', async () => {

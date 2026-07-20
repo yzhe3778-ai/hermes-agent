@@ -123,9 +123,29 @@ def normalize_desktop_browser_live_result(
     _, event_limit = validate_desktop_browser_live_request("poll", max_events)
     if not isinstance(raw, dict):
         raise DesktopBrowserProtocolError("Desktop browser live watch returned no data")
-    if raw.get("ok") is not True:
-        raise DesktopBrowserProtocolError(
-            _clean(raw.get("error")) or "Desktop browser live watch failed"
+
+    adapter_version = _clean(raw.get("adapterVersion"), 100)
+    watch_ok = raw.get("ok") is True
+    live_watch = {
+        "ok": watch_ok,
+        "status": _clean(raw.get("status"), 100) or ("unknown" if watch_ok else "error"),
+        "url": _clean(raw.get("url"), 8_000),
+        "roomId": _clean(raw.get("roomId"), 500),
+        "dropped": _nonnegative_int(raw.get("dropped")),
+        **({"adapterVersion": adapter_version} if adapter_version else {}),
+    }
+
+    from tools.browser_tool import _redact_browser_output
+
+    if not watch_ok:
+        live_watch["error"] = (
+            _clean(raw.get("error"), 500) or "Desktop browser live watch failed"
+        )
+        return _redact_browser_output(
+            {
+                "live_watch": live_watch,
+                "live_events": [],
+            }
         )
 
     allowed_kinds = {"comment", "gift", "follow", "enter", "system", "unknown"}
@@ -158,22 +178,9 @@ def normalize_desktop_browser_live_result(
         )
 
     result = {
-        "live_watch": {
-            "ok": True,
-            "status": _clean(raw.get("status"), 100) or "unknown",
-            "url": _clean(raw.get("url"), 8_000),
-            "roomId": _clean(raw.get("roomId"), 500),
-            "dropped": _nonnegative_int(raw.get("dropped")),
-            **(
-                {"adapterVersion": _clean(raw.get("adapterVersion"), 100)}
-                if _clean(raw.get("adapterVersion"), 100)
-                else {}
-            ),
-        },
+        "live_watch": live_watch,
         "live_events": live_events,
     }
-
-    from tools.browser_tool import _redact_browser_output
 
     return _redact_browser_output(result)
 

@@ -2,6 +2,7 @@ export const DOUYIN_ADAPTER_VERSION = 'douyin-live-v1'
 export const DOUYIN_EVENT_TIME_BUCKET_MS = 30_000
 
 export const DOUYIN_LIVE_CONTAINER_SELECTORS = [
+  '.webcast-chatroom___list',
   '[data-e2e="live-chat-list"]',
   '[data-e2e="live-chatroom"]',
   '[data-e2e="live-room-chat-list"]',
@@ -9,6 +10,7 @@ export const DOUYIN_LIVE_CONTAINER_SELECTORS = [
 ] as const
 
 export const DOUYIN_LIVE_EVENT_SELECTORS = [
+  '.webcast-chatroom___item',
   '[data-e2e="live-chat-message"]',
   '[data-e2e="live-chat-item"]',
   '[data-e2e="live-comment-item"]',
@@ -26,6 +28,7 @@ export const DOUYIN_LIVE_USER_SELECTORS = [
 ] as const
 
 export const DOUYIN_LIVE_TEXT_SELECTORS = [
+  '.webcast-chatroom___content-with-emoji-text',
   '[data-e2e="live-chat-message-text"]',
   '[data-e2e="live-comment-text"]',
   '[data-e2e="message-text"]'

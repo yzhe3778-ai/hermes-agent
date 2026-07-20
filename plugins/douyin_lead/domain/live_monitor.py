@@ -6,11 +6,13 @@ import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from time import sleep
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from plugins.douyin_lead.adapters.desktop_browser import (
     DesktopBrowserLiveAdapter,
+    DesktopBrowserLiveWatchError,
     DesktopBrowserReadError,
     DesktopLiveBatch,
 )
@@ -21,6 +23,7 @@ from plugins.douyin_lead.storage.repositories import LiveEventRepository
 
 _ROOM_PATH = re.compile(r"^/[0-9]{1,32}/?$")
 _EVENT_TYPES = {"comment", "enter", "follow", "gift", "system", "unknown"}
+_LIVE_START_RETRY_DELAYS_SECONDS = (0.35, 0.65, 1.1)
 
 
 class LiveMonitorError(RuntimeError):
@@ -121,7 +124,7 @@ class LiveMonitorService:
         )
         try:
             adapter.navigate(canonical_url)
-            batch = adapter.start(max_events=max_events)
+            batch = self._start_when_page_ready(adapter, max_events=max_events)
             self._require_same_room(session, batch)
             self.events.set_status(
                 workspace_id=workspace_id,
@@ -130,6 +133,32 @@ class LiveMonitorService:
             )
             result = self._persist_batch(session.id, workspace_id, batch)
             return result.session
+        except DesktopBrowserLiveWatchError as exc:
+            if exc.status == "no-container":
+                self.events.set_status(
+                    workspace_id=workspace_id,
+                    live_session_id=session.id,
+                    status="failed",
+                    stop_reason="page_not_ready",
+                )
+                raise LiveMonitorError(
+                    "LIVE_ROOM_NOT_READY",
+                    "已打开直播间，但还没有找到可监听的评论区。请确认直播正在进行、页面已完整加载且公屏评论可见，然后重新检测。",
+                    status=409,
+                    retryable=True,
+                ) from exc
+            self.events.set_status(
+                workspace_id=workspace_id,
+                live_session_id=session.id,
+                status="failed",
+                stop_reason="browser_unavailable",
+            )
+            raise LiveMonitorError(
+                "OPERATOR_BROWSER_UNAVAILABLE",
+                "内置浏览器仍连接，但直播监听器没有响应。请返回操作浏览器确认页面状态后重试。",
+                status=409,
+                retryable=True,
+            ) from exc
         except LiveMonitorError:
             self.events.set_status(
                 workspace_id=workspace_id,
@@ -151,6 +180,19 @@ class LiveMonitorService:
                 status=409,
                 retryable=True,
             ) from exc
+
+    @staticmethod
+    def _start_when_page_ready(
+        adapter: DesktopBrowserLiveAdapter, *, max_events: int
+    ) -> DesktopLiveBatch:
+        for delay_seconds in (*_LIVE_START_RETRY_DELAYS_SECONDS, None):
+            try:
+                return adapter.start(max_events=max_events)
+            except DesktopBrowserLiveWatchError as exc:
+                if exc.status != "no-container" or delay_seconds is None:
+                    raise
+                sleep(delay_seconds)
+        raise AssertionError("unreachable live watcher retry state")
 
     def poll(
         self,

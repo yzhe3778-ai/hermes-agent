@@ -10,8 +10,11 @@ from fastapi.testclient import TestClient
 
 from plugins.douyin_lead.adapters.desktop_browser import (
     DesktopBrowserLiveAdapter,
+    DesktopBrowserReadError,
     DesktopBrowserUnavailable,
 )
+from plugins.douyin_lead.adapters import desktop_browser as desktop_browser_module
+from plugins.douyin_lead.domain import live_monitor as live_monitor_module
 from plugins.douyin_lead.domain.live_monitor import (
     LiveMonitorError,
     LiveMonitorService,
@@ -43,6 +46,28 @@ def _watch_result(
             "url": url,
         },
         "live_events": events or [],
+    }
+
+
+def _watch_failure(
+    *,
+    error: str = "Douyin live event container was not found",
+    status: str = "no-container",
+) -> dict[str, Any]:
+    return {
+        "success": True,
+        "desktop_browser": True,
+        "url": ROOM_URL,
+        "live_watch": {
+            "adapterVersion": "douyin-live-v1",
+            "dropped": 0,
+            "error": error,
+            "ok": False,
+            "roomId": "123456",
+            "status": status,
+            "url": ROOM_URL,
+        },
+        "live_events": [],
     }
 
 
@@ -122,6 +147,143 @@ def test_adapter_exposes_only_navigation_snapshot_and_live_watch() -> None:
     assert not hasattr(adapter, "act")
     assert not hasattr(adapter, "click")
     assert not hasattr(adapter, "type")
+
+
+def test_adapter_accepts_a_verified_target_after_navigation_confirmation_fails() -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def callback(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((name, dict(args)))
+        if name == "browser_navigate":
+            return {
+                "success": False,
+                "desktop_browser": True,
+                "error": "post-navigation snapshot timed out",
+            }
+        if name == "browser_snapshot":
+            return {
+                "success": True,
+                "desktop_browser": True,
+                "url": ROOM_URL,
+            }
+        raise AssertionError(f"unexpected desktop operation: {name} {args}")
+
+    adapter = DesktopBrowserLiveAdapter(callback)
+
+    assert adapter.navigate(ROOM_URL) == ROOM_URL
+    assert calls == [
+        ("browser_navigate", {"url": ROOM_URL}),
+        ("browser_snapshot", {}),
+    ]
+
+
+def test_adapter_retries_target_verification_while_the_navigated_page_settles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot_attempts = 0
+    delays: list[float] = []
+
+    def callback(name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        nonlocal snapshot_attempts
+        if name == "browser_navigate":
+            return {
+                "success": False,
+                "desktop_browser": True,
+                "error": "post-navigation snapshot timed out",
+            }
+        if name == "browser_snapshot":
+            snapshot_attempts += 1
+            if snapshot_attempts < 3:
+                return {
+                    "success": False,
+                    "desktop_browser": True,
+                    "error": "page is still loading",
+                }
+            return {
+                "success": True,
+                "desktop_browser": True,
+                "url": ROOM_URL,
+            }
+        raise AssertionError(f"unexpected desktop operation: {name}")
+
+    monkeypatch.setattr(desktop_browser_module, "sleep", delays.append)
+    adapter = DesktopBrowserLiveAdapter(callback)
+
+    assert adapter.navigate(ROOM_URL) == ROOM_URL
+    assert snapshot_attempts == 3
+    assert delays == [0.35, 0.65]
+
+
+def test_adapter_rejects_a_different_page_after_navigation_confirmation_fails() -> None:
+    def callback(name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        if name == "browser_navigate":
+            return {
+                "success": False,
+                "desktop_browser": True,
+                "error": "post-navigation snapshot timed out",
+            }
+        if name == "browser_snapshot":
+            return {
+                "success": True,
+                "desktop_browser": True,
+                "url": "https://www.douyin.com/",
+            }
+        raise AssertionError(f"unexpected desktop operation: {name}")
+
+    adapter = DesktopBrowserLiveAdapter(callback)
+
+    with pytest.raises(DesktopBrowserReadError, match="post-navigation snapshot timed out"):
+        adapter.navigate(ROOM_URL)
+
+
+def test_adapter_preserves_live_watcher_failure_details() -> None:
+    adapter = DesktopBrowserLiveAdapter(FakeDesktopCallback([_watch_failure()]))
+
+    with pytest.raises(
+        DesktopBrowserReadError,
+        match="Douyin live event container was not found",
+    ):
+        adapter.start()
+
+
+def test_live_monitor_waits_for_the_live_comment_container(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(live_monitor_module, "sleep", lambda _seconds: None, raising=False)
+    callback = FakeDesktopCallback([_watch_failure(), _watch_result()])
+    service = LiveMonitorService(DouyinLeadDatabase(tmp_path / "douyin_lead.db"))
+
+    session = service.start(
+        workspace_id="local-default",
+        room_url=ROOM_URL,
+        keywords=(),
+        browser_partition="douyin-operator",
+        adapter=DesktopBrowserLiveAdapter(callback),
+    )
+
+    assert session.status == "watching"
+    assert [args["live"] for name, args in callback.calls if name == "browser_snapshot"] == ["start", "start"]
+
+
+def test_live_monitor_reports_page_not_ready_without_claiming_the_browser_disconnected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(live_monitor_module, "sleep", lambda _seconds: None, raising=False)
+    callback = FakeDesktopCallback([_watch_failure()] * 20)
+    service = LiveMonitorService(DouyinLeadDatabase(tmp_path / "douyin_lead.db"))
+
+    with pytest.raises(LiveMonitorError) as exc_info:
+        service.start(
+            workspace_id="local-default",
+            room_url=ROOM_URL,
+            keywords=(),
+            browser_partition="douyin-operator",
+            adapter=DesktopBrowserLiveAdapter(callback),
+        )
+
+    assert exc_info.value.code == "LIVE_ROOM_NOT_READY"
+    assert exc_info.value.retryable is True
+    assert "评论区" in str(exc_info.value)
 
 
 def test_live_events_are_persisted_deduped_across_reconnect_and_stop_on_page_change(

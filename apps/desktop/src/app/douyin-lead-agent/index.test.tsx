@@ -338,7 +338,7 @@ describe('DouyinLeadAgentView', () => {
           }
         }
       })
-    ).toBe(false)
+    ).toBe(10_000)
   })
 
   it('provisions the isolated local profile and remains externally read-only when the page opens', async () => {
@@ -477,6 +477,7 @@ describe('DouyinLeadAgentView', () => {
     await waitFor(() =>
       expect(onLaunchAgent).toHaveBeenCalledWith({
         cwd: '/workspaces/hermes',
+        presentation: 'window',
         profileId: 'douyin-lead-agent',
         prompt: expect.stringMatching(/douyin\.com.*扫码登录.*不要采集.*不要.*发送/)
       })

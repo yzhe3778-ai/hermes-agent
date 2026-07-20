@@ -82,6 +82,43 @@ describe('Douyin live event adapter', () => {
     expect(result.events.slice(1).every(event => event.replyable === false)).toBe(true)
   })
 
+  it('reads current Douyin webcast chatroom markup and derives the user name', async () => {
+    document.body.insertAdjacentHTML(
+      'afterbegin',
+      '<div class="webcast-chatroom"><div class="webcast-chatroom___list"></div></div>'
+    )
+    runWatch('start')
+
+    document.querySelector('.webcast-chatroom___list')?.insertAdjacentHTML(
+      'beforeend',
+      `<div class="webcast-chatroom___item webcast-chatroom___item_new">
+        <div class="webcast-chatroom___item-wrapper">
+          <span class="current-live-user">真实用户：</span>
+          <span class="webcast-chatroom___content-with-emoji-text">想了解价格和预算</span>
+        </div>
+      </div>
+      <div class="webcast-chatroom___item webcast-chatroom___item_new">
+        <span>新用户 来了</span>
+      </div>`
+    )
+    await flushMutations()
+
+    expect(runWatch('poll').events).toEqual([
+      expect.objectContaining({
+        kind: 'comment',
+        replyable: true,
+        text: '想了解价格和预算',
+        userName: '真实用户'
+      }),
+      expect.objectContaining({
+        kind: 'enter',
+        replyable: false,
+        text: '来了',
+        userName: '新用户'
+      })
+    ])
+  })
+
   it('deduplicates repeated DOM mutations by platform ID', async () => {
     runWatch('start')
 

@@ -8,6 +8,25 @@ import { notifyError } from './notifications'
 const SECONDARY_WINDOW_FLAG = 'secondary'
 const NEW_SESSION_WINDOW_FLAG = '1'
 
+// A profile-bound secondary window must connect to the backend that owns its
+// routed session before route-resume runs. Without this query hint, every
+// pop-out boots against the desktop's globally selected profile; cross-profile
+// sessions then look missing and the router falls back to a blank draft.
+export function sessionWindowProfile(search?: string): string | null {
+  try {
+    const query = search ?? window.location.search
+    const params = new URLSearchParams(query)
+
+    if (params.get('win') !== SECONDARY_WINDOW_FLAG) {
+      return null
+    }
+
+    return params.get('profile')?.trim() || null
+  } catch {
+    return null
+  }
+}
+
 let secondaryWindowCache: boolean | null = null
 
 export function isSecondaryWindow(): boolean {
@@ -97,7 +116,10 @@ async function openWindow(call: () => Promise<WindowOpenResult>, failMessage: st
 // Open (or focus) a standalone OS window for a single chat session. No-ops
 // gracefully outside Electron so callers can wire it unconditionally.
 // `watch: true` opens a spectator window (lazy resume, live-mirror stream).
-export async function openSessionInNewWindow(sessionId: string, opts?: { watch?: boolean }): Promise<void> {
+export async function openSessionInNewWindow(
+  sessionId: string,
+  opts?: { profile?: string; watch?: boolean }
+): Promise<void> {
   if (!sessionId || !canOpenSessionWindow()) {
     return
   }

@@ -153,6 +153,45 @@ def test_desktop_live_result_is_redacted_truncated_and_event_bounded(monkeypatch
     assert "must-not-reach-the-model" not in str(result)
 
 
+def test_desktop_live_result_preserves_well_formed_watcher_failure(monkeypatch):
+    secret = "watcher-failure-secret"
+
+    def fake_redact(value):
+        return json.loads(json.dumps(value, ensure_ascii=False).replace(secret, "[redacted]"))
+
+    monkeypatch.setattr("tools.browser_tool._redact_browser_output", fake_redact)
+
+    result = desktop_browser_tool.normalize_desktop_browser_live_result(
+        {
+            "adapterVersion": "douyin-live-v1",
+            "ok": False,
+            "status": "no-container",
+            "url": f"https://live.douyin.com/123?token={secret}",
+            "roomId": "123",
+            "dropped": 2,
+            "error": f"Douyin live event container was not found: {secret}",
+            "events": [{"text": "must-not-be-returned"}],
+            "cookie": "must-not-reach-the-model",
+        },
+        max_events=2,
+    )
+
+    assert result == {
+        "live_watch": {
+            "ok": False,
+            "status": "no-container",
+            "url": "https://live.douyin.com/123?token=[redacted]",
+            "roomId": "123",
+            "dropped": 2,
+            "error": "Douyin live event container was not found: [redacted]",
+            "adapterVersion": "douyin-live-v1",
+        },
+        "live_events": [],
+    }
+    assert "must-not-be-returned" not in str(result)
+    assert "must-not-reach-the-model" not in str(result)
+
+
 def test_snapshot_uses_stable_refs_and_drops_form_values():
     result, state = normalize_desktop_browser_snapshot(_snapshot())
 

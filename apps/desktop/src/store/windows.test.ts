@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { canOpenSessionWindow, openNewSessionInNewWindow, openSessionInNewWindow } from './windows'
+import {
+  canOpenSessionWindow,
+  openNewSessionInNewWindow,
+  openSessionInNewWindow,
+  sessionWindowProfile
+} from './windows'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
 const initialHermesDesktop = desktopWindow.hermesDesktop
@@ -50,6 +55,18 @@ describe('canOpenSessionWindow', () => {
   })
 })
 
+describe('sessionWindowProfile', () => {
+  it('reads the profile only from a secondary session window query', () => {
+    expect(sessionWindowProfile('?win=secondary&profile=douyin-lead-agent')).toBe('douyin-lead-agent')
+    expect(sessionWindowProfile('?profile=douyin-lead-agent')).toBeNull()
+  })
+
+  it('trims a decoded profile and rejects an empty profile', () => {
+    expect(sessionWindowProfile('?win=secondary&profile=%20coder%20')).toBe('coder')
+    expect(sessionWindowProfile('?win=secondary&profile=%20')).toBeNull()
+  })
+})
+
 describe('openSessionInNewWindow', () => {
   it('no-ops without a session id', async () => {
     const open = vi.fn().mockResolvedValue({ ok: true })
@@ -86,6 +103,16 @@ describe('openSessionInNewWindow', () => {
     await openSessionInNewWindow('s1', { watch: true })
 
     expect(open).toHaveBeenCalledWith('s1', { watch: true })
+    expect(notifyError).not.toHaveBeenCalled()
+  })
+
+  it('forwards the owning profile for a profile-bound session window', async () => {
+    const open = vi.fn().mockResolvedValue({ ok: true })
+    installBridge(open)
+
+    await openSessionInNewWindow('s1', { profile: 'douyin-lead-agent' })
+
+    expect(open).toHaveBeenCalledWith('s1', { profile: 'douyin-lead-agent' })
     expect(notifyError).not.toHaveBeenCalled()
   })
 

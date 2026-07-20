@@ -8,7 +8,7 @@ import {
 } from '@hermes/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type * as React from 'react'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -81,6 +81,7 @@ interface WorkspaceActionError {
 
 export interface LaunchDouyinLeadAgentRequest {
   cwd: string
+  presentation?: 'current' | 'window'
   profileId: string
   prompt: string
 }
@@ -416,7 +417,7 @@ export function resolveHealthRefetchInterval(health: DouyinLeadHealth | undefine
     return 2_000
   }
 
-  return false
+  return 10_000
 }
 
 export function DouyinLeadAgentView({
@@ -429,6 +430,11 @@ export function DouyinLeadAgentView({
   ...props
 }: DouyinLeadAgentViewProps) {
   const queryClient = useQueryClient()
+
+  const refreshHealthAfterMonitorError = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.health })
+  }, [queryClient])
+
   const [launching, setLaunching] = useState<null | 'agent' | 'operator'>(null)
   const [actionError, setActionError] = useState<WorkspaceActionError | null>(null)
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
@@ -617,7 +623,11 @@ export function DouyinLeadAgentView({
     ])
   }
 
-  const launchAgent = async (kind: 'agent' | 'operator', prompt: string) => {
+  const launchAgent = async (
+    kind: 'agent' | 'operator',
+    prompt: string,
+    presentation: LaunchDouyinLeadAgentRequest['presentation'] = 'current'
+  ) => {
     setLaunching(kind)
     setActionError(null)
 
@@ -629,7 +639,13 @@ export function DouyinLeadAgentView({
       }
 
       const { profileId } = profile
-      const launched = await onLaunchAgent({ cwd, profileId, prompt })
+
+      const launched = await onLaunchAgent({
+        cwd,
+        ...(presentation === 'window' ? { presentation } : {}),
+        profileId,
+        prompt
+      })
 
       if (!launched) {
         throw new Error('Hermes 未能打开抖音获客 Agent 会话。')
@@ -642,7 +658,7 @@ export function DouyinLeadAgentView({
   }
 
   const openAgent = () => launchAgent('agent', AGENT_START_PROMPT)
-  const openOperatorBrowser = () => launchAgent('operator', OPERATOR_BROWSER_PROMPT)
+  const openOperatorBrowser = () => launchAgent('operator', OPERATOR_BROWSER_PROMPT, 'window')
 
   const queryError =
     profileQuery.error ||
@@ -833,6 +849,7 @@ export function DouyinLeadAgentView({
             <LiveMonitor
               className="lg:col-span-5"
               client={client}
+              onMonitorError={refreshHealthAfterMonitorError}
               onOpenOperatorBrowser={() => void openOperatorBrowser()}
               operatorBrowserCheck={healthQuery.data?.checks.operatorBrowser ?? null}
             />

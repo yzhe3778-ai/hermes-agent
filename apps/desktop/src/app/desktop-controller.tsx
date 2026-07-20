@@ -80,7 +80,7 @@ import {
 import { onSessionsChanged } from '../store/session-sync'
 import { clearSessionTodos, setSessionTodos, todoListActive } from '../store/todos'
 import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '../store/updates'
-import { isSecondaryWindow } from '../store/windows'
+import { isSecondaryWindow, openSessionInNewWindow } from '../store/windows'
 
 import { ChatView } from './chat'
 import { requestComposerFocus, requestComposerInsert } from './chat/composer/focus'
@@ -762,7 +762,19 @@ export function DesktopController() {
   })
 
   const launchLeadAgent = useCallback(
-    async ({ cwd, profileId, prompt }: { cwd: string; profileId: string; prompt: string }) => {
+    async ({
+      cwd,
+      presentation = 'current',
+      profileId,
+      prompt
+    }: {
+      cwd: string
+      presentation?: 'current' | 'window'
+      profileId: string
+      prompt: string
+    }) => {
+      const returnRoute = location.pathname
+
       $newChatProfile.set(profileId)
       await ensureGatewayProfile(profileId)
 
@@ -779,9 +791,24 @@ export function DesktopController() {
       setCurrentCwd(cwd)
       await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()))
 
-      return Boolean(await submitText(prompt))
+      const launched = Boolean(await submitText(prompt))
+
+      if (!launched || presentation !== 'window') {
+        return launched
+      }
+
+      const sessionId = $selectedStoredSessionId.get()
+
+      if (!sessionId) {
+        return false
+      }
+
+      await openSessionInNewWindow(sessionId, { profile: profileId })
+      navigate(returnRoute)
+
+      return true
     },
-    [startFreshSessionDraft, submitText]
+    [location.pathname, navigate, startFreshSessionDraft, submitText]
   )
 
   // The popped-out pet drives two actions back into the app: send a prompt, and
