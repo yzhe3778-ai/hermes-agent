@@ -216,6 +216,10 @@ export interface StoreBrainReadSnapshotInput {
   range: TimeRange;
 }
 
+export interface StoreBrainSyncSnapshotInput extends StoreBrainReadSnapshotInput {
+  expectedStoreId?: EntityId;
+}
+
 export interface StoreBrainReadSnapshot {
   account: StoreBrainAccount;
   businessMetricsStatus?: StoreBrainBusinessMetricsStatus;
@@ -744,13 +748,11 @@ export interface StoreBrainSessionBridge {
     input: PendingReviewVerificationInput,
   ): Promise<PlanExecution>;
   openLogin(): Promise<StoreBrainConnectionStatus>;
-  readSnapshot(
-    input?: StoreBrainReadSnapshotInput,
-  ): Promise<StoreBrainReadSnapshot>;
   scheduleApprovedPlan(
     input: ScheduleApprovedPlanInput,
   ): Promise<ScheduledPlanExecution>;
   selectCookieFile(): Promise<null | CookieImportPreview>;
   status(): Promise<StoreBrainConnectionStatus>;
+  syncAuthorizedSnapshot(input: StoreBrainSyncSnapshotInput): Promise<SyncRun>;
   verify(): Promise<StoreBrainConnectionStatus>;
 }

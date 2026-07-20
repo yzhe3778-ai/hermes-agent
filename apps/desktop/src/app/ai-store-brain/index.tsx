@@ -575,15 +575,7 @@ export function AiStoreBrainView({
         (async () => {
           await ensureProfile()
           const range = latestCompletedChinaDaysRange()
-          const snapshot = await sessionBridge.readSnapshot({ range })
-
-          const syncRun = await client.startSync({
-            range,
-            resources: ['account', 'stores', 'products', 'business_metrics'],
-            storeId: snapshot.selectedStoreId
-          })
-
-          const completed = await client.ingestReadSnapshot(syncRun.id, snapshot)
+          const completed = await sessionBridge.syncAuthorizedSnapshot({ range })
           const business = await client.getConnection()
           const session = await sessionBridge.status()
           const merged = mergeStoreBrainConnection(session, business)

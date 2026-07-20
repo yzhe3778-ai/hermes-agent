@@ -1,4 +1,4 @@
-import type { ProductSummary, StoreBrainConnectionStatus, StoreBrainReadSnapshot } from '@hermes/shared'
+import type { ProductSummary } from '@hermes/shared'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -27,42 +27,6 @@ const product: ProductSummary = {
   status: 'active',
   storeId: 'store-1',
   updatedAt: capturedAt
-}
-
-const connection: StoreBrainConnectionStatus = {
-  account: null,
-  capabilities: {
-    canReadBusinessMetrics: false,
-    canReadProducts: true,
-    canWriteBenefits: false,
-    canWriteDescription: false,
-    canWriteImages: false,
-    canWritePrice: false,
-    canWriteTags: false,
-    canWriteTitle: false
-  },
-  connectedAt: capturedAt,
-  lastVerifiedAt: capturedAt,
-  selectedStore: null,
-  state: 'connected',
-  statusMessage: '登录有效'
-}
-
-const snapshot: StoreBrainReadSnapshot = {
-  account: { displayName: '测试门店', id: 'account-1', maskedIdentity: null },
-  capturedAt,
-  metrics: [],
-  products: [
-    {
-      content: product.content,
-      platformDisplayedSales: 32,
-      platformProductId: product.platformProductId,
-      status: 'active',
-      storeId: product.storeId
-    }
-  ],
-  selectedStoreId: product.storeId,
-  stores: [{ accountId: 'account-1', city: null, id: product.storeId, name: '测试门店', status: 'active' }]
 }
 
 describe('巡店计划、运行与审计', () => {
@@ -126,7 +90,6 @@ describe('巡店计划、运行与审计', () => {
           unitPriceFen: null
         }
       })),
-      ingestReadSnapshot: vi.fn(async () => ({ completedAt: capturedAt, id: 'sync-1' })),
       listApprovals: vi.fn(async () => ({ items: [], nextCursor: null })),
       listAuditEvents: vi.fn(async () => ({
         items: [
@@ -148,7 +111,6 @@ describe('巡店计划、运行与审计', () => {
       listPatrolRuns: vi.fn(async () => ({ items: [run], nextCursor: null })),
       listScheduledExecutions: vi.fn(async () => ({ items: [], nextCursor: null })),
       startPatrol: vi.fn(async () => run),
-      startSync: vi.fn(async () => ({ id: 'sync-1' })),
       updatePatrolSchedule: vi.fn(async (_storeId, input) => {
         storedSchedule = {
           cronExpression: input.cronExpression,
@@ -166,8 +128,13 @@ describe('巡店计划、运行与审计', () => {
     }
 
     const sessionBridge = {
-      readSnapshot: vi.fn(async () => snapshot),
-      verify: vi.fn(async () => connection)
+      syncAuthorizedSnapshot: vi.fn(async () => ({
+        completedAt: capturedAt,
+        id: 'sync-1',
+        resources: [],
+        status: 'succeeded',
+        storeId: product.storeId
+      }))
     }
 
     render(<PatrolApprovalTab client={client as never} products={[product]} sessionBridge={sessionBridge as never} />)
@@ -189,9 +156,11 @@ describe('巡店计划、运行与审计', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '立即巡店' }))
     await waitFor(() => expect(client.startPatrol).toHaveBeenCalledWith(product.storeId))
-    expect(sessionBridge.verify).toHaveBeenCalledBefore(sessionBridge.readSnapshot)
-    expect(client.startSync).toHaveBeenCalledOnce()
-    expect(client.ingestReadSnapshot).toHaveBeenCalledWith('sync-1', snapshot)
+    expect(sessionBridge.syncAuthorizedSnapshot).toHaveBeenCalledWith({
+      expectedStoreId: product.storeId,
+      range: expect.objectContaining({ timezone: 'Asia/Shanghai' })
+    })
+    expect(JSON.stringify(sessionBridge.syncAuthorizedSnapshot.mock.calls)).not.toContain(product.content.title)
     expect(await screen.findByText(/succeeded · 诊断 5 条/)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: '查看报告' }))

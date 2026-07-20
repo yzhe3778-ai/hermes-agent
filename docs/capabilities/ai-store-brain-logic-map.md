@@ -59,7 +59,7 @@ AI 店脑统一使用领域码 `SB`（Store Brain），避免与仓库其他逻�
 | `CAP-SB-001` | AI 店脑入口与五 Tab 工作台 | 从 Hermes 一级导航进入完整经营工作台                | `PAGE-SB-001`~`PAGE-SB-006`  | `FLOW-SB-001` | `TEST-SB-001`~`TEST-SB-003`, `TEST-SB-088`                                               | M0       | `VERIFIED`         |
 | `CAP-SB-002` | 抖音来客授权登录           | 通过正常登录或本地 Cookie 文件连接授权门店          | `PAGE-SB-002`                | `FLOW-SB-002` | `TEST-SB-006`~`TEST-SB-012`                                                              | M0       | `VERIFIED`         |
 | `CAP-SB-003` | 会话健康与失效重连         | 清楚知道连接是否可用，失效后安全恢复                | `PAGE-SB-001`, `PAGE-SB-002` | `FLOW-SB-003` | `TEST-SB-008`, `TEST-SB-014`, `TEST-SB-023`, `TEST-SB-080`                               | M0       | `VERIFIED`         |
-| `CAP-SB-004` | 授权经营数据同步           | 读取门店、商品和聚合交易数据并显示新鲜度            | `PAGE-SB-001`, `PAGE-SB-003` | `FLOW-SB-004` | `TEST-SB-013`, `TEST-SB-015`, `TEST-SB-025`~`TEST-SB-028`, `TEST-SB-099`                 | M0       | `VERIFIED`         |
+| `CAP-SB-004` | 授权经营数据同步           | 读取门店、商品和聚合交易数据并显示新鲜度            | `PAGE-SB-001`, `PAGE-SB-003` | `FLOW-SB-004` | `TEST-SB-013`, `TEST-SB-015`, `TEST-SB-025`~`TEST-SB-028`, `TEST-SB-099`, `TEST-SB-113` | M0       | `VERIFIED`         |
 | `CAP-SB-005` | 经营总览                   | 查看 GMV、订单、转化、退款与优先动作                | `PAGE-SB-003`, `PAGE-SB-004` | `FLOW-SB-005` | `TEST-SB-016`, `TEST-SB-017`, `TEST-SB-029`~`TEST-SB-033`, `TEST-SB-099`                 | M1       | `VERIFIED`         |
 | `CAP-SB-006` | 商品诊断                   | 定位单个商品的问题、证据、机会值和建议动作          | `PAGE-SB-005`, `PAGE-SB-007` | `FLOW-SB-006` | `TEST-SB-018`, `TEST-SB-031`, `TEST-SB-034`, `TEST-SB-103`                               | M1       | `VERIFIED`         |
 | `CAP-SB-007` | 同行对标                   | 基于公开/授权样本分析封面、标题、权益和价格差距     | `PAGE-SB-006`, `PAGE-SB-008` | `FLOW-SB-007` | `TEST-SB-039`, `TEST-SB-040`, `TEST-SB-042`, `TEST-SB-044`, `TEST-SB-049`, `TEST-SB-100` | M2       | `VERIFIED`         |
@@ -227,7 +227,7 @@ AI 店脑统一使用领域码 `SB`（Store Brain），避免与仓库其他逻�
 | `ACT-SB-009` | 打开授权后台            | URL                            | WebView             | `API-SB-001`                             | `FLOW-SB-003`                |
 | `ACT-SB-010` | 切换门店                | store id                       | active store        | `API-SB-006`                             | `FLOW-SB-004`                |
 | `ACT-SB-011` | 断开并清凭证            | delete-data flag               | disconnected        | `API-SB-007`                             | `FLOW-SB-003`                |
-| `ACT-SB-012` | 同步授权数据            | store + range                  | sync run            | `API-SB-008`, `API-SB-009`, `API-SB-038` | `FLOW-SB-004`                |
+| `ACT-SB-012` | 同步授权数据            | expected store + range         | sync run            | `API-SB-044` → `API-SB-038`, `API-SB-008`, `API-SB-009` | `FLOW-SB-004`                |
 | `ACT-SB-013` | 设置数据区间            | range                          | query state         | local state                              | `FLOW-SB-005`                |
 | `ACT-SB-014` | 读取指标详情            | metric + range                 | evidence            | `API-SB-011`                             | `FLOW-SB-005`                |
 | `ACT-SB-015` | 切换周期对比            | boolean                        | chart series        | local query                              | `FLOW-SB-005`                |
@@ -327,7 +327,8 @@ connected → 定时/动作前 ACT-SB-006
 
 ```text
 ACT-SB-012 → 站点适配器在已登录 WebView 读取白名单数据
-→ API-SB-009 接收脱敏批次 → DATA-SB-004
+→ API-SB-044 由 Electron 主进程串行读取、创建同步并入库；Renderer 只接收 sync run
+→ 主进程调用 API-SB-009 接收脱敏批次 → DATA-SB-004
 → 数据质量检查 + 游标提交 → DATA-SB-005 / DATA-SB-007
 → 更新 dataAsOf、sync run、错误摘要
 ```
@@ -490,6 +491,7 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `API-SB-040` | `storeBrain.adapter.verifyPendingReview` | IPC     | execution + product ids          | `DATA-SB-016`               | `LOCAL-VERIFIED` |
 | `API-SB-042` | `hermes:api` AI 店脑敏感路径防火墙    | IPC       | Renderer API 请求/响应           | 放行或失败关闭              | `LOCAL-VERIFIED` |
 | `API-SB-043` | `storeBrain.adapter.verifyManualHandling` | IPC    | execution + product ids          | `DATA-SB-016`               | `LOCAL-VERIFIED` |
+| `API-SB-044` | `storeBrain.adapter.syncAuthorizedSnapshot` | IPC   | range + expected store id        | `DATA-SB-004` sync run      | `LOCAL-VERIFIED` |
 
 `API-SB-005` 只接受已批准的 plan ID。Electron 主进程从服务端取得一次性授权，再调用编译期注册的 title action；不允许 Renderer、Agent 或后端提交任意 JavaScript，也不把授权返回页面进程。
 
@@ -613,8 +615,9 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `RULE-SB-064` | Agent/Cron 加载插件技能必须使用 `ai-store-brain:ai-store-brain-analysis` 完整命名空间；终端子进程必须优先调用启动自身的同一 Hermes 运行时，子命令不可用时失败关闭且不得绕读 SQLite | `CAP-SB-012`, `CAP-SB-013`   | `TEST-SB-104`                               |
 | `RULE-SB-065` | 平台审核提交后执行保持 `running/pending_review`；只能由专用会话新快照串行验真，新值上线前禁止回滚；上线后才可创建恢复审批，第三个标题触发基线冲突                            | `DATA-SB-016`, `API-SB-040`, `API-SB-041` | `TEST-SB-105`~`TEST-SB-107` |
 | `RULE-SB-066` | 正式巡店 profile 必须是 Cron-only：显式关闭全部消息平台且不得继承其凭据；Gateway 必须在零消息适配器下继续运行并产生 Ticker 心跳，不能与主 Gateway 抢占账号                  | `CAP-SB-013`, `FLOW-SB-013`              | `TEST-SB-108`               |
-| `RULE-SB-067` | 一次性执行授权只能存在于后端与 Electron 主进程；shared/Renderer 不定义或接收授权类型，通用 Renderer API 代理必须拦截授权签发、核销、验真、人工验真、审核验真和预约租约终态接口，并拒绝含授权的响应 | `API-SB-005`, `API-SB-034`, `API-SB-042` | `TEST-SB-110`, `TEST-SB-111` |
+| `RULE-SB-067` | 一次性执行授权只能存在于后端与 Electron 主进程；shared/Renderer 不定义或接收授权类型，通用 Renderer API 代理必须先按 URL/服务端路由语义规范化路径，再拦截预约创建、授权签发、核销、验真、人工验真、审核验真和预约租约终态接口，并拒绝含授权的响应 | `API-SB-005`, `API-SB-034`, `API-SB-042` | `TEST-SB-110`, `TEST-SB-111` |
 | `RULE-SB-068` | 人工处理与平台审核验真只能由 Electron 主进程通过专用会话读取新快照并回传 allowlist 商品内容；Renderer 只能传 execution/product ID，不得读取或上传验真快照 | `API-SB-040`, `API-SB-041`, `API-SB-043` | `TEST-SB-107`, `TEST-SB-112` |
+| `RULE-SB-069` | 授权经营快照的读取、门店一致性校验、sync run 创建和入库必须在 Electron 主进程内串行完成；Renderer 只能传 range/expected store 并接收 sync run，不能读取、篡改或直接上传快照，通用 API 必须拦截同步创建与 ingest | `API-SB-008`, `API-SB-009`, `API-SB-038`, `API-SB-042`, `API-SB-044` | `TEST-SB-099`, `TEST-SB-113` |
 
 ---
 
@@ -746,8 +749,9 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `TEST-SB-108` | 正式 `ai-store-brain` profile 不包含消息平台凭据，Gateway 日志确认零消息平台下仅运行 Cron；launchd 当前 running、PID/run 次数跨心跳窗口稳定且 Ticker 健康 | formal profile config + LaunchAgent/Cron runtime      | `RULE-SB-035`, `RULE-SB-064`, `RULE-SB-066`                | M5       | `VERIFIED`         |
 | `TEST-SB-109` | 真实成功执行后才建立实验基线；出现晚于基线的新经营数据后按周期、利润线和停止条件复盘，不把相关变化宣称为因果提升                                      | authorized product execution + later metric E2E       | `RULE-SB-038`, `RULE-SB-054`                               | M5       | `BLOCKED-EXTERNAL` |
 | `TEST-SB-110` | Renderer 只以 plan ID 请求执行；Electron 主进程自行创建执行、取得并核销一次性授权、完成平台重读，最终只返回不含授权的 `PlanExecution`                         | Electron adapter unit + Desktop component             | `RULE-SB-051`, `RULE-SB-067`                               | M4       | `LOCAL-VERIFIED`   |
-| `TEST-SB-111` | Renderer 通用 API 不能签发、核销或回传执行授权，不能直接调用验真/人工验真/审核验真与预约 claim/complete；含 token 的响应同样失败关闭                      | Electron security unit                                | `RULE-SB-067`                                              | M4       | `LOCAL-VERIFIED`   |
+| `TEST-SB-111` | Renderer 通用 API 不能直接创建预约、签发/核销/回传执行授权，也不能直接调用验真/人工验真/审核验真与预约 claim/complete；`../`、编码点段/分隔符、重复斜杠、反斜杠、尾斜杠、方法空白和查询串不能绕过，含 token 的响应同样失败关闭 | Electron security unit                                | `RULE-SB-067`                                              | M4       | `LOCAL-VERIFIED`   |
 | `TEST-SB-112` | 人工处理时 Renderer 只发送 execution/product ID；Electron 通过专用会话读取当前 allowlist 商品内容后调用人工验真，不接受页面上传的快照                       | Electron adapter unit + Desktop component             | `RULE-SB-045`, `RULE-SB-068`                               | M4       | `LOCAL-VERIFIED`   |
+| `TEST-SB-113` | 页面同步和立即巡店只提交 range/expected store；Electron 主进程读取 allowlist 快照、校验门店、创建并完成同步后只返回 sync run；门店不符失败关闭，Renderer 通用 API 不能创建或 ingest 同步 | Electron adapter unit + Desktop component             | `RULE-SB-013`, `RULE-SB-069`                               | M0/M5    | `LOCAL-VERIFIED`   |
 
 ### 9.4 当前可重复证据（2026-07-20—21）
 
@@ -759,7 +763,7 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `EVIDENCE-SB-004` | `npm exec vitest -- run apps/shared/src/ai-store-brain/contracts.test.ts`                                                                                                      | 6 passed                                                                                                                                                                                                                                                                                                                                                                                                                                                            | 连接、北京时间自然日、同步、方案、审批令牌、错误契约                                                                                                          |
 | `EVIDENCE-SB-005` | `npm run test:ui -- src/app/routes.test.ts src/app/chat/right-rail/browser-pane.test.tsx src/app/right-sidebar/index.test.tsx`（`apps/desktop`）                               | 3 files / 44 tests passed                                                                                                                                                                                                                                                                                                                                                                                                                                           | 路由、专用浏览器分区、侧栏回归                                                                                                                                |
 | `EVIDENCE-SB-006` | `ruff check plugins/ai_store_brain`、AI 店脑目标 ESLint、shared typecheck、`npm exec vite -- build`                                                                            | passed                                                                                                                                                                                                                                                                                                                                                                                                                                                              | 代码质量、类型、生产构建                                                                                                                                      |
-| `EVIDENCE-SB-007` | `node scripts/check-ai-store-brain-logic-map.mjs`                                                                                                                              | PASS：14 CAP / 15 PAGE / 93 BTN / 73 ACT / 14 FLOW / 25 DATA / 43 API / 68 RULE / 112 TEST                                                                                                                                                                                                                                                                                                                                                                          | 地图关系与编号治理                                                                                                                                            |
+| `EVIDENCE-SB-007` | `node scripts/check-ai-store-brain-logic-map.mjs`                                                                                                                              | PASS：14 CAP / 15 PAGE / 93 BTN / 73 ACT / 14 FLOW / 25 DATA / 44 API / 69 RULE / 113 TEST                                                                                                                                                                                                                                                                                                                                                                          | 地图关系与编号治理                                                                                                                                            |
 | `EVIDENCE-SB-008` | 隔离 Electron Cookie 导入与失效恢复 E2E：临时 `HERMES_HOME` + 临时 Electron `userData` + `/Users/ruoyu/Downloads/cookies (2).txt`                                              | 首次安全导入 161 条/3 个域，三重验证连接“鑫沅轩茶府”，读取 2 条商品和 1 组经营指标；随后仅清专用分区全部站点存储，验证进入 `expired`，同文件恢复为 `connected` 并再次读到 2 条商品。快照敏感扫描通过，未输出 Cookie 名称/值，临时目录已移入废纸篓                                                                                                                                                                                                                   | `CAP-SB-002`, `CAP-SB-003`, `RULE-SB-006`, `RULE-SB-008`~`RULE-SB-014`, `TEST-SB-008`, `TEST-SB-014`, `TEST-SB-023`, `TEST-SB-024`                            |
 | `EVIDENCE-SB-009` | 已登录 Chrome + CDP 只读观测                                                                                                                                                   | 捕获 `life.douyin.com/napi/v1/web/home/biz/view`，DOM 可读今日经营、周经营解读、经营分和本地推聚合数据；未读取 Cookie/LocalStorage、未执行平台写入                                                                                                                                                                                                                                                                                                                  | M1 真实指标接口发现与字段校准                                                                                                                                 |
 | `EVIDENCE-SB-010` | 全新临时 Electron userData + 最新 Cookie → 编译期近 7 日读取 → `ReadSnapshot` 严格校验 → 独立 SQLite migration 10 → `GET /overview` 同口径复核                                 | `businessMetricsCapability=true`、`storeMetricsCount=1`、2 个商品、同步 `succeeded`、1 条门店指标证据；GMV/订单/核销/退款与登录后台校准值一致；无 Cookie/DOM/LocalStorage 输出                                                                                                                                                                                                                                                                                      | `CAP-SB-004`, `CAP-SB-005`, `API-SB-038`, `TEST-SB-099`                                                                                                       |
@@ -780,7 +784,8 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `EVIDENCE-SB-025` | 正式 `ai-store-brain` profile Gateway/LaunchAgent、消息隔离与 Cron 状态复核                                                                                                    | 首次复核发现 job active 但 Gateway stopped；安装 LaunchAgent 后又发现专用 profile 继承 Telegram/微信/飞书凭据并与主 Gateway 冲突。已将专用 profile 收敛为 Cron-only，仅保留模型凭据并显式关闭三类消息平台；日志确认 `No messaging platforms enabled` 且 `Gateway will continue running for cron job execution`，launchd 当前 running、PID/run 次数跨心跳窗口稳定、Ticker 健康。任务仍为 `2f707cbb61be`，下次 `2026-07-21T09:00:00+08:00`；未提前运行巡店 | `CAP-SB-013`, `RULE-SB-035`, `RULE-SB-064`, `RULE-SB-066`, `TEST-SB-057`, `TEST-SB-064`, `TEST-SB-104`, `TEST-SB-108` |
 | `EVIDENCE-SB-026` | 当前 HEAD 完成度审计后重跑插件、Desktop、Electron、shared 与静态检查                                                                                                           | 插件 36 passed、Desktop 12 files / 43 tests passed、Electron 25 passed、shared 契约 6 passed；Desktop/shared typecheck、Ruff 与逻辑地图检查通过。首次四组并行时两个 Desktop 用例超过默认 5 秒，单文件串行和完整 Desktop 组串行重跑均通过，确认是资源竞争而非交互卡死；地图状态同步收敛为 109 项测试与三项真实恢复门槛 | `CAP-SB-001`~`CAP-SB-014`, `TEST-SB-001`~`TEST-SB-109` |
 | `EVIDENCE-SB-027` | 专用 profile `.env` 凭据边界审计、主动重启与稳定性观察                                                                                                                        | 移除不属于凭证的 `WIKI_PATH` 后，专用 `.env` 只剩模型凭据键；主动 `kickstart -k` 会按 Hermes 设计令旧进程以 1 退出并由 launchd 拉起，不能把该历史退出码当作当前故障。新 PID 与 run 次数跨心跳窗口保持稳定，Cron status 继续报告自动触发，零消息平台日志保持不变 | `RULE-SB-048`, `RULE-SB-066`, `TEST-SB-083`, `TEST-SB-108` |
-| `EVIDENCE-SB-028` | 执行授权 Renderer 隔离审计 + Electron/Desktop/shared/plugin 回归                                                                                                              | shared 与 Renderer 已移除执行授权/验真输入类型及对应 HTTP 方法；页面执行只传 plan ID，人工处理只传 execution/product ID。Electron 主进程独占授权签发、核销、专用会话新快照与验真，并在通用 Renderer API 代理上双向拦截敏感路径/响应。Electron 27、Desktop 11 files / 43 tests、shared 6、plugin 36 均通过；Desktop/shared typecheck、目标 ESLint、Ruff、Node syntax 与 production build 通过 | `CAP-SB-011`, `API-SB-005`, `API-SB-042`, `API-SB-043`, `RULE-SB-067`, `RULE-SB-068`, `TEST-SB-110`~`TEST-SB-112` |
+| `EVIDENCE-SB-028` | 执行授权 Renderer 隔离审计 + Electron/Desktop/shared/plugin 回归                                                                                                              | shared 与 Renderer 已移除执行授权/验真输入类型及对应 HTTP 方法；页面执行只传 plan ID，人工处理只传 execution/product ID。Electron 主进程独占预约创建、授权签发/核销、专用会话新快照与验真，并在通用 Renderer API 代理上按真实路由语义规范化后双向拦截敏感路径/响应；点段、编码分隔符、重复/尾斜杠、反斜杠、方法空白和查询串绕过测试通过。Electron 28、Desktop 11 files / 43 tests、shared 6、plugin 36 均通过；Desktop/shared typecheck、目标 ESLint、Ruff、Node syntax 与 production build 通过 | `CAP-SB-011`, `API-SB-005`, `API-SB-042`, `API-SB-043`, `RULE-SB-067`, `RULE-SB-068`, `TEST-SB-110`~`TEST-SB-112` |
+| `EVIDENCE-SB-029` | Renderer 快照完整性边界审计 + Electron/Desktop/shared 回归                                                                                                                    | 页面和 shared client 不再暴露 `readSnapshot`、`startSync` 或 `ingestReadSnapshot`；“首次同步/立即巡店”只传 range/expected store。Electron 主进程串行读取专用会话 allowlist 快照、校验门店、创建并 ingest，同步结果不含商品快照；通用 Renderer API 同时阻断 `/sync-runs` 创建和 `/ingest`。门店冲突与快照不进入页面测试通过 | `CAP-SB-004`, `API-SB-042`, `API-SB-044`, `RULE-SB-069`, `TEST-SB-113` |
 
 完整 Desktop typecheck、生产 build、AI 店脑目标 ESLint、shared typecheck 和 Ruff 均通过。全桌面 ESLint 仍有 17 个与 AI 店脑无关的既有错误（视频工作室、聊天侧栏、标题栏等），本批次不改动这些并行开发区域；`TEST-SB-085` 的 AI 店脑发布门槛已通过。
 
@@ -876,7 +881,7 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | 正式数据库 migration 14                                      | PASS；新增巡店 trace/steps/duration/model/cost/error 字段，旧运行保留，未运行巡店或平台写入                                                                  |
 | 真实标题安全门禁                                             | PASS（本地状态机）；识别当前多步编辑页与“提交审核”，默认不填不点；二次确认后可进入 `pending_review`，专用会话验真前不开放回滚。真实平台仍未提交审核        |
 | Product Design 生产组件审计                                  | PASS；1487/1280/1024 生产组件与 1297×768 真实 Electron IPC 主窗口均完成复核；三件真实商品、诊断、版本历史与巡店可达，P0/P1/P2 为 0                           |
-| `node scripts/check-ai-store-brain-logic-map.mjs`            | PASS；14 CAP / 15 PAGE / 93 BTN / 73 ACT / 14 FLOW / 25 DATA / 43 API / 68 RULE / 112 TEST                                                                   |
+| `node scripts/check-ai-store-brain-logic-map.mjs`            | PASS；14 CAP / 15 PAGE / 93 BTN / 73 ACT / 14 FLOW / 25 DATA / 44 API / 69 RULE / 113 TEST                                                                   |
 
 ### 14.2 已验证安全边界
 
@@ -884,23 +889,24 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 2. Cookie 文件两阶段预览/确认，值不回传；格式、域名、过期、风控和失败回滚有测试。
 3. 站点动作是编译期标题 action，不接受 Renderer/Agent/HTTP 提交任意 JavaScript。
 4. 一次性授权只保存摘要，且永不进入 Renderer/shared；页面只传 plan ID，Electron 主进程自行签发并在平台点击前调用 `API-SB-034` 原子核销，失败不点击；主进程在专用会话重读后调用 `API-SB-031` 验真，通用页面 API 代理同时拦截敏感路径与响应。
-5. 无授权、错误令牌、篡改变更、重放、基线冲突、页面漂移、零/多匹配、验证码/风控都失败关闭。
-6. 回滚从执行前快照生成新方案、再次审批，并通过 `rollbackOfExecutionId` 绑定原执行。
-7. 失败字段重试只产生新审批，不复用成功副作用；人工处理只有专用会话新快照与批准值一致才能关单。
-8. Cron 提示和 CLI 明确只读；超过 24 小时的数据失败关闭；没有任何无审批写平台配置。
-9. 实验需要已授权目标指标基线，保存变量/区间/周期/利润线/停止条件；没有晚于基线的新数据不能复盘，结论明确不宣称因果。
-10. 平台异步审核必须二次确认并串行验真；新标题未在线生效前不生成恢复审批，避免 A/B 两次审核乱序。
-10. 审计表由 SQLite trigger 阻止更新/删除，导出不含 Cookie/Token/DOM。
-11. 预约执行绑定审批有效期，SQLite 租约保证单次领取；短期授权只在到点后生成，登录/页面/验真失败会终止并要求重新审批。
-12. 本店素材校验 PNG/JPEG/WebP 文件签名、MIME、8 MB 上限和 SHA-256 去重；只有人工批准素材能进入 Dreamina image2image。
-13. 巡店报告统一指标区间、数据截止和覆盖率，最多输出 3 项优先动作；复制/导出保留“非因果”声明。
-14. 公开同行由用户点击后启动专用 Agent；CLI 严格拒绝 schema 外字段、凭证、DOM、图片和同行原文；价格口径、计价单位和来源发布日期独立保存，非精确整套价不进入套餐中位价。
-15. 门店聚合指标独立存入 `store_metrics`，不伪装成任一商品指标；平台“近 7 日”映射为北京时间前 7 个完整自然日，点击后等待异步卡片刷新再读取。
-16. 业务指标读取失败与“未授权”使用不同状态/错误码；缺失访问人数保留 `null`，不得写成 0。
-17. 标题站点动作支持当前固定商品编辑控件、类目提示与多步表单；若终点只有“提交审核”，在改变输入和点击前返回 `PLATFORM_REVIEW_REQUIRED`，不把异步审核冒充即时可回滚写入。
-18. Dreamina 真实返回兼容 `result_json.images`；生成文件只落到任务专属目录，并在服务端校验路径归属、图片签名和大小。页面只按素材 ID 获取 data URL，不接收本地路径；任务记录积分余额前后值与可计算消耗。
-19. 插件技能使用完整命名空间；Agent 子终端 PATH 把当前 Hermes 运行时放在旧全局 shim 之前。AI 店脑 CLI 不可用时立即失败关闭，不允许模型直接定位或读取 SQLite。
-20. 会话 connected 必须同时读到脱敏账号、选中门店和至少一个授权商品，不能只依赖 URL 或 Cookie 存在；断开会清除专用 partition 的全部站点存储，恢复导入前关闭旧验证窗口并替换同名 Cookie。系统错误、空商品页和失效态均不得解锁业务数据。
+5. 授权经营快照不进入 Renderer：页面只传 range/expected store，Electron 主进程完成 `readSnapshot → sync run → ingest` 并只返回运行摘要；门店不一致和直接同步/ingest 请求失败关闭。
+6. 无授权、错误令牌、篡改变更、重放、基线冲突、页面漂移、零/多匹配、验证码/风控都失败关闭。
+7. 回滚从执行前快照生成新方案、再次审批，并通过 `rollbackOfExecutionId` 绑定原执行。
+8. 失败字段重试只产生新审批，不复用成功副作用；人工处理只有专用会话新快照与批准值一致才能关单。
+9. Cron 提示和 CLI 明确只读；超过 24 小时的数据失败关闭；没有任何无审批写平台配置。
+10. 实验需要已授权目标指标基线，保存变量/区间/周期/利润线/停止条件；没有晚于基线的新数据不能复盘，结论明确不宣称因果。
+11. 平台异步审核必须二次确认并串行验真；新标题未在线生效前不生成恢复审批，避免 A/B 两次审核乱序。
+12. 审计表由 SQLite trigger 阻止更新/删除，导出不含 Cookie/Token/DOM。
+13. 预约执行绑定审批有效期，SQLite 租约保证单次领取；短期授权只在到点后生成，登录/页面/验真失败会终止并要求重新审批。
+14. 本店素材校验 PNG/JPEG/WebP 文件签名、MIME、8 MB 上限和 SHA-256 去重；只有人工批准素材能进入 Dreamina image2image。
+15. 巡店报告统一指标区间、数据截止和覆盖率，最多输出 3 项优先动作；复制/导出保留“非因果”声明。
+16. 公开同行由用户点击后启动专用 Agent；CLI 严格拒绝 schema 外字段、凭证、DOM、图片和同行原文；价格口径、计价单位和来源发布日期独立保存，非精确整套价不进入套餐中位价。
+17. 门店聚合指标独立存入 `store_metrics`，不伪装成任一商品指标；平台“近 7 日”映射为北京时间前 7 个完整自然日，点击后等待异步卡片刷新再读取。
+18. 业务指标读取失败与“未授权”使用不同状态/错误码；缺失访问人数保留 `null`，不得写成 0。
+19. 标题站点动作支持当前固定商品编辑控件、类目提示与多步表单；若终点只有“提交审核”，在改变输入和点击前返回 `PLATFORM_REVIEW_REQUIRED`，不把异步审核冒充即时可回滚写入。
+20. Dreamina 真实返回兼容 `result_json.images`；生成文件只落到任务专属目录，并在服务端校验路径归属、图片签名和大小。页面只按素材 ID 获取 data URL，不接收本地路径；任务记录积分余额前后值与可计算消耗。
+21. 插件技能使用完整命名空间；Agent 子终端 PATH 把当前 Hermes 运行时放在旧全局 shim 之前。AI 店脑 CLI 不可用时立即失败关闭，不允许模型直接定位或读取 SQLite。
+22. 会话 connected 必须同时读到脱敏账号、选中门店和至少一个授权商品，不能只依赖 URL 或 Cookie 存在；断开会清除专用 partition 的全部站点存储，恢复导入前关闭旧验证窗口并替换同名 Cookie。系统错误、空商品页和失效态均不得解锁业务数据。
 
 ### 14.3 外部阻塞与恢复动作
 

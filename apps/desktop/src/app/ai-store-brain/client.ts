@@ -28,7 +28,6 @@ import {
   type ReviewExperimentInput,
   type SavePeerGroupInput,
   type ScheduledPlanExecution,
-  type StartSyncInput,
   StoreBrainApiError,
   type StoreBrainAuditEvent,
   type StoreBrainClient,
@@ -36,7 +35,6 @@ import {
   type StoreBrainCursorPage,
   type StoreBrainErrorPayload,
   type StoreBrainHealth,
-  type StoreBrainReadSnapshot,
   type StoreExperiment,
   type StoreOverview,
   type StoreSummary,
@@ -142,14 +140,12 @@ export type StoreBrainM0Client = Pick<
   | 'getPatrolReport'
   | 'getProduct'
   | 'getSyncRun'
-  | 'ingestReadSnapshot'
   | 'listProducts'
   | 'listPeerSamples'
   | 'listDiagnoses'
   | 'listProductVersions'
   | 'listStores'
   | 'selectStore'
-  | 'startSync'
   | 'regenerateDiagnoses'
   | 'createPeerSample'
   | 'createAssetTask'
@@ -219,14 +215,6 @@ export class DesktopStoreBrainClient implements StoreBrainM0Client {
 
   selectStore(storeId: EntityId): Promise<StoreBrainConnectionStatus> {
     return this.request(`/stores/${resourceId(storeId)}/select`, 'PUT')
-  }
-
-  startSync(input: StartSyncInput): Promise<SyncRun> {
-    return this.request('/sync-runs', 'POST', input)
-  }
-
-  ingestReadSnapshot(syncRunId: EntityId, snapshot: StoreBrainReadSnapshot): Promise<SyncRun> {
-    return this.request(`/sync-runs/${resourceId(syncRunId)}/ingest`, 'POST', snapshot)
   }
 
   getSyncRun(syncRunId: EntityId): Promise<SyncRun> {

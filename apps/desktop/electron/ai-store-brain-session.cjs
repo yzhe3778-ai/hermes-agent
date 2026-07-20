@@ -379,10 +379,13 @@ function storeBrainError(code, message) {
 
 const STORE_BRAIN_API_PREFIX = '/api/plugins/ai-store-brain'
 const STORE_BRAIN_RENDERER_BLOCKED_WRITES = [
+  /^\/api\/plugins\/ai-store-brain\/approvals\/[^/]+\/schedule$/,
   /^\/api\/plugins\/ai-store-brain\/executions$/,
   /^\/api\/plugins\/ai-store-brain\/executions\/[^/]+\/(?:authorize|manual-verify|review-verify|verify)$/,
   /^\/api\/plugins\/ai-store-brain\/scheduled-executions\/claim$/,
-  /^\/api\/plugins\/ai-store-brain\/scheduled-executions\/[^/]+\/complete$/
+  /^\/api\/plugins\/ai-store-brain\/scheduled-executions\/[^/]+\/complete$/,
+  /^\/api\/plugins\/ai-store-brain\/sync-runs$/,
+  /^\/api\/plugins\/ai-store-brain\/sync-runs\/[^/]+\/ingest$/
 ]
 
 function containsExecutionSecret(value, parentKey = '', seen = new WeakSet()) {
@@ -401,18 +404,48 @@ function containsExecutionSecret(value, parentKey = '', seen = new WeakSet()) {
 
 function storeBrainRendererRequestPath(request) {
   const rawPath = String(request?.path || '')
-  return rawPath.split(/[?#]/, 1)[0]
+  let pathname = rawPath.split(/[?#]/, 1)[0]
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(pathname)) {
+    try {
+      pathname = new URL(pathname).pathname
+    } catch {
+      // Keep the raw path so malformed absolute URLs fail closed below.
+    }
+  }
+
+  // URL parsers and HTTP servers normalize dot segments, encoded separators,
+  // backslashes and repeated slashes before routing. Apply the same rules here
+  // so a Renderer cannot disguise a protected endpoint from the IPC firewall.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const decoded = decodeURIComponent(pathname)
+      if (decoded === pathname) break
+      pathname = decoded
+    } catch {
+      break
+    }
+  }
+  const segments = []
+  for (const segment of pathname.replaceAll('\\', '/').split('/')) {
+    if (!segment || segment === '.') continue
+    if (segment === '..') {
+      segments.pop()
+      continue
+    }
+    segments.push(segment)
+  }
+  return `/${segments.join('/')}`
 }
 
 function assertStoreBrainRendererApiRequestAllowed(request) {
   const pathname = storeBrainRendererRequestPath(request)
   if (!pathname.startsWith(`${STORE_BRAIN_API_PREFIX}/`)) return true
-  const method = String(request?.method || 'GET').toUpperCase()
+  const method = String(request?.method || 'GET').trim().toUpperCase()
   if (
     containsExecutionSecret(request?.body) ||
     (method === 'POST' && STORE_BRAIN_RENDERER_BLOCKED_WRITES.some(pattern => pattern.test(pathname)))
   ) {
-    throw storeBrainError('APPROVAL_REQUIRED', '执行授权与线上验真只允许由 Electron 主进程处理。')
+    throw storeBrainError('APPROVAL_REQUIRED', '授权同步、执行授权与线上验真只允许由 Electron 主进程处理。')
   }
   return true
 }
@@ -1399,6 +1432,47 @@ async function executeApprovedPlanById(manager, rawPlanId, callbacks = {}) {
   return execution
 }
 
+async function syncAuthorizedSnapshotOnce(manager, rawInput, callbacks = {}) {
+  if (!manager || typeof manager.readSnapshot !== 'function') {
+    throw new TypeError('AI 店脑只读同步适配器不可用。')
+  }
+  if (typeof callbacks.start !== 'function' || typeof callbacks.ingest !== 'function') {
+    throw storeBrainError('INVALID_REQUEST', '缺少主进程同步创建或入库回调。')
+  }
+  const expectedStoreId = rawInput?.expectedStoreId == null ? null : String(rawInput.expectedStoreId)
+  if (expectedStoreId !== null && !/^[A-Za-z0-9_-]{3,200}$/.test(expectedStoreId)) {
+    throw storeBrainError('INVALID_REQUEST', '预期门店编号无效。')
+  }
+
+  const snapshot = await manager.readSnapshot({ range: rawInput?.range })
+  if (!snapshot || typeof snapshot !== 'object' || typeof snapshot.selectedStoreId !== 'string') {
+    throw storeBrainError('INVALID_REQUEST', '专用会话没有返回有效的白名单经营快照。')
+  }
+  if (expectedStoreId !== null && snapshot.selectedStoreId !== expectedStoreId) {
+    throw storeBrainError('BASELINE_CONFLICT', '当前登录门店与 AI 店脑工作区不一致。')
+  }
+
+  const created = await callbacks.start({
+    range: rawInput?.range,
+    resources: ['account', 'stores', 'products', 'business_metrics'],
+    storeId: snapshot.selectedStoreId
+  })
+  if (!created || typeof created.id !== 'string' || created.storeId !== snapshot.selectedStoreId) {
+    throw storeBrainError('INVALID_REQUEST', '同步任务与当前授权门店不匹配。')
+  }
+  const completed = await callbacks.ingest(created.id, snapshot)
+  if (
+    !completed ||
+    typeof completed !== 'object' ||
+    completed.id !== created.id ||
+    completed.storeId !== snapshot.selectedStoreId ||
+    containsExecutionSecret(completed)
+  ) {
+    throw storeBrainError('INVALID_REQUEST', '同步结果无效或包含不应返回页面进程的数据。')
+  }
+  return completed
+}
+
 async function verifyPendingReviewOnce(manager, rawInput, verifyReview) {
   if (
     !manager ||
@@ -1517,6 +1591,7 @@ module.exports = {
   sanitizeExecutionAuthorization,
   sanitizeReadSnapshotInput,
   sanitizeReadSnapshot,
+  syncAuthorizedSnapshotOnce,
   verifyPendingReviewOnce,
   writeTitleScript
 }

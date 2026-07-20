@@ -53,10 +53,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     verifyManualHandling: input => ipcRenderer.invoke('hermes:store-brain:adapter:manual-verify', input),
     verifyPendingReview: input => ipcRenderer.invoke('hermes:store-brain:adapter:verify-review', input),
     openLogin: () => ipcRenderer.invoke('hermes:store-brain:session:open-login'),
-    readSnapshot: input => ipcRenderer.invoke('hermes:store-brain:session:read-snapshot', input),
     scheduleApprovedPlan: input => ipcRenderer.invoke('hermes:store-brain:approval:schedule', input),
     selectCookieFile: () => ipcRenderer.invoke('hermes:store-brain:cookies:select'),
     status: () => ipcRenderer.invoke('hermes:store-brain:session:status'),
+    syncAuthorizedSnapshot: input => ipcRenderer.invoke('hermes:store-brain:adapter:sync', input),
     verify: () => ipcRenderer.invoke('hermes:store-brain:session:verify')
   },
   api: request => ipcRenderer.invoke('hermes:api', request),

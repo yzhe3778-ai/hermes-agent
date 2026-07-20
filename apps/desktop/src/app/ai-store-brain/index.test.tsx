@@ -188,7 +188,22 @@ describe('AI 店脑页面壳', () => {
       getOverview: vi.fn(async () => overview),
       getProduct: vi.fn(),
       getSyncRun: vi.fn(),
-      ingestReadSnapshot: vi.fn(async () => {
+      listProducts: vi.fn(async () => ({ items: [product], nextCursor: null })),
+      listDiagnoses: vi.fn(async () => ({ items: [], nextCursor: null })),
+      listProductVersions: vi.fn(async () => []),
+      listStores: vi.fn(),
+      regenerateDiagnoses: vi.fn(async () => ({ items: [], nextCursor: null })),
+      selectStore: vi.fn()
+    }
+
+    const sessionBridge = {
+      cancelCookieImport: vi.fn(async () => false),
+      commitCookieImport: vi.fn(),
+      disconnect: vi.fn(),
+      openLogin: vi.fn(),
+      selectCookieFile: vi.fn(),
+      status: vi.fn(async () => sessionStatus),
+      syncAuthorizedSnapshot: vi.fn(async () => {
         ingested = true
 
         return {
@@ -203,48 +218,6 @@ describe('AI 店脑页面壳', () => {
           storeId: 'store-1'
         }
       }),
-      listProducts: vi.fn(async () => ({ items: [product], nextCursor: null })),
-      listDiagnoses: vi.fn(async () => ({ items: [], nextCursor: null })),
-      listProductVersions: vi.fn(async () => []),
-      listStores: vi.fn(),
-      regenerateDiagnoses: vi.fn(async () => ({ items: [], nextCursor: null })),
-      selectStore: vi.fn(),
-      startSync: vi.fn(async input => ({
-        completedAt: null,
-        createdAt: capturedAt,
-        cursor: null,
-        id: 'sync-1',
-        range: input.range,
-        resources: [],
-        startedAt: null,
-        status: 'queued' as const,
-        storeId: input.storeId
-      }))
-    }
-
-    const sessionBridge = {
-      cancelCookieImport: vi.fn(async () => false),
-      commitCookieImport: vi.fn(),
-      disconnect: vi.fn(),
-      openLogin: vi.fn(),
-      readSnapshot: vi.fn(async () => ({
-        account: businessStatus.account,
-        capturedAt,
-        metrics: [],
-        products: [
-          {
-            content: product.content,
-            platformDisplayedSales: product.platformDisplayedSales,
-            platformProductId: product.platformProductId,
-            status: product.status,
-            storeId: product.storeId
-          }
-        ],
-        selectedStoreId: 'store-1',
-        stores: [businessStatus.selectedStore]
-      })),
-      selectCookieFile: vi.fn(),
-      status: vi.fn(async () => sessionStatus),
       verify: vi.fn()
     }
 
@@ -261,8 +234,8 @@ describe('AI 店脑页面壳', () => {
 
     await screen.findByText('商品已同步，经营指标暂不可用')
     expect(screen.getAllByText('暂不可用').length).toBeGreaterThan(0)
-    expect(client.startSync).toHaveBeenCalledOnce()
-    expect(client.ingestReadSnapshot).toHaveBeenCalledOnce()
+    expect(sessionBridge.syncAuthorizedSnapshot).toHaveBeenCalledOnce()
+    expect(JSON.stringify(sessionBridge.syncAuthorizedSnapshot.mock.calls)).not.toContain('products')
 
     fireEvent.mouseDown(screen.getByRole('tab', { name: '商品诊断' }), { button: 0 })
     expect((await screen.findAllByText('双人下午茶')).length).toBeGreaterThan(0)

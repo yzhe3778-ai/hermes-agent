@@ -241,26 +241,11 @@ export function PatrolApprovalTab({
     setError(null)
 
     try {
-      const status = await sessionBridge.verify()
-
-      if (status.state !== 'connected') {
-        throw new Error(status.statusMessage)
-      }
-
       const range = latestCompletedChinaDaysRange()
-      const snapshot = await sessionBridge.readSnapshot({ range })
-
-      if (snapshot.selectedStoreId !== storeId) {
-        throw new Error('当前登录门店与 AI 店脑工作区不一致。')
-      }
-
-      const sync = await client.startSync({
+      await sessionBridge.syncAuthorizedSnapshot({
+        expectedStoreId: storeId,
         range,
-        resources: ['account', 'stores', 'products', 'business_metrics'],
-        storeId
       })
-
-      await client.ingestReadSnapshot(sync.id, snapshot)
       const run = await client.startPatrol(storeId)
       setRuns(current => [run, ...current.filter(item => item.id !== run.id)])
       await loadOperations()

@@ -1,33 +1,9 @@
-import { StoreBrainApiError, type StoreBrainReadSnapshot } from '@hermes/shared'
+import { StoreBrainApiError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesApiRequest } from '@/global'
 
 import { DesktopStoreBrainClient } from './client'
-
-const snapshot: StoreBrainReadSnapshot = {
-  account: { displayName: '测试门店', id: 'account-1', maskedIdentity: null },
-  capturedAt: '2026-07-20T00:00:00Z',
-  metrics: [],
-  products: [
-    {
-      content: {
-        benefits: [],
-        coverImageUrl: null,
-        description: '下午茶',
-        priceFen: 8800,
-        tags: [],
-        title: '双人下午茶'
-      },
-      platformDisplayedSales: 32,
-      platformProductId: 'platform-1',
-      status: 'active',
-      storeId: 'store-1'
-    }
-  ],
-  selectedStoreId: 'store-1',
-  stores: [{ accountId: 'account-1', city: null, id: 'store-1', name: '测试门店', status: 'active' }]
-}
 
 describe('DesktopStoreBrainClient', () => {
   const api = vi.fn<(request: HermesApiRequest) => Promise<unknown>>(async () => ({}))
@@ -52,8 +28,6 @@ describe('DesktopStoreBrainClient', () => {
     await client.getConnection()
     await client.listStores()
     await client.selectStore('store/a?')
-    await client.startSync({ range, resources: ['account', 'stores', 'products'], storeId: 'store-1' })
-    await client.ingestReadSnapshot('sync/a?', snapshot)
     await client.getSyncRun('sync/a?')
     await client.listProducts({ cursor: 'cursor 1', limit: 50, query: '下午茶', status: 'active', storeId: 'store-1' })
     await client.getProduct('product/a?')
@@ -146,7 +120,7 @@ describe('DesktopStoreBrainClient', () => {
     await client.getOverview('store-1', range)
 
     const requests = api.mock.calls.map(([request]) => request)
-    expect(requests).toHaveLength(48)
+    expect(requests).toHaveLength(46)
 
     for (const request of requests) {
       expect(request.path.startsWith('/api/plugins/ai-store-brain/')).toBe(true)
@@ -156,12 +130,11 @@ describe('DesktopStoreBrainClient', () => {
       expect(JSON.stringify(request).toLowerCase()).not.toContain('token')
     }
 
-    expect(requests).toContainEqual({
-      body: snapshot,
-      method: 'POST',
-      path: '/api/plugins/ai-store-brain/sync-runs/sync%2Fa%3F/ingest',
-      profile: 'ai-store-brain'
-    })
+    expect(requests.some(request => request.method === 'POST' && request.path === '/api/plugins/ai-store-brain/sync-runs')).toBe(
+      false
+    )
+    expect(requests.some(request => request.path.endsWith('/ingest'))).toBe(false)
+
     expect(requests).toContainEqual({
       method: 'PUT',
       path: '/api/plugins/ai-store-brain/stores/store%2Fa%3F/select',
@@ -187,12 +160,7 @@ describe('DesktopStoreBrainClient', () => {
     )
     const client = new DesktopStoreBrainClient()
 
-    const structured = await client
-      .startSync({
-        range: { from: '2026-07-13T00:00:00Z', timezone: 'Asia/Shanghai', to: '2026-07-20T00:00:00Z' },
-        storeId: 'store-1'
-      })
-      .catch(value => value)
+    const structured = await client.selectStore('store-1').catch(value => value)
 
     expect(structured).toBeInstanceOf(StoreBrainApiError)
     expect(structured).toMatchObject({

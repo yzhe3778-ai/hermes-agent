@@ -22,6 +22,7 @@ const {
   parseCookieFile,
   prepareTitleFormScript,
   runScheduledExecutionOnce,
+  syncAuthorizedSnapshotOnce,
   verifyPendingReviewOnce,
   writeTitleScript
 } = require('./ai-store-brain-session.cjs')
@@ -561,15 +562,92 @@ test('main-owned execution prepares and consumes the grant without returning it 
   assert.equal(JSON.stringify(returned).includes(authorization.token), false)
 })
 
-test('renderer API cannot issue, consume or receive an execution grant', () => {
+test('main-owned sync reads and ingests the allowlisted snapshot without exposing it to the renderer', async () => {
+  const range = {
+    from: '2026-07-13T00:00:00Z',
+    timezone: 'Asia/Shanghai',
+    to: '2026-07-20T00:00:00Z'
+  }
+  const snapshot = {
+    account: { displayName: '测试门店', id: 'account-1', maskedIdentity: null },
+    capturedAt: '2026-07-20T00:00:00Z',
+    metrics: [],
+    products: [{ platformProductId: 'platform-1', storeId: 'store-1' }],
+    selectedStoreId: 'store-1',
+    stores: [{ id: 'store-1', name: '测试门店' }]
+  }
+  const created = { id: 'sync-main-1', status: 'queued', storeId: snapshot.selectedStoreId }
+  const completed = {
+    completedAt: '2026-07-20T00:00:01Z',
+    id: created.id,
+    resources: [],
+    status: 'succeeded',
+    storeId: snapshot.selectedStoreId
+  }
+  const order = []
+  const manager = {
+    readSnapshot: async input => {
+      order.push('read')
+      assert.deepEqual(input, { range })
+      return snapshot
+    }
+  }
+
+  const returned = await syncAuthorizedSnapshotOnce(
+    manager,
+    { expectedStoreId: snapshot.selectedStoreId, range },
+    {
+      ingest: async (syncRunId, ingested) => {
+        order.push('ingest')
+        assert.equal(syncRunId, created.id)
+        assert.equal(ingested, snapshot)
+        return completed
+      },
+      start: async input => {
+        order.push('start')
+        assert.deepEqual(input, {
+          range,
+          resources: ['account', 'stores', 'products', 'business_metrics'],
+          storeId: snapshot.selectedStoreId
+        })
+        return created
+      }
+    }
+  )
+
+  assert.deepEqual(order, ['read', 'start', 'ingest'])
+  assert.deepEqual(returned, completed)
+  assert.equal(JSON.stringify(returned).includes('platform-1'), false)
+  await assert.rejects(
+    () =>
+      syncAuthorizedSnapshotOnce(manager, { expectedStoreId: 'store-2', range }, {
+        ingest: async () => completed,
+        start: async () => created
+      }),
+    error => error?.code === 'BASELINE_CONFLICT'
+  )
+})
+
+test('renderer API cannot create syncs, bypass main-owned execution or receive an execution grant', () => {
   const blocked = [
     { method: 'POST', path: '/api/plugins/ai-store-brain/executions' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/approvals/approval-1/schedule' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/sync-runs' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/sync-runs/sync-1/ingest' },
     { method: 'POST', path: '/api/plugins/ai-store-brain/executions/execution-1/authorize' },
     { method: 'POST', path: '/api/plugins/ai-store-brain/executions/execution-1/verify' },
     { method: 'POST', path: '/api/plugins/ai-store-brain/executions/execution-1/manual-verify' },
     { method: 'POST', path: '/api/plugins/ai-store-brain/executions/execution-1/review-verify' },
     { method: 'POST', path: '/api/plugins/ai-store-brain/scheduled-executions/claim' },
     { method: 'POST', path: '/api/plugins/ai-store-brain/scheduled-executions/scheduled-1/complete' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/public/../executions' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/public/%2e%2e/executions' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain/%65xecutions' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain//executions?source=renderer' },
+    { method: 'POST', path: '//api/plugins/ai-store-brain/executions' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain%2fexecutions' },
+    { method: 'POST', path: '/api/plugins/ai-store-brain\\executions' },
+    { method: ' post ', path: '/api/plugins/ai-store-brain/executions/' },
     {
       body: { authorizationToken: 'x'.repeat(48) },
       method: 'POST',

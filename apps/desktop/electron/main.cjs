@@ -137,6 +137,7 @@ const {
   createAiStoreBrainSessionManager,
   executeApprovedPlanById,
   runScheduledExecutionOnce,
+  syncAuthorizedSnapshotOnce,
   verifyPendingReviewOnce
 } = require('./ai-store-brain-session.cjs')
 
@@ -864,6 +865,20 @@ function aiStoreBrainExecutionCallbacks() {
         `/api/plugins/ai-store-brain/executions/${encodeURIComponent(grant.executionId)}/verify`,
         'POST',
         { authorizationToken: grant.token, result }
+      )
+  }
+}
+
+function aiStoreBrainSyncCallbacks() {
+  return {
+    start: input =>
+      requestJsonForProfile('ai-store-brain', '/api/plugins/ai-store-brain/sync-runs', 'POST', input),
+    ingest: (syncRunId, snapshot) =>
+      requestJsonForProfile(
+        'ai-store-brain',
+        `/api/plugins/ai-store-brain/sync-runs/${encodeURIComponent(syncRunId)}/ingest`,
+        'POST',
+        snapshot
       )
   }
 }
@@ -7141,7 +7156,9 @@ ipcMain.handle('hermes:browser:goForward', (event, sessionId) => {
 ipcMain.handle('hermes:store-brain:session:status', () => aiStoreBrainSessionManager.status())
 ipcMain.handle('hermes:store-brain:session:open-login', () => aiStoreBrainSessionManager.openLogin())
 ipcMain.handle('hermes:store-brain:session:verify', () => aiStoreBrainSessionManager.verify())
-ipcMain.handle('hermes:store-brain:session:read-snapshot', (_event, input) => aiStoreBrainSessionManager.readSnapshot(input))
+ipcMain.handle('hermes:store-brain:adapter:sync', (_event, input) =>
+  syncAuthorizedSnapshotOnce(aiStoreBrainSessionManager, input, aiStoreBrainSyncCallbacks())
+)
 ipcMain.handle('hermes:store-brain:adapter:execute', async (_event, planId) => {
   return executeApprovedPlanById(aiStoreBrainSessionManager, planId, {
     ...aiStoreBrainExecutionCallbacks(),

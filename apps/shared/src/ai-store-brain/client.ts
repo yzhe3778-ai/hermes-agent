@@ -30,10 +30,8 @@ import type {
   ReviewExperimentInput,
   ScheduledPlanExecution,
   SavePeerGroupInput,
-  StartSyncInput,
   StoreBrainConnectionStatus,
   StoreBrainHealth,
-  StoreBrainReadSnapshot,
   StoreExperiment,
   StoreOverview,
   StoreSummary,
@@ -111,10 +109,6 @@ export interface StoreBrainClient {
   ): Promise<StoreBrainCursorPage<ScheduledPlanExecution>>;
   listProductVersions(productId: EntityId): Promise<ProductVersion[]>;
   listStores(): Promise<StoreSummary[]>;
-  ingestReadSnapshot(
-    syncRunId: EntityId,
-    snapshot: StoreBrainReadSnapshot,
-  ): Promise<SyncRun>;
   rejectApproval(
     approvalId: EntityId,
     input: ReviewApprovalInput,
@@ -136,7 +130,6 @@ export interface StoreBrainClient {
   selectStore(storeId: EntityId): Promise<StoreBrainConnectionStatus>;
   startExperiment(planId: EntityId): Promise<StoreExperiment>;
   startPatrol(storeId: EntityId): Promise<PatrolRun>;
-  startSync(input: StartSyncInput): Promise<SyncRun>;
   updateOptimizationPlan(
     planId: EntityId,
     input: UpdateOptimizationPlanInput,

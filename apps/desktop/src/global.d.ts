@@ -80,10 +80,10 @@ declare global {
         verifyManualHandling: StoreBrainSessionBridge['verifyManualHandling']
         verifyPendingReview: StoreBrainSessionBridge['verifyPendingReview']
         openLogin: () => Promise<StoreBrainConnectionStatus>
-        readSnapshot: StoreBrainSessionBridge['readSnapshot']
         scheduleApprovedPlan: StoreBrainSessionBridge['scheduleApprovedPlan']
         selectCookieFile: () => Promise<CookieImportPreview | null>
         status: () => Promise<StoreBrainConnectionStatus>
+        syncAuthorizedSnapshot: StoreBrainSessionBridge['syncAuthorizedSnapshot']
         verify: () => Promise<StoreBrainConnectionStatus>
       }
       api: <T>(request: HermesApiRequest) => Promise<T>
