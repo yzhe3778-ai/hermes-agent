@@ -9,13 +9,17 @@ const {
   AI_STORE_BRAIN_READ_HOME_METRICS,
   AI_STORE_BRAIN_READ_SNAPSHOT,
   AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER,
+  AI_STORE_BRAIN_PREPARE_TITLE_FORM_MARKER,
   AI_STORE_BRAIN_WRITE_TITLE_MARKER,
   contentFingerprint,
   createAiStoreBrainSessionManager,
   executeAuthorizedPlan,
   isAllowedDouyinNavigation,
+  openTitleEditorScript,
   parseCookieFile,
-  runScheduledExecutionOnce
+  prepareTitleFormScript,
+  runScheduledExecutionOnce,
+  writeTitleScript
 } = require('./ai-store-brain-session.cjs')
 
 test('Cookie parser accepts supported Douyin scopes without returning values in the summary', () => {
@@ -71,6 +75,18 @@ test('navigation guard permits only HTTP Douyin-owned destinations', () => {
   assert.equal(isAllowedDouyinNavigation('https://evil-douyin.com/'), false)
   assert.equal(isAllowedDouyinNavigation('file:///tmp/cookies.txt'), false)
   assert.equal(isAllowedDouyinNavigation('javascript:alert(1)'), false)
+})
+
+test('title adapter supports the current stable edit control and multi-step form', () => {
+  const openScript = openTitleEditorScript('1867699113604123')
+  const prepareScript = prepareTitleFormScript()
+  const writeScript = writeTitleScript('【双人茶位】成都功夫茶双人套餐｜含果盘')
+
+  assert.match(openScript, /productId \+ '_edit'/)
+  assert.match(prepareScript, /确认已知悉/)
+  assert.match(prepareScript, /下一步/)
+  assert.match(writeScript, /TITLE_REVIEW_REQUIRED/)
+  assert.ok(writeScript.indexOf('TITLE_REVIEW_REQUIRED') < writeScript.indexOf('setter.call'))
 })
 
 function managerFixture(
@@ -149,6 +165,15 @@ function managerFixture(
         }
         if (String(script).includes(AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER)) {
           return options.openEditorResult || { marker: AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER, ok: true }
+        }
+        if (String(script).includes(AI_STORE_BRAIN_PREPARE_TITLE_FORM_MARKER)) {
+          return (
+            options.prepareTitleResult || {
+              marker: AI_STORE_BRAIN_PREPARE_TITLE_FORM_MARKER,
+              ok: true,
+              ready: true
+            }
+          )
         }
         if (String(script).includes(AI_STORE_BRAIN_WRITE_TITLE_MARKER)) {
           options.onTitleWrite?.()
@@ -438,6 +463,52 @@ test('title execution fails closed when the registered page action drifts', asyn
 
   assert.equal(result.fieldResults[0].status, 'failed')
   assert.equal(result.fieldResults[0].errorCode, 'PLATFORM_PAGE_CHANGED')
+  assert.equal(result.postWriteContent, null)
+})
+
+test('title execution reports platform review without clicking a direct-save action', async () => {
+  const beforeContent = {
+    benefits: [],
+    coverImageUrl: null,
+    description: '下午茶',
+    priceFen: 8800,
+    tags: [],
+    title: '双人下午茶'
+  }
+  const { manager } = managerFixture(undefined, undefined, {
+    writeTitleResult: {
+      marker: AI_STORE_BRAIN_WRITE_TITLE_MARKER,
+      ok: false,
+      reason: 'TITLE_REVIEW_REQUIRED'
+    }
+  })
+  const result = await manager.executeApprovedPlan(
+    {
+      approvalId: 'approval_review_1',
+      baseline: {
+        content: beforeContent,
+        fingerprint: contentFingerprint(beforeContent),
+        productId: 'product-local-1'
+      },
+      changes: [
+        {
+          field: 'title',
+          proposedValue: '【双人茶位】成都功夫茶双人套餐｜含果盘',
+          rationale: '真实页面审核门禁测试',
+          sourceEvidenceIds: []
+        }
+      ],
+      executionId: 'execution_review_1',
+      expiresAt: new Date(1_700_000_000_000 + 5 * 60 * 1000).toISOString(),
+      idempotencyKey: '1'.repeat(64),
+      platformProductId: 'product-1',
+      token: '2'.repeat(48)
+    },
+    async () => undefined
+  )
+
+  assert.equal(result.fieldResults[0].status, 'failed')
+  assert.equal(result.fieldResults[0].errorCode, 'PLATFORM_REVIEW_REQUIRED')
   assert.equal(result.postWriteContent, null)
 })
 

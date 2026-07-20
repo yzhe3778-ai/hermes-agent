@@ -41,6 +41,7 @@ STRATEGY_DEFAULTS: dict[str, Any] = {
     "target_metric": "conversion_rate",
 }
 OWNED_ASSET_MAX_BYTES = 8 * 1024 * 1024
+GENERATED_ASSET_MAX_BYTES = 8 * 1024 * 1024
 
 
 class StoreBrainServiceError(RuntimeError):
@@ -63,7 +64,9 @@ def _product_id(store_id: str, platform_product_id: str) -> str:
 
 
 def _content_fingerprint(content: dict[str, Any]) -> str:
-    canonical = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    canonical = json.dumps(
+        content, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
@@ -119,7 +122,9 @@ def _normalized_strategy(
 
 
 def default_database() -> StoreBrainDatabase:
-    return StoreBrainDatabase(get_hermes_home() / "ai-store-brain" / "ai_store_brain.db")
+    return StoreBrainDatabase(
+        get_hermes_home() / "ai-store-brain" / "ai_store_brain.db"
+    )
 
 
 class StoreBrainService:
@@ -220,7 +225,9 @@ class StoreBrainService:
         resources: list[str],
     ) -> dict[str, Any]:
         self.initialize()
-        if not resources or any(resource not in SYNC_RESOURCES for resource in resources):
+        if not resources or any(
+            resource not in SYNC_RESOURCES for resource in resources
+        ):
             raise StoreBrainServiceError(
                 "INVALID_REQUEST", "同步资源不受支持。", status=400
             )
@@ -494,9 +501,7 @@ class StoreBrainService:
                             {
                                 "range": range_value,
                                 "values": {
-                                    "conversionRate": metric.get(
-                                        "conversion_rate"
-                                    ),
+                                    "conversionRate": metric.get("conversion_rate"),
                                     "grossMerchandiseValueFen": metric.get(
                                         "gross_merchandise_value_fen"
                                     ),
@@ -598,15 +603,11 @@ class StoreBrainService:
                                         "gross_merchandise_value_fen"
                                     ),
                                     "orders": metric.get("orders"),
-                                    "refundAmountFen": metric.get(
-                                        "refund_amount_fen"
-                                    ),
+                                    "refundAmountFen": metric.get("refund_amount_fen"),
                                     "verifiedAmountFen": metric.get(
                                         "verified_amount_fen"
                                     ),
-                                    "verifiedOrders": metric.get(
-                                        "verified_orders"
-                                    ),
+                                    "verifiedOrders": metric.get("verified_orders"),
                                     "visitors": metric.get("visitors"),
                                 },
                             },
@@ -810,9 +811,7 @@ class StoreBrainService:
                 (workspace_id, store_id, range_from, range_to),
             ).fetchall()
 
-        def summarize(
-            rows: list[sqlite3.Row], product_count: int
-        ) -> dict[str, Any]:
+        def summarize(rows: list[sqlite3.Row], product_count: int) -> dict[str, Any]:
             evidence_ids = [
                 _evidence_id(
                     "metric",
@@ -1019,9 +1018,7 @@ class StoreBrainService:
             product_payload = dict(product)
             product_payload["tags"] = json.loads(product["tags_json"])
             product_payload["metric"] = dict(metric) if metric is not None else None
-            diagnoses = diagnose_product(
-                product_payload, evidence_ids=evidence_ids
-            )
+            diagnoses = diagnose_product(product_payload, evidence_ids=evidence_ids)
             conn.execute(
                 """
                 INSERT INTO diagnosis_runs(id, workspace_id, product_id, created_at)
@@ -1248,7 +1245,7 @@ class StoreBrainService:
             rows = conn.execute(
                 f"""
                 SELECT * FROM peer_samples
-                WHERE {' AND '.join(clauses)}
+                WHERE {" AND ".join(clauses)}
                 ORDER BY quality_score DESC, id LIMIT ?
                 """,
                 params,
@@ -1326,7 +1323,9 @@ class StoreBrainService:
                 (workspace_id, peer_group_id),
             ).fetchone()
             if group is None:
-                raise StoreBrainServiceError("NOT_FOUND", "同行样本组不存在。", status=404)
+                raise StoreBrainServiceError(
+                    "NOT_FOUND", "同行样本组不存在。", status=404
+                )
             sample_ids = json.loads(group["sample_ids_json"])
             if not 2 <= len(sample_ids) <= 5:
                 raise StoreBrainServiceError(
@@ -1348,8 +1347,7 @@ class StoreBrainService:
                     "INVALID_STATE_TRANSITION", "同行样本组数据不完整。", status=409
                 )
             sample_payloads = [
-                {**dict(row), "tags": json.loads(row["tags_json"])}
-                for row in samples
+                {**dict(row), "tags": json.loads(row["tags_json"])} for row in samples
             ]
             synthesized = synthesize_comparison(dict(product), sample_payloads)
             comparison_id = f"peer_comparison_{uuid.uuid4().hex}"
@@ -1502,9 +1500,7 @@ class StoreBrainService:
             row = self._plan_row(conn, workspace_id, plan_id)
         return self._plan_to_dict(row)
 
-    def get_optimization_plan(
-        self, workspace_id: str, plan_id: str
-    ) -> dict[str, Any]:
+    def get_optimization_plan(self, workspace_id: str, plan_id: str) -> dict[str, Any]:
         self.initialize()
         with self.database.connection() as conn:
             return self._plan_to_dict(self._plan_row(conn, workspace_id, plan_id))
@@ -1653,7 +1649,9 @@ class StoreBrainService:
         detected = _image_format(payload)
         if detected is None or detected[0] != mime_type:
             raise StoreBrainServiceError(
-                "INVALID_REQUEST", "素材只支持签名匹配的 PNG、JPEG 或 WebP。", status=400
+                "INVALID_REQUEST",
+                "素材只支持签名匹配的 PNG、JPEG 或 WebP。",
+                status=400,
             )
         safe_name = Path(original_name).name.strip()[:255]
         if not safe_name:
@@ -1837,10 +1835,15 @@ class StoreBrainService:
                     )
                 references_by_id = {row["id"]: row for row in references}
                 reference_paths = [
-                    str(self.database.path.parent / references_by_id[asset_id]["relative_path"])
+                    str(
+                        self.database.path.parent
+                        / references_by_id[asset_id]["relative_path"]
+                    )
                     for asset_id in unique_reference_ids
                 ]
-                if any(not Path(image_path).is_file() for image_path in reference_paths):
+                if any(
+                    not Path(image_path).is_file() for image_path in reference_paths
+                ):
                     raise StoreBrainServiceError(
                         "DATA_STALE", "本店参考素材文件缺失，请重新导入。", status=409
                     )
@@ -1864,6 +1867,16 @@ class StoreBrainService:
                     created_at,
                 ),
             )
+        credit_balance_before = self._dreamina_credit_balance()
+        if credit_balance_before is not None:
+            with self.database.transaction() as conn:
+                conn.execute(
+                    """
+                    UPDATE generated_asset_tasks SET credit_balance_before = ?
+                    WHERE workspace_id = ? AND id = ?
+                    """,
+                    (credit_balance_before, workspace_id, task_id),
+                )
         try:
             if reference_paths:
                 result = self.dreamina.submit_image_to_image(
@@ -1880,16 +1893,13 @@ class StoreBrainService:
                     aspect_ratio=aspect_ratio,
                     count=count,
                 )
-            status = "succeeded" if result["gen_status"] == "success" else "submitted"
-            completed_at = _iso_now() if status == "succeeded" else None
             with self.database.transaction() as conn:
                 conn.execute(
                     """
-                    UPDATE generated_asset_tasks
-                    SET status = ?, submit_id = ?, completed_at = ?
+                    UPDATE generated_asset_tasks SET status = 'submitted', submit_id = ?
                     WHERE workspace_id = ? AND id = ?
                     """,
-                    (status, result["submit_id"], completed_at, workspace_id, task_id),
+                    (result["submit_id"], workspace_id, task_id),
                 )
         except DreaminaAdapterError as error:
             with self.database.transaction() as conn:
@@ -1919,34 +1929,65 @@ class StoreBrainService:
             row = self._asset_task_row(conn, workspace_id, task_id)
         if refresh and row["status"] in {"submitted", "running"} and row["submit_id"]:
             try:
-                result = self.dreamina.query_result(row["submit_id"])
+                output_dir = (
+                    self.database.path.parent / "assets" / "generated" / task_id
+                )
+                output_dir.mkdir(parents=True, exist_ok=True)
+                result = self.dreamina.query_result(
+                    row["submit_id"], download_dir=str(output_dir)
+                )
                 status = {
                     "fail": "failed",
                     "querying": "running",
                     "success": "succeeded",
                 }[result["gen_status"]]
-                outputs = result.get("outputs") or []
-                output_ids = [
-                    "asset_"
-                    + hashlib.sha256(
-                        json.dumps(output, ensure_ascii=False, sort_keys=True).encode()
-                    ).hexdigest()[:24]
-                    for output in outputs
-                ]
+                output_assets: list[dict[str, Any]] = []
+                error_code = (
+                    "DREAMINA_GENERATION_FAILED" if status == "failed" else None
+                )
+                error_message = str(result.get("fail_reason") or "")[:500] or None
+                if status == "succeeded":
+                    try:
+                        output_assets = self._persist_generated_outputs(
+                            task_id,
+                            result.get("outputs") or [],
+                            max_outputs=int(row["generate_count"]),
+                        )
+                    except DreaminaAdapterError as error:
+                        status = "failed"
+                        error_code = "DREAMINA_OUTPUT_INVALID"
+                        error_message = str(error)[:500]
+                output_ids = [output["id"] for output in output_assets]
+                credit_balance_after = (
+                    self._dreamina_credit_balance()
+                    if status in {"succeeded", "failed"}
+                    else None
+                )
+                credit_balance_before = row["credit_balance_before"]
+                credits_consumed = (
+                    max(int(credit_balance_before) - credit_balance_after, 0)
+                    if credit_balance_before is not None
+                    and credit_balance_after is not None
+                    else None
+                )
                 completed_at = _iso_now() if status in {"succeeded", "failed"} else None
                 with self.database.transaction() as conn:
                     conn.execute(
                         """
                         UPDATE generated_asset_tasks
-                        SET status = ?, output_asset_ids_json = ?, error_code = ?,
+                        SET status = ?, output_asset_ids_json = ?, output_assets_json = ?,
+                            credit_balance_after = ?, credits_consumed = ?, error_code = ?,
                             error_message = ?, completed_at = ?
                         WHERE workspace_id = ? AND id = ?
                         """,
                         (
                             status,
                             json.dumps(output_ids),
-                            "DREAMINA_GENERATION_FAILED" if status == "failed" else None,
-                            str(result.get("fail_reason") or "")[:500] or None,
+                            json.dumps(output_assets, ensure_ascii=False),
+                            credit_balance_after,
+                            credits_consumed,
+                            error_code,
+                            error_message,
                             completed_at,
                             workspace_id,
                             task_id,
@@ -1964,6 +2005,103 @@ class StoreBrainService:
                 ) from None
         return self._asset_task_to_dict(row)
 
+    def get_generated_asset_output(
+        self, workspace_id: str, task_id: str, asset_id: str
+    ) -> dict[str, Any]:
+        self.initialize()
+        with self.database.connection() as conn:
+            row = self._asset_task_row(conn, workspace_id, task_id)
+        output = next(
+            (
+                item
+                for item in json.loads(row["output_assets_json"])
+                if item.get("id") == asset_id
+            ),
+            None,
+        )
+        if output is None:
+            raise StoreBrainServiceError("NOT_FOUND", "生成素材不存在。", status=404)
+        root = self.database.path.parent.resolve()
+        asset_path = (root / str(output["relative_path"])).resolve()
+        if not asset_path.is_relative_to(root) or not asset_path.is_file():
+            raise StoreBrainServiceError(
+                "DATA_STALE", "生成素材文件缺失，请重新生成。", status=409
+            )
+        payload = asset_path.read_bytes()
+        image_format = _image_format(payload)
+        if (
+            image_format is None
+            or image_format[0] != output["mime_type"]
+            or len(payload) > GENERATED_ASSET_MAX_BYTES
+        ):
+            raise StoreBrainServiceError(
+                "DATA_STALE", "生成素材文件校验失败，请重新生成。", status=409
+            )
+        return {
+            "dataUrl": f"data:{image_format[0]};base64,{base64.b64encode(payload).decode()}",
+            "id": output["id"],
+            "mimeType": image_format[0],
+        }
+
+    def _dreamina_credit_balance(self) -> int | None:
+        credit_balance = getattr(self.dreamina, "credit_balance", None)
+        if not callable(credit_balance):
+            return None
+        try:
+            value = credit_balance()
+        except DreaminaAdapterError:
+            return None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def _persist_generated_outputs(
+        self, task_id: str, outputs: list[dict[str, Any]], *, max_outputs: int
+    ) -> list[dict[str, Any]]:
+        root = self.database.path.parent.resolve()
+        output_dir = (root / "assets" / "generated" / task_id).resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        persisted: list[dict[str, Any]] = []
+        for output in outputs[:max_outputs]:
+            raw_path = output.get("path") or output.get("local_path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                continue
+            candidate = Path(raw_path)
+            if not candidate.is_absolute():
+                candidate = output_dir / candidate
+            asset_path = candidate.resolve()
+            if not asset_path.is_relative_to(output_dir) or not asset_path.is_file():
+                raise DreaminaAdapterError(
+                    "DREAMINA_INVALID_RESPONSE", "即梦返回了不安全的生成素材路径。"
+                )
+            byte_size = asset_path.stat().st_size
+            if byte_size < 1 or byte_size > GENERATED_ASSET_MAX_BYTES:
+                raise DreaminaAdapterError(
+                    "DREAMINA_INVALID_RESPONSE", "即梦生成素材大小不符合安全限制。"
+                )
+            payload = asset_path.read_bytes()
+            image_format = _image_format(payload)
+            if image_format is None:
+                raise DreaminaAdapterError(
+                    "DREAMINA_INVALID_RESPONSE", "即梦生成素材不是受支持的图片格式。"
+                )
+            digest = hashlib.sha256(payload).hexdigest()
+            width = output.get("width")
+            height = output.get("height")
+            persisted.append({
+                "byte_size": byte_size,
+                "height": height if isinstance(height, int) and height > 0 else None,
+                "id": f"asset_{digest[:24]}",
+                "mime_type": image_format[0],
+                "relative_path": str(asset_path.relative_to(root)),
+                "sha256": digest,
+                "width": width if isinstance(width, int) and width > 0 else None,
+            })
+        if not persisted:
+            raise DreaminaAdapterError(
+                "DREAMINA_INVALID_RESPONSE",
+                "即梦任务成功，但没有返回可验证的本地图片。",
+            )
+        return persisted
+
     def submit_optimization_plan(
         self, workspace_id: str, plan_id: str
     ) -> dict[str, Any]:
@@ -1973,8 +2111,8 @@ class StoreBrainService:
                 "VALIDATION_FAILED", "方案仍有必须修改的校验问题。", status=409
             )
         now = _iso_now()
-        expires_at = (datetime.now(UTC) + timedelta(hours=24)).isoformat().replace(
-            "+00:00", "Z"
+        expires_at = (
+            (datetime.now(UTC) + timedelta(hours=24)).isoformat().replace("+00:00", "Z")
         )
         with self.database.transaction() as conn:
             existing = conn.execute(
@@ -2195,10 +2333,9 @@ class StoreBrainService:
                 (workspace_id, approval_id),
             ).fetchone()
             if existing is not None:
-                if (
-                    existing["execute_at"] == normalized_execute_at
-                    and existing["status"] in {"pending", "executing"}
-                ):
+                if existing["execute_at"] == normalized_execute_at and existing[
+                    "status"
+                ] in {"pending", "executing"}:
                     return self._scheduled_execution_to_dict(existing)
                 raise StoreBrainServiceError(
                     "INVALID_STATE_TRANSITION", "该审批已存在预约执行记录。", status=409
@@ -2313,9 +2450,7 @@ class StoreBrainService:
                 parameters,
             ).fetchall()
         return {
-            "items": [
-                self._scheduled_execution_to_dict(row) for row in rows[:limit]
-            ],
+            "items": [self._scheduled_execution_to_dict(row) for row in rows[:limit]],
             "nextCursor": rows[limit - 1]["id"] if len(rows) > limit else None,
         }
 
@@ -2336,8 +2471,8 @@ class StoreBrainService:
         self.initialize()
         now_value = self.clock().astimezone(UTC)
         now = now_value.isoformat().replace("+00:00", "Z")
-        lease_expires_at = (now_value + timedelta(minutes=5)).isoformat().replace(
-            "+00:00", "Z"
+        lease_expires_at = (
+            (now_value + timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
         )
         with self.database.transaction() as conn:
             row = conn.execute(
@@ -2417,7 +2552,9 @@ class StoreBrainService:
                 (workspace_id, scheduled_id),
             ).fetchone()
             if scheduled is None:
-                raise StoreBrainServiceError("NOT_FOUND", "预约执行不存在。", status=404)
+                raise StoreBrainServiceError(
+                    "NOT_FOUND", "预约执行不存在。", status=404
+                )
             if scheduled["status"] != "executing":
                 raise StoreBrainServiceError(
                     "INVALID_STATE_TRANSITION", "预约执行已结束或尚未领取。", status=409
@@ -2435,7 +2572,11 @@ class StoreBrainService:
                     and execution_id == scheduled["execution_id"]
                 )
             final_status = "succeeded" if verified_success else "failed"
-            final_error = None if verified_success else (error_code or "EXECUTION_VERIFICATION_UNKNOWN")
+            final_error = (
+                None
+                if verified_success
+                else (error_code or "EXECUTION_VERIFICATION_UNKNOWN")
+            )
             conn.execute(
                 """
                 UPDATE scheduled_executions
@@ -2492,9 +2633,7 @@ class StoreBrainService:
             "nextDueAt": next_due_at,
         }
 
-    def prepare_plan_execution(
-        self, workspace_id: str, plan_id: str
-    ) -> dict[str, Any]:
+    def prepare_plan_execution(self, workspace_id: str, plan_id: str) -> dict[str, Any]:
         """Return a short-lived plaintext grant once; only its digest is persisted."""
         self.initialize()
         now = datetime.now(UTC)
@@ -2633,9 +2772,7 @@ class StoreBrainService:
         now = datetime.now(UTC)
         with self.database.transaction() as conn:
             execution = self._execution_row(conn, workspace_id, execution_id)
-            approval = self._approval_row(
-                conn, workspace_id, execution["approval_id"]
-            )
+            approval = self._approval_row(conn, workspace_id, execution["approval_id"])
             if execution["status"] != "queued" or approval["status"] != "approved":
                 raise StoreBrainServiceError(
                     "EXECUTION_ALREADY_STARTED", "执行授权已使用。", status=409
@@ -2732,9 +2869,7 @@ class StoreBrainService:
         now = datetime.now(UTC)
         with self.database.transaction() as conn:
             execution = self._execution_row(conn, workspace_id, execution_id)
-            approval = self._approval_row(
-                conn, workspace_id, execution["approval_id"]
-            )
+            approval = self._approval_row(conn, workspace_id, execution["approval_id"])
             if execution["status"] == "queued" and approval["status"] == "approved":
                 raise StoreBrainServiceError(
                     "EXECUTION_NOT_AUTHORIZED",
@@ -2898,7 +3033,9 @@ class StoreBrainService:
             current = json.loads(execution["post_write_content_json"] or "null")
             if not current:
                 raise StoreBrainServiceError(
-                    "EXECUTION_VERIFICATION_UNKNOWN", "缺少已验证的线上版本。", status=409
+                    "EXECUTION_VERIFICATION_UNKNOWN",
+                    "缺少已验证的线上版本。",
+                    status=409,
                 )
             source_plan = self._plan_row(conn, workspace_id, execution["plan_id"])
             source_changes = json.loads(source_plan["changes_json"])
@@ -2913,14 +3050,12 @@ class StoreBrainService:
             }
             for change in source_changes:
                 field = change["field"]
-                changes.append(
-                    {
-                        "field": field,
-                        "proposed_value": original[baseline_keys[field]],
-                        "rationale": f"恢复执行 {execution_id} 前的已验证快照",
-                        "source_evidence_ids": [],
-                    }
-                )
+                changes.append({
+                    "field": field,
+                    "proposed_value": original[baseline_keys[field]],
+                    "rationale": f"恢复执行 {execution_id} 前的已验证快照",
+                    "source_evidence_ids": [],
+                })
             plan_id = f"plan_{uuid.uuid4().hex}"
             approval_id = f"approval_{uuid.uuid4().hex}"
             baseline_fingerprint = _content_fingerprint(current)
@@ -2987,9 +3122,7 @@ class StoreBrainService:
             row = self._plan_row(conn, workspace_id, plan_id)
         return self._plan_to_dict(row)
 
-    def create_retry_plan(
-        self, workspace_id: str, execution_id: str
-    ) -> dict[str, Any]:
+    def create_retry_plan(self, workspace_id: str, execution_id: str) -> dict[str, Any]:
         """Create one new approval containing only fields not verified successful."""
         self.initialize()
         now = _iso_now()
@@ -3371,7 +3504,9 @@ class StoreBrainService:
                 self.cron.remove(cron_job_id)
             except (ImportError, OSError, ValueError):
                 raise StoreBrainServiceError(
-                    "AGENT_UNAVAILABLE", "Hermes Cron 当前无法删除巡店计划。", status=503
+                    "AGENT_UNAVAILABLE",
+                    "Hermes Cron 当前无法删除巡店计划。",
+                    status=503,
                 ) from None
         with self.database.transaction() as conn:
             conn.execute(
@@ -3414,7 +3549,9 @@ class StoreBrainService:
                     (workspace_id, store_id),
                 ).fetchone()
                 if store is None:
-                    raise StoreBrainServiceError("NOT_FOUND", "门店不存在。", status=404)
+                    raise StoreBrainServiceError(
+                        "NOT_FOUND", "门店不存在。", status=404
+                    )
                 schedule_id = f"schedule_manual_{uuid.uuid4().hex}"
                 conn.execute(
                     """
@@ -3563,9 +3700,7 @@ class StoreBrainService:
             "nextCursor": rows[limit - 1]["id"] if len(rows) > limit else None,
         }
 
-    def get_patrol_report(
-        self, workspace_id: str, run_id: str
-    ) -> dict[str, Any]:
+    def get_patrol_report(self, workspace_id: str, run_id: str) -> dict[str, Any]:
         """Build a sanitized, reproducible report from one completed patrol run."""
         self.initialize()
         with self.database.connection() as conn:
@@ -3670,9 +3805,11 @@ class StoreBrainService:
         }
 
         def total_or_none(values: list[int | None]) -> int | None:
-            return sum(value for value in values if value is not None) if any(
-                value is not None for value in values
-            ) else None
+            return (
+                sum(value for value in values if value is not None)
+                if any(value is not None for value in values)
+                else None
+            )
 
         gmv = total_or_none(metric_values["gmv"])
         orders = total_or_none(metric_values["orders"])
@@ -3692,7 +3829,9 @@ class StoreBrainService:
         timestamps.extend(row["freshness_at"] for row in metrics)
         if store_metric is not None:
             timestamps.append(store_metric["freshness_at"])
-        data_as_of = min(timestamps) if timestamps else run["completed_at"] or run["created_at"]
+        data_as_of = (
+            min(timestamps) if timestamps else run["completed_at"] or run["created_at"]
+        )
         return {
             "dataAsOf": data_as_of,
             "generatedAt": run["completed_at"] or run["created_at"],
@@ -3727,22 +3866,24 @@ class StoreBrainService:
             "storeId": run["store_id"],
             "summary": {
                 "activeProducts": sum(row["status"] == "active" for row in products),
-                "conversionRate": orders / visitors if orders is not None and visitors else None,
+                "conversionRate": orders / visitors
+                if orders is not None and visitors
+                else None,
                 "diagnosesCreated": run["diagnoses_created"],
                 "grossMerchandiseValueFen": gmv,
                 "orders": orders,
                 "refundAmountFen": refund_amount,
                 "refunds": refunds,
                 "totalProducts": len(products),
-                "unitPriceFen": round(gmv / orders) if gmv is not None and orders else None,
+                "unitPriceFen": round(gmv / orders)
+                if gmv is not None and orders
+                else None,
                 "verifiedAmountFen": verified_amount,
                 "verifiedOrders": verified_orders,
             },
         }
 
-    def start_experiment(
-        self, workspace_id: str, plan_id: str
-    ) -> dict[str, Any]:
+    def start_experiment(self, workspace_id: str, plan_id: str) -> dict[str, Any]:
         self.initialize()
         now = _iso_now()
         with self.database.transaction() as conn:
@@ -3957,7 +4098,9 @@ class StoreBrainService:
                 rollback_execution_id = execution["id"] if execution else None
                 if rollback_execution_id is None:
                     raise StoreBrainServiceError(
-                        "INVALID_STATE_TRANSITION", "实验没有可回滚的执行快照。", status=409
+                        "INVALID_STATE_TRANSITION",
+                        "实验没有可回滚的执行快照。",
+                        status=409,
                     )
             conn.execute(
                 """
@@ -4014,7 +4157,7 @@ class StoreBrainService:
         with self.database.connection() as conn:
             rows = conn.execute(
                 f"""
-                SELECT * FROM audit_events WHERE {' AND '.join(clauses)}
+                SELECT * FROM audit_events WHERE {" AND ".join(clauses)}
                 ORDER BY created_at DESC, id DESC LIMIT ?
                 """,
                 parameters,
@@ -4025,9 +4168,7 @@ class StoreBrainService:
         }
 
     @staticmethod
-    def _capabilities(
-        read: bool, *, business_metrics: bool = False
-    ) -> dict[str, bool]:
+    def _capabilities(read: bool, *, business_metrics: bool = False) -> dict[str, bool]:
         return {
             "canReadBusinessMetrics": read and business_metrics,
             "canReadProducts": read,
@@ -4285,13 +4426,27 @@ class StoreBrainService:
 
     @staticmethod
     def _asset_task_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        outputs = [
+            {
+                "byteSize": item["byte_size"],
+                "height": item["height"],
+                "id": item["id"],
+                "mimeType": item["mime_type"],
+                "width": item["width"],
+            }
+            for item in json.loads(row["output_assets_json"])
+        ]
         return {
             "completedAt": row["completed_at"],
             "costFen": row["cost_fen"],
+            "creditBalanceAfter": row["credit_balance_after"],
+            "creditBalanceBefore": row["credit_balance_before"],
+            "creditsConsumed": row["credits_consumed"],
             "createdAt": row["created_at"],
             "id": row["id"],
             "modelRef": row["model_ref"],
             "outputAssetIds": json.loads(row["output_asset_ids_json"]),
+            "outputs": outputs,
             "planId": row["plan_id"],
             "provider": row["provider"],
             "referenceAssetIds": json.loads(row["reference_asset_ids_json"]),

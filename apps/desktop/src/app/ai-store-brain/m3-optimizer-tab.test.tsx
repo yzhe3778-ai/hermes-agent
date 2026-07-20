@@ -68,10 +68,14 @@ describe('优化方案页', () => {
       createAssetTask: vi.fn(async () => ({
         completedAt: null,
         costFen: null,
+        creditBalanceAfter: null,
+        creditBalanceBefore: 100,
+        creditsConsumed: null,
         createdAt: capturedAt,
         id: 'asset-task-1',
         modelRef: '5.0',
         outputAssetIds: [],
+        outputs: [],
         planId: plan.id,
         provider: 'dreamina_cli' as const,
         referenceAssetIds: ['owned-asset-1'],
@@ -82,15 +86,32 @@ describe('优化方案页', () => {
       getAssetTask: vi.fn(async () => ({
         completedAt: capturedAt,
         costFen: null,
+        creditBalanceAfter: 97,
+        creditBalanceBefore: 100,
+        creditsConsumed: 3,
         createdAt: capturedAt,
         id: 'asset-task-1',
         modelRef: '5.0',
         outputAssetIds: ['asset-owned-1'],
+        outputs: [
+          {
+            byteSize: 1024,
+            height: 2048,
+            id: 'asset-owned-1',
+            mimeType: 'image/png' as const,
+            width: 2048
+          }
+        ],
         planId: plan.id,
         provider: 'dreamina_cli' as const,
         referenceAssetIds: ['owned-asset-1'],
         status: 'succeeded' as const,
         submitId: 'submit-1'
+      })),
+      getAssetOutput: vi.fn(async () => ({
+        dataUrl: 'data:image/png;base64,aGVsbG8=',
+        id: 'asset-owned-1',
+        mimeType: 'image/png' as const
       })),
       listOwnedAssets: vi.fn(async () => ({
         items: [
@@ -161,7 +182,9 @@ describe('优化方案页', () => {
     )
 
     fireEvent.click(await screen.findByRole('button', { name: '刷新生图结果' }))
-    expect(await screen.findByText(/asset-owned-1/)).toBeTruthy()
+    expect(await screen.findByRole('img', { name: '即梦生成的商品封面候选' })).toBeTruthy()
+    expect(screen.getByText('本次记录消耗 3 积分')).toBeTruthy()
+    expect(client.getAssetOutput).toHaveBeenCalledWith('asset-task-1', 'asset-owned-1')
     fireEvent.click(screen.getByRole('checkbox', { name: /人工选用此素材进入方案/ }))
 
     fireEvent.change(screen.getByLabelText('优化标题'), { target: { value: '杭州双人功夫茶体验' } })

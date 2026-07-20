@@ -459,15 +459,33 @@ export type GeneratedAssetTaskStatus =
 export interface GeneratedAssetTask {
   completedAt: null | StoreBrainIsoDateTime;
   costFen: null | number;
+  creditBalanceAfter: null | number;
+  creditBalanceBefore: null | number;
+  creditsConsumed: null | number;
   createdAt: StoreBrainIsoDateTime;
   id: EntityId;
   modelRef: string;
   outputAssetIds: EntityId[];
+  outputs: GeneratedAssetOutput[];
   planId: EntityId;
   provider: "dreamina_cli";
   referenceAssetIds: EntityId[];
   status: GeneratedAssetTaskStatus;
   submitId: null | string;
+}
+
+export interface GeneratedAssetOutput {
+  byteSize: number;
+  height: null | number;
+  id: EntityId;
+  mimeType: "image/jpeg" | "image/png" | "image/webp";
+  width: null | number;
+}
+
+export interface GeneratedAssetOutputContent {
+  dataUrl: string;
+  id: EntityId;
+  mimeType: GeneratedAssetOutput["mimeType"];
 }
 
 export interface CreateGeneratedAssetTaskInput {

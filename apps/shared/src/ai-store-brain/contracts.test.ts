@@ -92,6 +92,7 @@ describe('AI 店脑错误契约', () => {
     expect(isStoreBrainErrorCode('RISK_CONTROL_DETECTED')).toBe(true)
     expect(isStoreBrainErrorCode('EXECUTION_NOT_AUTHORIZED')).toBe(true)
     expect(isStoreBrainErrorCode('DATA_NOT_AUTHORIZED')).toBe(true)
+    expect(isStoreBrainErrorCode('PLATFORM_REVIEW_REQUIRED')).toBe(true)
     expect(isStoreBrainErrorCode('upstream said no')).toBe(false)
 
     const error = new StoreBrainApiError(

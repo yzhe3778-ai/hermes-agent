@@ -5,6 +5,7 @@ import {
   type CreatePeerSampleInput,
   type EntityId,
   type EvidenceRef,
+  type GeneratedAssetOutputContent,
   type GeneratedAssetTask,
   type ImportOwnedAssetInput,
   isStoreBrainErrorCode,
@@ -161,6 +162,7 @@ export type StoreBrainM0Client = Pick<
   | 'completeExperiment'
   | 'deletePatrolSchedule'
   | 'generatePeerComparison'
+  | 'getAssetOutput'
   | 'getAssetTask'
   | 'getOptimizationPlan'
   | 'importOwnedAsset'
@@ -326,6 +328,10 @@ export class DesktopStoreBrainClient implements StoreBrainM0Client {
 
   getAssetTask(taskId: EntityId): Promise<GeneratedAssetTask> {
     return this.request(`/assets/dreamina/${resourceId(taskId)}`)
+  }
+
+  getAssetOutput(taskId: EntityId, assetId: EntityId): Promise<GeneratedAssetOutputContent> {
+    return this.request(`/assets/dreamina/${resourceId(taskId)}/outputs/${resourceId(assetId)}`)
   }
 
   importOwnedAsset(input: ImportOwnedAssetInput): Promise<OwnedAsset> {

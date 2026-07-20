@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -84,9 +86,7 @@ def test_plan_keeps_immutable_baseline_and_rejects_stale_updates(
         ).status_code
         == 200
     )
-    fetched = client.get(
-        f"/api/plugins/ai-store-brain/plans/{plan['id']}"
-    ).json()
+    fetched = client.get(f"/api/plugins/ai-store-brain/plans/{plan['id']}").json()
     assert fetched["baseline"] == plan["baseline"]
 
     saved = update_plan(
@@ -189,6 +189,7 @@ class FakeDreamina:
         self.submissions: list[dict] = []
         self.image_submissions: list[dict] = []
         self.queries: list[str] = []
+        self.credit_balances = iter([100, 97])
 
     def health(self) -> str:
         return "ready"
@@ -201,14 +202,23 @@ class FakeDreamina:
         self.image_submissions.append(input_value)
         return {"gen_status": "querying", "submit_id": "submit-m3-image-1"}
 
-    def query_result(self, submit_id: str) -> dict:
+    def query_result(self, submit_id: str, *, download_dir: str) -> dict:
         self.queries.append(submit_id)
+        output_path = Path(download_dir) / "cover.png"
+        output_path.write_bytes(
+            base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            )
+        )
         return {
             "fail_reason": None,
             "gen_status": "success",
-            "outputs": [{"image_url": "https://example.com/owned-cover.png"}],
+            "outputs": [{"height": 2048, "path": str(output_path), "width": 2048}],
             "submit_id": submit_id,
         }
+
+    def credit_balance(self) -> int:
+        return next(self.credit_balances)
 
 
 def test_dreamina_requires_credit_confirmation_and_tracks_async_result(
@@ -258,6 +268,26 @@ def test_dreamina_requires_credit_confirmation_and_tracks_async_result(
     assert completed.status_code == 200
     assert completed.json()["status"] == "succeeded"
     assert completed.json()["outputAssetIds"][0].startswith("asset_")
+    assert completed.json()["outputs"] == [
+        {
+            "byteSize": 68,
+            "height": 2048,
+            "id": completed.json()["outputAssetIds"][0],
+            "mimeType": "image/png",
+            "width": 2048,
+        }
+    ]
+    assert completed.json()["creditBalanceBefore"] == 100
+    assert completed.json()["creditBalanceAfter"] == 97
+    assert completed.json()["creditsConsumed"] == 3
+    assert "relative_path" not in completed.text
+    output = client.get(
+        f"/api/plugins/ai-store-brain/assets/dreamina/{created.json()['id']}"
+        f"/outputs/{completed.json()['outputAssetIds'][0]}"
+    )
+    assert output.status_code == 200
+    assert output.json()["dataUrl"].startswith("data:image/png;base64,")
+    assert set(output.json()) == {"dataUrl", "id", "mimeType"}
     assert fake.queries == ["submit-m3-1"]
 
 
@@ -269,10 +299,7 @@ def test_owned_asset_must_be_signature_valid_reviewed_and_is_used_by_image_to_im
     fake = FakeDreamina()
     service = StoreBrainService(default_database(), dreamina=fake)  # type: ignore[arg-type]
     monkeypatch.setattr(plugin_api, "_service", lambda: service)
-    png_base64 = (
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
-        "+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    )
+    png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
     mismatch = client.post(
         "/api/plugins/ai-store-brain/assets/owned",
@@ -389,3 +416,43 @@ def test_dreamina_adapter_is_help_first_and_rejects_ambiguous_submission() -> No
     assert calls[0] == ["dreamina", "text2image", "-h"]
     assert calls[1][1] == "text2image"
     assert "--resolution_type=2k" in calls[1]
+
+
+def test_dreamina_adapter_parses_real_result_json_and_credit_balance() -> None:
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str]) -> CommandResult:
+        calls.append(argv)
+        if argv[1] == "user_credit":
+            return CommandResult(0, json.dumps({"total_credit": 13122}), "")
+        return CommandResult(
+            0,
+            json.dumps({
+                "gen_status": "success",
+                "result_json": {
+                    "images": [
+                        {
+                            "height": 2048,
+                            "path": "/safe/task/image.png",
+                            "width": 2048,
+                        }
+                    ]
+                },
+                "submit_id": "real-submit-1",
+            }),
+            "",
+        )
+
+    adapter = DreaminaCliAdapter(executable="dreamina", runner=runner)
+    result = adapter.query_result("real-submit-1", download_dir="/safe/task")
+
+    assert result["outputs"] == [
+        {"height": 2048, "path": "/safe/task/image.png", "width": 2048}
+    ]
+    assert calls[0] == [
+        "dreamina",
+        "query_result",
+        "--submit_id=real-submit-1",
+        "--download_dir=/safe/task",
+    ]
+    assert adapter.credit_balance() == 13122

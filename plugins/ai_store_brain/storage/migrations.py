@@ -492,6 +492,17 @@ UPDATE peer_samples
 SET price_unit = CASE WHEN price_kind = 'exact' THEN 'package' ELSE 'unknown' END;
 """
 
+MIGRATION_13 = """
+ALTER TABLE generated_asset_tasks
+ADD COLUMN output_assets_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE generated_asset_tasks
+ADD COLUMN credit_balance_before INTEGER;
+ALTER TABLE generated_asset_tasks
+ADD COLUMN credit_balance_after INTEGER;
+ALTER TABLE generated_asset_tasks
+ADD COLUMN credits_consumed INTEGER;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -505,6 +516,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (10, MIGRATION_10),
     (11, MIGRATION_11),
     (12, MIGRATION_12),
+    (13, MIGRATION_13),
 )
 
 

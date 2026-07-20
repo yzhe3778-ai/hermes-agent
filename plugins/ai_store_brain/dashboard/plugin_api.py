@@ -156,8 +156,7 @@ class ReadSnapshot(ApiModel):
         if any(product.store_id not in store_ids for product in self.products):
             raise ValueError("every product must reference a supplied store")
         product_keys = {
-            (product.store_id, product.platform_product_id)
-            for product in self.products
+            (product.store_id, product.platform_product_id) for product in self.products
         }
         if any(metric.store_id not in store_ids for metric in self.metrics):
             raise ValueError("every metric must reference a supplied store")
@@ -257,7 +256,9 @@ class OptimizationStrategyRequest(ApiModel):
     rollback_point: str | None = Field(default=None, min_length=1, max_length=1_000)
     stop_condition: str | None = Field(default=None, min_length=1, max_length=1_000)
     suggested_experiment_days: int | None = Field(default=None, ge=1, le=90)
-    target_metric: Literal["gmv", "orders", "conversion_rate", "unit_price"] | None = None
+    target_metric: Literal["gmv", "orders", "conversion_rate", "unit_price"] | None = (
+        None
+    )
 
 
 class CreateOptimizationPlanRequest(ApiModel):
@@ -596,9 +597,11 @@ def get_overview(
     timezone: str = Query(default="Asia/Shanghai", min_length=1, max_length=80),
 ):
     try:
-        parsed = TimeRange.model_validate(
-            {"from": range_from, "to": range_to, "timezone": timezone}
-        )
+        parsed = TimeRange.model_validate({
+            "from": range_from,
+            "to": range_to,
+            "timezone": timezone,
+        })
         return _service().overview(
             _workspace_id(request),
             store_id=store_id,
@@ -675,9 +678,7 @@ def save_peer_group(payload: SavePeerGroupRequest, request: Request):
 
 
 @router.post("/analysis/generate")
-def generate_peer_comparison(
-    payload: GeneratePeerComparisonRequest, request: Request
-):
+def generate_peer_comparison(payload: GeneratePeerComparisonRequest, request: Request):
     try:
         return _service().generate_peer_comparison(
             _workspace_id(request), payload.peer_group_id
@@ -687,9 +688,7 @@ def generate_peer_comparison(
 
 
 @router.post("/plans", status_code=201)
-def create_optimization_plan(
-    payload: CreateOptimizationPlanRequest, request: Request
-):
+def create_optimization_plan(payload: CreateOptimizationPlanRequest, request: Request):
     try:
         return _service().create_optimization_plan(
             _workspace_id(request),
@@ -779,6 +778,16 @@ def get_generated_asset_task(task_id: str, request: Request):
         return _problem(error)
 
 
+@router.get("/assets/dreamina/{task_id}/outputs/{asset_id}")
+def get_generated_asset_output(task_id: str, asset_id: str, request: Request):
+    try:
+        return _service().get_generated_asset_output(
+            _workspace_id(request), task_id, asset_id
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
 @router.post("/assets/owned", status_code=201)
 def import_owned_asset(payload: ImportOwnedAssetRequest, request: Request):
     try:
@@ -829,9 +838,7 @@ def list_approvals(
     cursor: str | None = Query(default=None, max_length=200),
     limit: int = Query(default=50, ge=1, le=100),
 ):
-    return _service().list_approvals(
-        _workspace_id(request), cursor=cursor, limit=limit
-    )
+    return _service().list_approvals(_workspace_id(request), cursor=cursor, limit=limit)
 
 
 @router.get("/approvals/{approval_id}")
@@ -972,9 +979,7 @@ def verify_execution(
 @router.post("/executions/{execution_id}/rollback", status_code=201)
 def create_rollback(execution_id: str, request: Request):
     try:
-        return _service().create_rollback_plan(
-            _workspace_id(request), execution_id
-        )
+        return _service().create_rollback_plan(_workspace_id(request), execution_id)
     except StoreBrainServiceError as error:
         return _problem(error)
 

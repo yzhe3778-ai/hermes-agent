@@ -202,6 +202,7 @@ const AI_STORE_BRAIN_READ_HOME_METRICS = `(() => {
 })()`
 
 const AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER = 'store-brain-title-editor-open-v1'
+const AI_STORE_BRAIN_PREPARE_TITLE_FORM_MARKER = 'store-brain-title-form-prepare-v1'
 const AI_STORE_BRAIN_WRITE_TITLE_MARKER = 'store-brain-title-write-v1'
 
 function canonicalJson(value) {
@@ -286,12 +287,46 @@ function openTitleEditorScript(platformProductId) {
       String(row.innerText || '').includes(productId)
     )
     if (rows.length !== 1) return { marker, ok: false, reason: 'PRODUCT_ROW_NOT_UNIQUE' }
+    const stableAction = rows[0].querySelector('[id="' + CSS.escape(productId + '_edit') + '"]')
     const buttons = Array.from(rows[0].querySelectorAll('button, a')).filter(element =>
       /^(编辑|修改)$/.test(String(element.innerText || element.textContent || '').trim())
     )
-    if (buttons.length !== 1) return { marker, ok: false, reason: 'EDIT_ACTION_NOT_UNIQUE' }
-    buttons[0].click()
+    const action = stableAction || (buttons.length === 1 ? buttons[0] : null)
+    if (!action || (!stableAction && buttons.length !== 1)) {
+      return { marker, ok: false, reason: 'EDIT_ACTION_NOT_UNIQUE' }
+    }
+    action.click()
     return { marker, ok: true }
+  })()`
+}
+
+function prepareTitleFormScript() {
+  return `(() => {
+    const marker = ${JSON.stringify(AI_STORE_BRAIN_PREPARE_TITLE_FORM_MARKER)}
+    const titleInputs = Array.from(document.querySelectorAll('input')).filter(input => {
+      const context = String(input.closest('label, [class*=form], [class*=item]')?.innerText || '')
+      const hint = String(input.getAttribute('placeholder') || '')
+      return /商品名称|商品标题|团购名称/.test(context + ' ' + hint)
+    })
+    if (titleInputs.length === 1) return { marker, ok: true, ready: true }
+    if (titleInputs.length > 1) return { marker, ok: false, reason: 'TITLE_INPUT_NOT_UNIQUE' }
+
+    const enabledButtons = Array.from(document.querySelectorAll('button')).filter(button => !button.disabled)
+    const acknowledged = enabledButtons.filter(button =>
+      /^确认已知悉$/.test(String(button.innerText || button.textContent || '').trim())
+    )
+    if (acknowledged.length === 1) {
+      acknowledged[0].click()
+      return { marker, ok: true, ready: false, step: 'category_notice_acknowledged' }
+    }
+    const nextButtons = enabledButtons.filter(button =>
+      /^下一步$/.test(String(button.innerText || button.textContent || '').trim())
+    )
+    if (nextButtons.length === 1) {
+      nextButtons[0].click()
+      return { marker, ok: true, ready: false, step: 'details_requested' }
+    }
+    return { marker, ok: true, ready: false, step: 'waiting' }
   })()`
 }
 
@@ -308,14 +343,22 @@ function writeTitleScript(title) {
     const input = candidates[0]
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
     if (!setter) return { marker, ok: false, reason: 'TITLE_INPUT_UNSUPPORTED' }
+    const buttons = Array.from(document.querySelectorAll('button')).filter(button =>
+      /^(保存|提交|确认提交)$/.test(String(button.innerText || button.textContent || '').trim()) && !button.disabled
+    )
+    if (buttons.length !== 1) {
+      const reviewButtons = Array.from(document.querySelectorAll('button')).filter(button =>
+        /^提交审核$/.test(String(button.innerText || button.textContent || '').trim()) && !button.disabled
+      )
+      if (reviewButtons.length === 1) {
+        return { marker, ok: false, reason: 'TITLE_REVIEW_REQUIRED' }
+      }
+      return { marker, ok: false, reason: 'SAVE_ACTION_NOT_UNIQUE' }
+    }
     setter.call(input, title)
     input.dispatchEvent(new Event('input', { bubbles: true }))
     input.dispatchEvent(new Event('change', { bubbles: true }))
     input.blur()
-    const buttons = Array.from(document.querySelectorAll('button')).filter(button =>
-      /^(保存|提交|确认提交)$/.test(String(button.innerText || button.textContent || '').trim()) && !button.disabled
-    )
-    if (buttons.length !== 1) return { marker, ok: false, reason: 'SAVE_ACTION_NOT_UNIQUE' }
     buttons[0].click()
     return { marker, ok: true }
   })()`
@@ -1069,16 +1112,39 @@ function createAiStoreBrainSessionManager(dependencies) {
       if (!opened?.ok || opened?.marker !== AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER) {
         result = failed('PLATFORM_PAGE_CHANGED')
       } else {
-        await sleep(800)
-        const inspected = await inspectWindow(win)
-        if (inspected.state === 'risk_control') {
-          result = failed('RISK_CONTROL_DETECTED')
-        } else if (inspected.state !== 'connected') {
-          result = failed('SESSION_EXPIRED')
-        } else {
+        let titleFormReady = false
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          await sleep(attempt === 0 ? 800 : 500)
+          const inspected = await inspectWindow(win)
+          if (inspected.state === 'risk_control') {
+            result = failed('RISK_CONTROL_DETECTED')
+            break
+          }
+          if (inspected.state !== 'connected') {
+            result = failed('SESSION_EXPIRED')
+            break
+          }
+          const prepared = await win.webContents.executeJavaScript(prepareTitleFormScript(), false)
+          if (prepared?.marker !== AI_STORE_BRAIN_PREPARE_TITLE_FORM_MARKER || !prepared.ok) {
+            result = failed('PLATFORM_PAGE_CHANGED')
+            break
+          }
+          if (prepared.ready) {
+            titleFormReady = true
+            break
+          }
+        }
+        if (!result && !titleFormReady) {
+          result = failed('PLATFORM_PAGE_CHANGED')
+        }
+        if (!result) {
           const written = await win.webContents.executeJavaScript(writeTitleScript(change.proposedValue), false)
           if (!written?.ok || written?.marker !== AI_STORE_BRAIN_WRITE_TITLE_MARKER) {
-            result = failed('PLATFORM_PAGE_CHANGED')
+            result = failed(
+              written?.marker === AI_STORE_BRAIN_WRITE_TITLE_MARKER && written?.reason === 'TITLE_REVIEW_REQUIRED'
+                ? 'PLATFORM_REVIEW_REQUIRED'
+                : 'PLATFORM_PAGE_CHANGED'
+            )
           } else {
             await sleep(1_500)
             await win.loadURL(AI_STORE_BRAIN_VERIFY_URL)
@@ -1231,6 +1297,7 @@ module.exports = {
   AI_STORE_BRAIN_HOME_URL,
   AI_STORE_BRAIN_LOGIN_URL,
   AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER,
+  AI_STORE_BRAIN_PREPARE_TITLE_FORM_MARKER,
   AI_STORE_BRAIN_PAGE_PROBE,
   AI_STORE_BRAIN_PARTITION,
   AI_STORE_BRAIN_READ_SNAPSHOT,
@@ -1244,9 +1311,12 @@ module.exports = {
   executeAuthorizedPlan,
   isAllowedDouyinNavigation,
   parseCookieFile,
+  openTitleEditorScript,
+  prepareTitleFormScript,
   runScheduledExecutionOnce,
   sanitizeHomeMetric,
   sanitizeExecutionAuthorization,
   sanitizeReadSnapshotInput,
-  sanitizeReadSnapshot
+  sanitizeReadSnapshot,
+  writeTitleScript
 }

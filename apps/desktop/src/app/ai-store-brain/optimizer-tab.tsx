@@ -1,5 +1,6 @@
 import type {
   FieldChange,
+  GeneratedAssetOutputContent,
   GeneratedAssetTask,
   OptimizationField,
   OptimizationPlan,
@@ -80,6 +81,7 @@ function statusLabel(plan: OptimizationPlan): string {
 
 export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0Client; products: ProductSummary[] }) {
   const [assetTask, setAssetTask] = useState<GeneratedAssetTask | null>(null)
+  const [assetOutput, setAssetOutput] = useState<GeneratedAssetOutputContent | null>(null)
   const [approvalId, setApprovalId] = useState<null | string>(null)
 
   const [busy, setBusy] = useState<null | 'asset' | 'create' | 'owned' | 'refresh' | 'save' | 'submit' | 'validate'>(
@@ -97,7 +99,8 @@ export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0
   const [form, setForm] = useState<DraftForm>(() => productForm(selectedProduct ?? products[0]))
   const [ownedAssets, setOwnedAssets] = useState<OwnedAsset[]>([])
   const [referenceAssetIds, setReferenceAssetIds] = useState<string[]>([])
-  const generatedCoverId = assetTask?.outputAssetIds[0] ?? null
+  const generatedCover = assetTask?.outputs[0] ?? null
+  const generatedCoverId = generatedCover?.id ?? null
   const fieldSet = useMemo(() => new Set(fields), [fields])
 
   useEffect(() => {
@@ -108,6 +111,7 @@ export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0
     setForm(productForm(selectedProduct))
     setPlan(null)
     setAssetTask(null)
+    setAssetOutput(null)
     setApprovalId(null)
     setCreditConfirmed(false)
     setCoverSelected(false)
@@ -133,6 +137,30 @@ export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0
       cancelled = true
     }
   }, [client])
+
+  useEffect(() => {
+    let cancelled = false
+    setAssetOutput(null)
+
+    if (assetTask?.status === 'succeeded' && generatedCoverId) {
+      void client
+        .getAssetOutput(assetTask.id, generatedCoverId)
+        .then(output => {
+          if (!cancelled) {
+            setAssetOutput(output)
+          }
+        })
+        .catch(caught => {
+          if (!cancelled) {
+            setError(caught instanceof Error ? caught.message : '生成图片加载失败。')
+          }
+        })
+    }
+
+    return () => {
+      cancelled = true
+    }
+  }, [assetTask?.id, assetTask?.status, client, generatedCoverId])
 
   function toggleField(field: OptimizationField) {
     setFields(current => (current.includes(field) ? current.filter(item => item !== field) : [...current, field]))
@@ -279,6 +307,7 @@ export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0
         }),
       value => {
         setAssetTask(value)
+        setAssetOutput(null)
         setCoverSelected(false)
       }
     )
@@ -360,6 +389,21 @@ export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0
     setReferenceAssetIds(current =>
       current.includes(assetId) ? current.filter(id => id !== assetId) : [...current, assetId]
     )
+  }
+
+  function downloadGeneratedCover() {
+    if (!assetOutput) {
+      return
+    }
+
+    const extension =
+      assetOutput.mimeType === 'image/png' ? 'png' : assetOutput.mimeType === 'image/webp' ? 'webp' : 'jpg'
+
+    const anchor = document.createElement('a')
+
+    anchor.href = assetOutput.dataUrl
+    anchor.download = `${assetOutput.id}.${extension}`
+    anchor.click()
   }
 
   if (!selectedProduct) {
@@ -688,6 +732,29 @@ export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0
               ? `已选 ${referenceAssetIds.length} 张本店参考图，将使用即梦图生图。`
               : '未选参考图，将使用即梦文生图。'}
           </p>
+          {assetOutput && generatedCover && (
+            <div className="mt-4 grid gap-3 rounded-lg border p-3 sm:grid-cols-[minmax(0,320px)_1fr]">
+              <img
+                alt="即梦生成的商品封面候选"
+                className="aspect-square w-full rounded-lg border object-cover"
+                src={assetOutput.dataUrl}
+              />
+              <div className="grid content-start gap-2 text-xs text-(--ui-text-secondary)">
+                <p className="font-medium text-foreground">已安全保存生成结果</p>
+                <p>
+                  {generatedCover.width ?? '未知'} × {generatedCover.height ?? '未知'} ·{' '}
+                  {(generatedCover.byteSize / 1024 / 1024).toFixed(2)} MB
+                </p>
+                {assetTask?.creditsConsumed !== null && assetTask?.creditsConsumed !== undefined && (
+                  <p>本次记录消耗 {assetTask.creditsConsumed} 积分</p>
+                )}
+                <Button onClick={downloadGeneratedCover} size="sm" type="button" variant="outline">
+                  <Codicon name="cloud-download" />
+                  下载候选图
+                </Button>
+              </div>
+            </div>
+          )}
           {generatedCoverId && (
             <label className="mt-3 flex items-center gap-2 text-xs text-emerald-600">
               <input

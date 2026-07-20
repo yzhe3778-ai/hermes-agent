@@ -8,6 +8,7 @@ import type {
   StoreBrainCursorPage,
   StoreBrainCursorPagination,
   EntityId,
+  GeneratedAssetOutputContent,
   GeneratedAssetTask,
   ImportOwnedAssetInput,
   ListAuditEventsInput,
@@ -66,6 +67,10 @@ export interface StoreBrainClient {
   executePlan(planId: EntityId): Promise<PreparedPlanExecution>;
   getApproval(approvalId: EntityId): Promise<Approval>;
   getAssetTask(taskId: EntityId): Promise<GeneratedAssetTask>;
+  getAssetOutput(
+    taskId: EntityId,
+    assetId: EntityId,
+  ): Promise<GeneratedAssetOutputContent>;
   getConnection(): Promise<StoreBrainConnectionStatus>;
   getExecution(executionId: EntityId): Promise<PlanExecution>;
   getEvidence(evidenceId: EntityId): Promise<EvidenceRef>;

@@ -102,6 +102,7 @@ describe('DesktopStoreBrainClient', () => {
       referenceAssetIds: []
     })
     await client.getAssetTask('asset/a?')
+    await client.getAssetOutput('asset/a?', 'output/a?')
     await client.importOwnedAsset({
       contentBase64: 'aGVsbG8=',
       mimeType: 'image/png',
@@ -161,7 +162,7 @@ describe('DesktopStoreBrainClient', () => {
     await client.getOverview('store-1', range)
 
     const requests = api.mock.calls.map(([request]) => request)
-    expect(requests).toHaveLength(50)
+    expect(requests).toHaveLength(51)
 
     for (const request of requests) {
       expect(request.path.startsWith('/api/plugins/ai-store-brain/')).toBe(true)
@@ -182,6 +183,10 @@ describe('DesktopStoreBrainClient', () => {
     expect(requests).toContainEqual({
       method: 'PUT',
       path: '/api/plugins/ai-store-brain/stores/store%2Fa%3F/select',
+      profile: 'ai-store-brain'
+    })
+    expect(requests).toContainEqual({
+      path: '/api/plugins/ai-store-brain/assets/dreamina/asset%2Fa%3F/outputs/output%2Fa%3F',
       profile: 'ai-store-brain'
     })
     expect(requests.find(request => request.path.includes('/products?'))?.path).toBe(

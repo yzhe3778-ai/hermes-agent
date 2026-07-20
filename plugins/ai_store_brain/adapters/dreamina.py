@@ -36,7 +36,9 @@ def _default_runner(argv: list[str]) -> CommandResult:
 def _json_result(output: str) -> dict[str, Any]:
     stripped = output.strip()
     if not stripped:
-        raise DreaminaAdapterError("DREAMINA_INVALID_RESPONSE", "即梦 CLI 没有返回任务结果。")
+        raise DreaminaAdapterError(
+            "DREAMINA_INVALID_RESPONSE", "即梦 CLI 没有返回任务结果。"
+        )
     try:
         value = json.loads(stripped)
         if isinstance(value, dict):
@@ -50,7 +52,9 @@ def _json_result(output: str) -> dict[str, Any]:
                 return value
         except json.JSONDecodeError:
             continue
-    raise DreaminaAdapterError("DREAMINA_INVALID_RESPONSE", "即梦 CLI 返回格式无法识别。")
+    raise DreaminaAdapterError(
+        "DREAMINA_INVALID_RESPONSE", "即梦 CLI 返回格式无法识别。"
+    )
 
 
 class DreaminaCliAdapter:
@@ -68,7 +72,9 @@ class DreaminaCliAdapter:
 
     def _run(self, arguments: list[str]) -> CommandResult:
         if not self.executable:
-            raise DreaminaAdapterError("DREAMINA_UNAVAILABLE", "本机没有找到 dreamina CLI。")
+            raise DreaminaAdapterError(
+                "DREAMINA_UNAVAILABLE", "本机没有找到 dreamina CLI。"
+            )
         try:
             return self.runner([self.executable, *arguments])
         except (OSError, subprocess.TimeoutExpired):
@@ -91,7 +97,8 @@ class DreaminaCliAdapter:
             )
         if model_ref not in help_result.stdout:
             raise DreaminaAdapterError(
-                "DREAMINA_MODEL_UNSUPPORTED", f"当前 text2image 不支持模型 {model_ref}。"
+                "DREAMINA_MODEL_UNSUPPORTED",
+                f"当前 text2image 不支持模型 {model_ref}。",
             )
         arguments = [
             "text2image",
@@ -160,17 +167,50 @@ class DreaminaCliAdapter:
             )
         return {"gen_status": gen_status, "submit_id": str(submit_id)}
 
-    def query_result(self, submit_id: str) -> dict[str, Any]:
-        result = self._run(["query_result", f"--submit_id={submit_id}"])
+    def query_result(
+        self, submit_id: str, *, download_dir: str | None = None
+    ) -> dict[str, Any]:
+        arguments = ["query_result", f"--submit_id={submit_id}"]
+        if download_dir:
+            arguments.append(f"--download_dir={download_dir}")
+        result = self._run(arguments)
         payload = _json_result(result.stdout)
         gen_status = payload.get("gen_status") or payload.get("genStatus")
         if gen_status not in {"querying", "success", "fail"}:
             raise DreaminaAdapterError(
                 "DREAMINA_INVALID_RESPONSE", "即梦任务状态无法识别。"
             )
+        result_json = payload.get("result_json") or payload.get("resultJson") or {}
+        if isinstance(result_json, str):
+            try:
+                result_json = json.loads(result_json)
+            except json.JSONDecodeError:
+                result_json = {}
+        nested_images = (
+            result_json.get("images", []) if isinstance(result_json, dict) else []
+        )
+        outputs = payload.get("outputs") or payload.get("result_list") or nested_images
         return {
             "fail_reason": payload.get("fail_reason") or payload.get("failReason"),
             "gen_status": gen_status,
-            "outputs": payload.get("outputs") or payload.get("result_list") or [],
+            "outputs": [item for item in outputs if isinstance(item, dict)],
             "submit_id": submit_id,
         }
+
+    def credit_balance(self) -> int:
+        result = self._run(["user_credit"])
+        payload = _json_result(result.stdout)
+        raw_balance = payload.get("total_credit") or payload.get("totalCredit")
+        if isinstance(raw_balance, bool):
+            raw_balance = None
+        try:
+            balance = int(raw_balance)
+        except (TypeError, ValueError):
+            raise DreaminaAdapterError(
+                "DREAMINA_INVALID_RESPONSE", "即梦积分余额格式无法识别。"
+            ) from None
+        if balance < 0:
+            raise DreaminaAdapterError(
+                "DREAMINA_INVALID_RESPONSE", "即梦积分余额格式无法识别。"
+            )
+        return balance
