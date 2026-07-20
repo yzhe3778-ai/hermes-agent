@@ -75,7 +75,8 @@ function managerFixture(
     ],
     selectedStoreId: 'store-1',
     stores: [{ accountId: 'account-1', city: null, id: 'store-1', name: '测试门店', status: 'active' }]
-  }
+  },
+  options = {}
 ) {
   const storedCookies = []
   const removedCookies = []
@@ -85,6 +86,7 @@ function managerFixture(
       targetSession.cleared = options
     },
     cookies: {
+      get: async () => (options.existingCookieCount ? Array.from({ length: options.existingCookieCount }, () => ({})) : []),
       remove: async (url, name) => removedCookies.push({ name, url }),
       set: async cookie => storedCookies.push(cookie)
     }
@@ -169,6 +171,16 @@ test('disconnect clears only the dedicated partition storage', async () => {
 
   assert.equal(status.state, 'disconnected')
   assert.deepEqual(targetSession.cleared.storages, ['cookies', 'localstorage', 'cachestorage', 'serviceworkers'])
+})
+
+test('status restores a persisted dedicated-partition login after app restart without returning Cookie data', async () => {
+  const { manager } = managerFixture(undefined, undefined, { existingCookieCount: 1 })
+
+  const status = await manager.status()
+
+  assert.equal(status.state, 'connected')
+  assert.equal(status.account, null)
+  assert.equal(JSON.stringify(status).toLowerCase().includes('cookie'), false)
 })
 
 test('read snapshot returns only allowlisted product fields from the compiled adapter', async () => {

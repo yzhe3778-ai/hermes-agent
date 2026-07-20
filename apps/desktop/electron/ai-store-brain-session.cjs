@@ -420,6 +420,7 @@ function createAiStoreBrainSessionManager(dependencies) {
 
   let loginWindow = null
   let currentStatus = disconnectedStatus()
+  let recoveryAttempted = false
   const pendingImports = new Map()
 
   function targetSession() {
@@ -541,6 +542,7 @@ function createAiStoreBrainSessionManager(dependencies) {
   }
 
   async function openLogin() {
+    recoveryAttempted = true
     setStatus(connectingStatus())
     const win = createLoginWindow({ show: true })
     await win.loadURL(AI_STORE_BRAIN_LOGIN_URL)
@@ -590,6 +592,7 @@ function createAiStoreBrainSessionManager(dependencies) {
     }
 
     pendingImports.delete(importId)
+    recoveryAttempted = true
     const cookieStore = targetSession().cookies
     try {
       for (const cookie of pending.cookies) await cookieStore.set(cookie)
@@ -610,6 +613,25 @@ function createAiStoreBrainSessionManager(dependencies) {
   }
 
   async function verify() {
+    recoveryAttempted = true
+    return loadAndInspect(AI_STORE_BRAIN_VERIFY_URL, { show: false })
+  }
+
+  async function status() {
+    if (currentStatus.state !== 'disconnected' || recoveryAttempted) return currentStatus
+
+    recoveryAttempted = true
+    const cookieStore = targetSession().cookies
+    if (typeof cookieStore.get !== 'function') return currentStatus
+
+    let storedCookies
+    try {
+      storedCookies = await cookieStore.get({ url: AI_STORE_BRAIN_VERIFY_URL })
+    } catch {
+      return currentStatus
+    }
+
+    if (!Array.isArray(storedCookies) || storedCookies.length === 0) return currentStatus
     return loadAndInspect(AI_STORE_BRAIN_VERIFY_URL, { show: false })
   }
 
@@ -633,6 +655,7 @@ function createAiStoreBrainSessionManager(dependencies) {
   }
 
   async function disconnect() {
+    recoveryAttempted = true
     pendingImports.clear()
     if (loginWindow && !loginWindow.isDestroyed?.()) loginWindow.close?.()
     loginWindow = null
@@ -652,7 +675,7 @@ function createAiStoreBrainSessionManager(dependencies) {
     openLogin,
     readSnapshot,
     selectCookieFile,
-    status: () => currentStatus,
+    status,
     verify
   }
 }
