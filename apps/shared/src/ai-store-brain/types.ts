@@ -561,6 +561,7 @@ export interface ScheduledPlanExecution {
 
 export type FieldExecutionStatus =
   | "pending"
+  | "pending_review"
   | "succeeded"
   | "failed"
   | "skipped"
@@ -728,6 +729,11 @@ export interface ManualExecutionVerificationInput {
   platformProductId: string;
 }
 
+export interface PendingReviewVerificationInput {
+  executionId: EntityId;
+  platformProductId: string;
+}
+
 export interface ReviewExperimentInput {
   decision: "keep" | "rerun" | "rollback";
   note: string;
@@ -767,6 +773,9 @@ export interface StoreBrainSessionBridge {
   executeApprovedPlan(
     authorization: StoreBrainExecutionAuthorization,
   ): Promise<StoreBrainPlatformExecutionResult>;
+  verifyPendingReview(
+    input: PendingReviewVerificationInput,
+  ): Promise<PlanExecution>;
   openLogin(): Promise<StoreBrainConnectionStatus>;
   readSnapshot(
     input?: StoreBrainReadSnapshotInput,

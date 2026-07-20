@@ -338,7 +338,7 @@ class CreateExecutionRequest(ApiModel):
 class FieldExecutionResultRequest(ApiModel):
     error_code: str | None = Field(default=None, max_length=200)
     field: OptimizationField
-    status: Literal["succeeded", "failed", "skipped", "unknown"]
+    status: Literal["pending_review", "succeeded", "failed", "skipped", "unknown"]
     verified_at: datetime | None = None
 
 
@@ -1010,6 +1010,32 @@ def verify_manual_execution(
             "title": value["title"],
         }
         return _service().verify_manual_execution(
+            _workspace_id(request),
+            execution_id,
+            platform_product_id=payload.platform_product_id,
+            content=content,
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/executions/{execution_id}/review-verify")
+def verify_platform_review_execution(
+    execution_id: str,
+    payload: ManualExecutionVerificationRequest,
+    request: Request,
+):
+    try:
+        value = payload.content.model_dump(by_alias=False)
+        content = {
+            "benefits": value["benefits"],
+            "coverImageUrl": value["cover_image_url"],
+            "description": value["description"],
+            "priceFen": value["price_fen"],
+            "tags": value["tags"],
+            "title": value["title"],
+        }
+        return _service().verify_platform_review_execution(
             _workspace_id(request),
             execution_id,
             platform_product_id=payload.platform_product_id,

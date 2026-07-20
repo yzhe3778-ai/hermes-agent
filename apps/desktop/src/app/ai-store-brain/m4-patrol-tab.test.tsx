@@ -191,6 +191,81 @@ describe('巡店与审批页', () => {
     )
   })
 
+  it('平台异步审核期间只允许重读，在线验真后才开放回滚', async () => {
+    const authorization = {
+      approvalId: approval.id,
+      baseline: plan.baseline,
+      changes: plan.changes,
+      executionId: 'execution-review-1',
+      expiresAt: '2026-07-20T00:05:00Z',
+      idempotencyKey: 'b'.repeat(64),
+      platformProductId: product.platformProductId,
+      token: 'review-secret-grant'.padEnd(48, 'x')
+    }
+
+    const pendingExecution = {
+      approvalId: approval.id,
+      baselineFingerprint: plan.baseline.fingerprint,
+      completedAt: null,
+      createdAt: capturedAt,
+      fieldResults: [
+        { errorCode: null, field: 'title' as const, status: 'pending_review' as const, verifiedAt: capturedAt }
+      ],
+      id: authorization.executionId,
+      planId: plan.id,
+      rollbackOfExecutionId: null,
+      status: 'running' as const
+    }
+
+    const succeededExecution = {
+      ...pendingExecution,
+      completedAt: capturedAt,
+      fieldResults: [
+        { errorCode: null, field: 'title' as const, status: 'succeeded' as const, verifiedAt: capturedAt }
+      ],
+      status: 'succeeded' as const
+    }
+
+    const client = {
+      approveApproval: vi.fn(async () => ({ ...approval, approvedAt: capturedAt, status: 'approved' as const })),
+      executePlan: vi.fn(async () => ({ ...pendingExecution, authorization, status: 'queued' as const })),
+      getExecution: vi.fn(async () => pendingExecution),
+      getOptimizationPlan: vi.fn(async () => plan),
+      listApprovals: vi.fn(async () => ({ items: [approval], nextCursor: null }))
+    }
+
+    const sessionBridge = {
+      executeApprovedPlan: vi.fn(async () => ({
+        baselineFingerprint: plan.baseline.fingerprint,
+        executionId: authorization.executionId,
+        fieldResults: pendingExecution.fieldResults,
+        idempotencyKey: authorization.idempotencyKey,
+        postWriteContent: null,
+        preWriteContent: content
+      })),
+      verifyPendingReview: vi.fn(async () => succeededExecution)
+    }
+
+    render(<PatrolApprovalTab client={client as never} products={[product]} sessionBridge={sessionBridge as never} />)
+
+    await screen.findByText('双人下午茶')
+    fireEvent.click(screen.getByRole('checkbox', { name: /我已核对字段 Diff/ }))
+    fireEvent.click(screen.getByRole('button', { name: '批准并执行' }))
+
+    expect(await screen.findByText(/title: pending_review/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '创建回滚审批' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '检查平台审核结果' }))
+
+    await waitFor(() =>
+      expect(sessionBridge.verifyPendingReview).toHaveBeenCalledWith({
+        executionId: authorization.executionId,
+        platformProductId: product.platformProductId
+      })
+    )
+    expect(await screen.findByText(/title: succeeded/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '创建回滚审批' })).toBeTruthy()
+  })
+
   it('驳回和请求修改都要求原因，并把批注保存在审批结果中', async () => {
     const secondPlan = { ...plan, id: 'plan-2' }
     const secondApproval = { ...approval, id: 'approval-2', planId: secondPlan.id }

@@ -77,6 +77,7 @@ declare global {
         commitCookieImport: (importId: string) => Promise<StoreBrainConnectionStatus>
         disconnect: () => Promise<StoreBrainConnectionStatus>
         executeApprovedPlan: StoreBrainSessionBridge['executeApprovedPlan']
+        verifyPendingReview: StoreBrainSessionBridge['verifyPendingReview']
         openLogin: () => Promise<StoreBrainConnectionStatus>
         readSnapshot: StoreBrainSessionBridge['readSnapshot']
         scheduleApprovedPlan: StoreBrainSessionBridge['scheduleApprovedPlan']

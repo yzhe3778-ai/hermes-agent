@@ -413,6 +413,126 @@ def test_failed_field_retry_requires_new_approval_and_manual_close_re_reads_valu
     assert manually_verified.json()["fieldResults"][0]["status"] == "succeeded"
 
 
+def test_async_platform_review_stays_serial_until_fresh_read_verifies_new_title(
+    client: TestClient,
+) -> None:
+    product = seed_product(client)
+    plan = title_plan_ready_for_approval(client, product)
+    approval = client.post(
+        f"/api/plugins/ai-store-brain/plans/{plan['id']}/submit"
+    ).json()
+    assert (
+        client.post(
+            f"/api/plugins/ai-store-brain/approvals/{approval['id']}/decision",
+            json={
+                "confirmed": True,
+                "decision": "approve",
+                "expectedPlanFingerprint": plan["baseline"]["fingerprint"],
+            },
+        ).status_code
+        == 200
+    )
+    execution = client.post(
+        "/api/plugins/ai-store-brain/executions", json={"planId": plan["id"]}
+    ).json()
+    authorization = execution["authorization"]
+    authorized = client.post(
+        f"/api/plugins/ai-store-brain/executions/{execution['id']}/authorize",
+        json=authorization_payload(authorization),
+    )
+    assert authorized.status_code == 200
+    assert authorized.json()["status"] == "running"
+    assert (
+        client.get(f"/api/plugins/ai-store-brain/plans/{plan['id']}").json()["status"]
+        == "executing"
+    )
+
+    pending_result = {
+        "baselineFingerprint": plan["baseline"]["fingerprint"],
+        "executionId": execution["id"],
+        "fieldResults": [
+            {
+                "errorCode": None,
+                "field": "title",
+                "status": "pending_review",
+                "verifiedAt": "2026-07-20T01:00:00Z",
+            }
+        ],
+        "idempotencyKey": authorization["idempotencyKey"],
+        "postWriteContent": None,
+        "preWriteContent": product["content"],
+    }
+    pending = client.post(
+        f"/api/plugins/ai-store-brain/executions/{execution['id']}/verify",
+        json={
+            "authorizationToken": authorization["token"],
+            "result": pending_result,
+        },
+    )
+    assert pending.status_code == 200, pending.text
+    assert pending.json()["status"] == "running"
+    assert pending.json()["fieldResults"][0]["status"] == "pending_review"
+    assert pending.json()["completedAt"] is None
+
+    replay = client.post(
+        f"/api/plugins/ai-store-brain/executions/{execution['id']}/verify",
+        json={
+            "authorizationToken": authorization["token"],
+            "result": pending_result,
+        },
+    )
+    assert replay.status_code == 409
+    assert replay.json()["code"] == "EXECUTION_ALREADY_STARTED"
+
+    blocked_rollback = client.post(
+        f"/api/plugins/ai-store-brain/executions/{execution['id']}/rollback"
+    )
+    assert blocked_rollback.status_code == 409
+
+    still_pending = client.post(
+        f"/api/plugins/ai-store-brain/executions/{execution['id']}/review-verify",
+        json={
+            "content": product["content"],
+            "platformProductId": product["platformProductId"],
+        },
+    )
+    assert still_pending.status_code == 200, still_pending.text
+    assert still_pending.json()["status"] == "running"
+
+    conflict = client.post(
+        f"/api/plugins/ai-store-brain/executions/{execution['id']}/review-verify",
+        json={
+            "content": {**product["content"], "title": "未批准的第三个标题"},
+            "platformProductId": product["platformProductId"],
+        },
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "BASELINE_CONFLICT"
+
+    verified = client.post(
+        f"/api/plugins/ai-store-brain/executions/{execution['id']}/review-verify",
+        json={
+            "content": {**product["content"], "title": "杭州双人功夫茶体验"},
+            "platformProductId": product["platformProductId"],
+        },
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["status"] == "succeeded"
+    assert verified.json()["fieldResults"][0]["status"] == "succeeded"
+    assert (
+        client.get(f"/api/plugins/ai-store-brain/products/{product['id']}").json()[
+            "content"
+        ]["title"]
+        == "杭州双人功夫茶体验"
+    )
+
+    rollback = client.post(
+        f"/api/plugins/ai-store-brain/executions/{execution['id']}/rollback"
+    )
+    assert rollback.status_code == 201
+    assert rollback.json()["changes"][0]["proposedValue"] == "双人下午茶"
+
+
 def test_approval_fails_closed_when_synced_baseline_changed(client: TestClient) -> None:
     product = seed_product(client)
     plan = title_plan_ready_for_approval(client, product)

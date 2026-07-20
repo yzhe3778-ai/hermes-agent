@@ -331,10 +331,11 @@ function prepareTitleFormScript() {
   })()`
 }
 
-function writeTitleScript(title) {
+function writeTitleScript(title, options = {}) {
   return `(() => {
     const marker = ${JSON.stringify(AI_STORE_BRAIN_WRITE_TITLE_MARKER)}
     const title = ${JSON.stringify(title)}
+    const submitForReview = ${JSON.stringify(options.submitForReview === true)}
     const candidates = Array.from(document.querySelectorAll('input')).filter(input => {
       const context = String(input.closest('label, [class*=form], [class*=item]')?.innerText || '')
       const hint = String(input.getAttribute('placeholder') || '')
@@ -347,21 +348,26 @@ function writeTitleScript(title) {
     const buttons = Array.from(document.querySelectorAll('button')).filter(button =>
       /^(保存|提交|确认提交)$/.test(String(button.innerText || button.textContent || '').trim()) && !button.disabled
     )
-    if (buttons.length !== 1) {
-      const reviewButtons = Array.from(document.querySelectorAll('button')).filter(button =>
-        /^提交审核$/.test(String(button.innerText || button.textContent || '').trim()) && !button.disabled
-      )
-      if (reviewButtons.length === 1) {
-        return { marker, ok: false, reason: 'TITLE_REVIEW_REQUIRED' }
-      }
+    const reviewButtons = Array.from(document.querySelectorAll('button')).filter(button =>
+      /^提交审核$/.test(String(button.innerText || button.textContent || '').trim()) && !button.disabled
+    )
+    let action = null
+    let reviewSubmitted = false
+    if (buttons.length === 1) {
+      action = buttons[0]
+    } else if (reviewButtons.length === 1) {
+      if (!submitForReview) return { marker, ok: false, reason: 'TITLE_REVIEW_REQUIRED' }
+      action = reviewButtons[0]
+      reviewSubmitted = true
+    } else {
       return { marker, ok: false, reason: 'SAVE_ACTION_NOT_UNIQUE' }
     }
     setter.call(input, title)
     input.dispatchEvent(new Event('input', { bubbles: true }))
     input.dispatchEvent(new Event('change', { bubbles: true }))
     input.blur()
-    buttons[0].click()
-    return { marker, ok: true }
+    action.click()
+    return { marker, ok: true, reviewSubmitted }
   })()`
 }
 
@@ -1120,7 +1126,7 @@ function createAiStoreBrainSessionManager(dependencies) {
     }
   }
 
-  async function executeApprovedPlan(rawAuthorization, authorizeExecution) {
+  async function executeApprovedPlan(rawAuthorization, authorizeExecution, executionOptions = {}) {
     const authorization = sanitizeExecutionAuthorization(rawAuthorization, now())
     if (typeof authorizeExecution !== 'function') {
       throw storeBrainError('APPROVAL_REQUIRED', '缺少主进程一次性授权核销。')
@@ -1164,6 +1170,11 @@ function createAiStoreBrainSessionManager(dependencies) {
       fieldResults: [{ errorCode, field: 'title', status: fieldStatus, verifiedAt: verifiedAt() }],
       postWriteContent: null
     })
+    const pendingReview = () => ({
+      ...baseResult,
+      fieldResults: [{ errorCode: null, field: 'title', status: 'pending_review', verifiedAt: verifiedAt() }],
+      postWriteContent: null
+    })
 
     let result
     try {
@@ -1202,13 +1213,32 @@ function createAiStoreBrainSessionManager(dependencies) {
           result = failed('PLATFORM_PAGE_CHANGED')
         }
         if (!result) {
-          const written = await win.webContents.executeJavaScript(writeTitleScript(change.proposedValue), false)
+          let written = await win.webContents.executeJavaScript(writeTitleScript(change.proposedValue), false)
+          if (
+            written?.marker === AI_STORE_BRAIN_WRITE_TITLE_MARKER &&
+            written?.reason === 'TITLE_REVIEW_REQUIRED' &&
+            typeof executionOptions.confirmReviewSubmission === 'function'
+          ) {
+            const confirmed = await executionOptions.confirmReviewSubmission({
+              baselineTitle: beforeProduct.content.title,
+              platformProductId: authorization.platformProductId,
+              proposedTitle: change.proposedValue
+            })
+            if (confirmed === true) {
+              written = await win.webContents.executeJavaScript(
+                writeTitleScript(change.proposedValue, { submitForReview: true }),
+                false
+              )
+            }
+          }
           if (!written?.ok || written?.marker !== AI_STORE_BRAIN_WRITE_TITLE_MARKER) {
             result = failed(
               written?.marker === AI_STORE_BRAIN_WRITE_TITLE_MARKER && written?.reason === 'TITLE_REVIEW_REQUIRED'
                 ? 'PLATFORM_REVIEW_REQUIRED'
                 : 'PLATFORM_PAGE_CHANGED'
             )
+          } else if (written.reviewSubmitted === true) {
+            result = pendingReview()
           } else {
             await sleep(1_500)
             await win.loadURL(AI_STORE_BRAIN_VERIFY_URL)
@@ -1283,15 +1313,48 @@ async function executeAuthorizedPlan(manager, rawAuthorization, callbacks = {}) 
     throw storeBrainError('APPROVAL_REQUIRED', '缺少后端授权或验真回调。')
   }
   let consumedAuthorization = null
-  const result = await manager.executeApprovedPlan(rawAuthorization, async authorization => {
-    await callbacks.authorize(authorization)
-    consumedAuthorization = authorization
-  })
+  const result = await manager.executeApprovedPlan(
+    rawAuthorization,
+    async authorization => {
+      await callbacks.authorize(authorization)
+      consumedAuthorization = authorization
+    },
+    { confirmReviewSubmission: callbacks.confirmReviewSubmission }
+  )
   if (!consumedAuthorization) {
     throw storeBrainError('APPROVAL_REQUIRED', '一次性执行授权未核销。')
   }
   await callbacks.verify(consumedAuthorization, result)
   return result
+}
+
+async function verifyPendingReviewOnce(manager, rawInput, verifyReview) {
+  if (
+    !manager ||
+    typeof manager.verify !== 'function' ||
+    typeof manager.readSnapshot !== 'function' ||
+    typeof verifyReview !== 'function'
+  ) {
+    throw new TypeError('AI 店脑平台审核验真回调不完整。')
+  }
+  const executionId = String(rawInput?.executionId || '')
+  const platformProductId = String(rawInput?.platformProductId || '')
+  if (!/^[A-Za-z0-9_-]{8,200}$/.test(executionId) || !/^[A-Za-z0-9_-]{3,200}$/.test(platformProductId)) {
+    throw storeBrainError('INVALID_REQUEST', '平台审核验真参数无效。')
+  }
+  const status = await manager.verify()
+  if (status.state !== 'connected') {
+    throw storeBrainError(
+      status.state === 'risk_control' ? 'RISK_CONTROL_DETECTED' : 'SESSION_EXPIRED',
+      status.statusMessage
+    )
+  }
+  const snapshot = await manager.readSnapshot()
+  const product = snapshot.products.find(item => item.platformProductId === platformProductId)
+  if (!product) {
+    throw storeBrainError('PLATFORM_READ_FAILED', '当前门店重读结果中没有找到审核商品。')
+  }
+  return verifyReview({ executionId, platformProductId, content: product.content })
 }
 
 async function runScheduledExecutionOnce(manager, callbacks = {}) {
@@ -1380,5 +1443,6 @@ module.exports = {
   sanitizeExecutionAuthorization,
   sanitizeReadSnapshotInput,
   sanitizeReadSnapshot,
+  verifyPendingReviewOnce,
   writeTitleScript
 }

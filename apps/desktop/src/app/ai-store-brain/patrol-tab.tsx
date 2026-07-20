@@ -565,6 +565,31 @@ export function PatrolApprovalTab({
     }
   }
 
+  async function verifyPendingReview(execution: PlanExecution) {
+    const plan = plans[execution.planId]
+    const product = products.find(item => item.id === plan?.productId)
+
+    if (!plan || !product || busyId) {
+      return
+    }
+
+    setBusyId(execution.id)
+    setError(null)
+
+    try {
+      const verified = await sessionBridge.verifyPendingReview({
+        executionId: execution.id,
+        platformProductId: product.platformProductId
+      })
+
+      setExecutions(current => ({ ...current, [execution.approvalId]: verified }))
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '平台审核结果重读失败。')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   const pending = approvals.filter(approval => approval.status === 'pending')
 
   return (
@@ -573,7 +598,7 @@ export function PatrolApprovalTab({
         <Codicon name="lock" />
         <AlertTitle>平台写入默认关闭，每个方案都要人工审批</AlertTitle>
         <AlertDescription>
-          当前真实站点适配器只开放单个低风险标题字段；价格、封面、上下架和批量写入仍保持关闭。执行前重验基线，执行后重读线上值。
+          当前真实站点适配器只开放单个低风险标题字段；价格、封面、上下架和批量写入仍保持关闭。若平台要求异步审核，提交前会再次确认；新标题在线验真前不会开放恢复审批。
         </AlertDescription>
       </Alert>
 
@@ -907,6 +932,19 @@ export function PatrolApprovalTab({
                 <p className="mt-2 text-xs text-(--ui-text-tertiary)">
                   {execution.fieldResults.map(item => `${item.field}: ${item.status}`).join(' · ')}
                 </p>
+                {execution.status === 'running' &&
+                  execution.fieldResults.some(item => item.status === 'pending_review') && (
+                    <Button
+                      className="mt-3"
+                      disabled={busyId !== null}
+                      onClick={() => void verifyPendingReview(execution)}
+                      size="sm"
+                      variant="outline"
+                    >
+                      <Codicon name="sync" />
+                      检查平台审核结果
+                    </Button>
+                  )}
                 {['succeeded', 'partial'].includes(execution.status) && (
                   <Button
                     className="mt-3"

@@ -134,7 +134,8 @@ const { installHermesGuestHardening, installSessionPermissionPolicy } = require(
 const {
   createAiStoreBrainSessionManager,
   executeAuthorizedPlan,
-  runScheduledExecutionOnce
+  runScheduledExecutionOnce,
+  verifyPendingReviewOnce
 } = require('./ai-store-brain-session.cjs')
 
 let nodePty = null
@@ -7129,10 +7130,37 @@ ipcMain.handle('hermes:store-brain:session:open-login', () => aiStoreBrainSessio
 ipcMain.handle('hermes:store-brain:session:verify', () => aiStoreBrainSessionManager.verify())
 ipcMain.handle('hermes:store-brain:session:read-snapshot', (_event, input) => aiStoreBrainSessionManager.readSnapshot(input))
 ipcMain.handle('hermes:store-brain:adapter:execute', async (_event, authorization) => {
-  return executeAuthorizedPlan(
-    aiStoreBrainSessionManager,
-    authorization,
-    aiStoreBrainExecutionCallbacks()
+  return executeAuthorizedPlan(aiStoreBrainSessionManager, authorization, {
+    ...aiStoreBrainExecutionCallbacks(),
+    confirmReviewSubmission: async details => {
+      const result = await dialog.showMessageBox(mainWindow, {
+        buttons: ['提交平台审核', '取消执行'],
+        cancelId: 1,
+        defaultId: 1,
+        detail:
+          `商品 ${details.platformProductId}\n` +
+          `原标题：${details.baselineTitle}\n` +
+          `新标题：${details.proposedTitle}\n\n` +
+          '平台审核是异步的。只有新标题在线生效并重新验证后，系统才会创建恢复审批；恢复也可能再次等待平台审核。',
+        message: '确认提交抖音来客平台审核？',
+        noLink: true,
+        type: 'warning'
+      })
+      return result.response === 0
+    }
+  })
+})
+ipcMain.handle('hermes:store-brain:adapter:verify-review', async (_event, input) => {
+  return verifyPendingReviewOnce(aiStoreBrainSessionManager, input, payload =>
+    requestJsonForProfile(
+      'ai-store-brain',
+      `/api/plugins/ai-store-brain/executions/${encodeURIComponent(payload.executionId)}/review-verify`,
+      'POST',
+      {
+        content: payload.content,
+        platformProductId: payload.platformProductId
+      }
+    )
   )
 })
 ipcMain.handle('hermes:store-brain:approval:schedule', async (_event, input) => {

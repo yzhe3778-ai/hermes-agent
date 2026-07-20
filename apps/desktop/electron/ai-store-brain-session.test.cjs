@@ -19,6 +19,7 @@ const {
   parseCookieFile,
   prepareTitleFormScript,
   runScheduledExecutionOnce,
+  verifyPendingReviewOnce,
   writeTitleScript
 } = require('./ai-store-brain-session.cjs')
 
@@ -81,12 +82,15 @@ test('title adapter supports the current stable edit control and multi-step form
   const openScript = openTitleEditorScript('1867699113604123')
   const prepareScript = prepareTitleFormScript()
   const writeScript = writeTitleScript('【双人茶位】成都功夫茶双人套餐｜含果盘')
+  const reviewScript = writeTitleScript('【双人茶位】成都功夫茶双人套餐｜含果盘', { submitForReview: true })
 
   assert.match(openScript, /productId \+ '_edit'/)
   assert.match(prepareScript, /确认已知悉/)
   assert.match(prepareScript, /下一步/)
   assert.match(writeScript, /TITLE_REVIEW_REQUIRED/)
   assert.ok(writeScript.indexOf('TITLE_REVIEW_REQUIRED') < writeScript.indexOf('setter.call'))
+  assert.match(reviewScript, /submitForReview = true/)
+  assert.ok(reviewScript.indexOf('setter.call') < reviewScript.indexOf('action.click'))
 })
 
 function managerFixture(
@@ -120,6 +124,7 @@ function managerFixture(
   const removedCookies = []
   const windowEvents = { closeCount: 0 }
   let snapshotReads = 0
+  let titleWriteCalls = 0
   let titleWritten = false
   let transientCookieSetFailureUsed = false
   const targetSession = {
@@ -191,8 +196,11 @@ function managerFixture(
         }
         if (String(script).includes(AI_STORE_BRAIN_WRITE_TITLE_MARKER)) {
           options.onTitleWrite?.()
-          titleWritten = true
-          return options.writeTitleResult || { marker: AI_STORE_BRAIN_WRITE_TITLE_MARKER, ok: true }
+          const result = options.writeTitleResults?.[titleWriteCalls] ||
+            options.writeTitleResult || { marker: AI_STORE_BRAIN_WRITE_TITLE_MARKER, ok: true }
+          titleWriteCalls += 1
+          titleWritten = result.ok === true
+          return result
         }
         if (!String(script).includes('life-goods-dom-v1')) return probe
         snapshotReads += 1
@@ -584,6 +592,95 @@ test('title execution reports platform review without clicking a direct-save act
   assert.equal(result.fieldResults[0].status, 'failed')
   assert.equal(result.fieldResults[0].errorCode, 'PLATFORM_REVIEW_REQUIRED')
   assert.equal(result.postWriteContent, null)
+})
+
+test('title execution submits async review only after a second explicit confirmation', async () => {
+  const beforeContent = {
+    benefits: [],
+    coverImageUrl: null,
+    description: '下午茶',
+    priceFen: 8800,
+    tags: [],
+    title: '双人下午茶'
+  }
+  const confirmations = []
+  const { manager } = managerFixture(undefined, undefined, {
+    writeTitleResults: [
+      {
+        marker: AI_STORE_BRAIN_WRITE_TITLE_MARKER,
+        ok: false,
+        reason: 'TITLE_REVIEW_REQUIRED'
+      },
+      {
+        marker: AI_STORE_BRAIN_WRITE_TITLE_MARKER,
+        ok: true,
+        reviewSubmitted: true
+      }
+    ]
+  })
+  const result = await manager.executeApprovedPlan(
+    {
+      approvalId: 'approval_review_2',
+      baseline: {
+        content: beforeContent,
+        fingerprint: contentFingerprint(beforeContent),
+        productId: 'product-local-1'
+      },
+      changes: [
+        {
+          field: 'title',
+          proposedValue: '【双人茶位】成都功夫茶双人套餐｜含果盘',
+          rationale: '真实页面审核门禁测试',
+          sourceEvidenceIds: []
+        }
+      ],
+      executionId: 'execution_review_2',
+      expiresAt: new Date(1_700_000_000_000 + 5 * 60 * 1000).toISOString(),
+      idempotencyKey: '3'.repeat(64),
+      platformProductId: 'product-1',
+      token: '4'.repeat(48)
+    },
+    async () => undefined,
+    {
+      confirmReviewSubmission: async details => {
+        confirmations.push(details)
+        return true
+      }
+    }
+  )
+
+  assert.equal(confirmations.length, 1)
+  assert.equal(confirmations[0].baselineTitle, '双人下午茶')
+  assert.equal(confirmations[0].proposedTitle, '【双人茶位】成都功夫茶双人套餐｜含果盘')
+  assert.equal(result.fieldResults[0].status, 'pending_review')
+  assert.equal(result.fieldResults[0].errorCode, null)
+  assert.equal(result.postWriteContent, null)
+})
+
+test('pending platform review verification forwards only the freshly read allowlisted product', async () => {
+  const content = {
+    benefits: [],
+    coverImageUrl: null,
+    description: '下午茶',
+    priceFen: 8800,
+    tags: [],
+    title: '审核后的标题'
+  }
+  const payloads = []
+  const result = await verifyPendingReviewOnce(
+    {
+      readSnapshot: async () => ({ products: [{ content, platformProductId: 'product-1' }] }),
+      verify: async () => ({ state: 'connected' })
+    },
+    { executionId: 'execution_review_3', platformProductId: 'product-1' },
+    async payload => {
+      payloads.push(payload)
+      return { id: payload.executionId, status: 'succeeded' }
+    }
+  )
+
+  assert.equal(result.status, 'succeeded')
+  assert.deepEqual(payloads, [{ content, executionId: 'execution_review_3', platformProductId: 'product-1' }])
 })
 
 test('scheduled runner consumes one leased grant, verifies it and completes the schedule', async () => {

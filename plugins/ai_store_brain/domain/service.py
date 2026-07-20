@@ -2897,6 +2897,10 @@ class StoreBrainService:
                 (workspace_id, execution_id),
             )
             conn.execute(
+                "UPDATE optimization_plans SET status = 'executing', updated_at = ? WHERE workspace_id = ? AND id = ?",
+                (now.isoformat().replace("+00:00", "Z"), workspace_id, plan["id"]),
+            )
+            conn.execute(
                 "UPDATE approvals SET status = 'consumed' WHERE workspace_id = ? AND id = ?",
                 (workspace_id, approval["id"]),
             )
@@ -2941,6 +2945,16 @@ class StoreBrainService:
                 raise StoreBrainServiceError(
                     "EXECUTION_ALREADY_STARTED", "执行授权已使用。", status=409
                 )
+            previous_statuses = {
+                item.get("status")
+                for item in json.loads(execution["field_results_json"])
+            }
+            if "pending_review" in previous_statuses:
+                raise StoreBrainServiceError(
+                    "EXECUTION_ALREADY_STARTED",
+                    "平台审核已经提交，请改用审核结果重读。",
+                    status=409,
+                )
             supplied_digest = hashlib.sha256(authorization_token.encode()).hexdigest()
             if not secrets.compare_digest(
                 supplied_digest, str(approval["token_digest"] or "")
@@ -2965,10 +2979,58 @@ class StoreBrainService:
                     "INVALID_REQUEST", "逐字段执行结果不完整。", status=400
                 )
             statuses = {item.get("status") for item in field_results}
-            if not statuses <= {"succeeded", "failed", "skipped", "unknown"}:
+            if not statuses <= {
+                "pending_review",
+                "succeeded",
+                "failed",
+                "skipped",
+                "unknown",
+            }:
                 raise StoreBrainServiceError(
                     "INVALID_REQUEST", "逐字段执行状态不受支持。", status=400
                 )
+            if "pending_review" in statuses:
+                if statuses != {"pending_review"} or result.get("post_write_content"):
+                    raise StoreBrainServiceError(
+                        "INVALID_REQUEST",
+                        "平台审核中的字段不能混入终态或线上结果。",
+                        status=400,
+                    )
+                submitted_at = now.isoformat().replace("+00:00", "Z")
+                conn.execute(
+                    """
+                    UPDATE plan_executions
+                    SET status = 'running', field_results_json = ?,
+                        post_write_content_json = NULL, completed_at = NULL
+                    WHERE workspace_id = ? AND id = ?
+                    """,
+                    (
+                        json.dumps(field_results, ensure_ascii=False, sort_keys=True),
+                        workspace_id,
+                        execution_id,
+                    ),
+                )
+                conn.execute(
+                    "UPDATE optimization_plans SET status = 'executing', updated_at = ? WHERE workspace_id = ? AND id = ?",
+                    (submitted_at, workspace_id, plan["id"]),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_events(
+                        id, workspace_id, action, entity_type, entity_id,
+                        outcome, summary, created_at
+                    ) VALUES (?, ?, 'execution.review_submitted', 'plan_execution', ?, 'unknown', ?, ?)
+                    """,
+                    (
+                        f"audit_{uuid.uuid4().hex}",
+                        workspace_id,
+                        execution_id,
+                        "标题变更已提交平台异步审核；审核通过前禁止创建回滚。",
+                        submitted_at,
+                    ),
+                )
+                updated = self._execution_row(conn, workspace_id, execution_id)
+                return self._execution_to_dict(updated)
             final_status = (
                 "succeeded"
                 if statuses == {"succeeded"}
@@ -3306,6 +3368,190 @@ class StoreBrainService:
             created = self._plan_row(conn, workspace_id, plan_id)
         return self._plan_to_dict(created)
 
+    def _complete_execution_from_verified_content(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        workspace_id: str,
+        execution_id: str,
+        plan: sqlite3.Row,
+        changes: list[dict[str, Any]],
+        content: dict[str, Any],
+        now: str,
+        audit_action: str,
+        audit_summary: str,
+    ) -> sqlite3.Row:
+        field_results = [
+            {
+                "error_code": None,
+                "field": item["field"],
+                "status": "succeeded",
+                "verified_at": now,
+            }
+            for item in changes
+        ]
+        fingerprint = _content_fingerprint(content)
+        conn.execute(
+            """
+            UPDATE plan_executions
+            SET status = 'succeeded', field_results_json = ?,
+                post_write_content_json = ?, completed_at = ?
+            WHERE workspace_id = ? AND id = ?
+            """,
+            (
+                json.dumps(field_results, ensure_ascii=False, sort_keys=True),
+                json.dumps(content, ensure_ascii=False, sort_keys=True),
+                now,
+                workspace_id,
+                execution_id,
+            ),
+        )
+        conn.execute(
+            "UPDATE optimization_plans SET status = 'executed', updated_at = ? WHERE workspace_id = ? AND id = ?",
+            (now, workspace_id, plan["id"]),
+        )
+        conn.execute(
+            """
+            UPDATE products SET title = ?, description = ?, cover_image_url = ?,
+                tags_json = ?, benefits_json = ?, price_fen = ?,
+                content_fingerprint = ?, freshness_at = ?, updated_at = ?
+            WHERE workspace_id = ? AND id = ?
+            """,
+            (
+                content["title"],
+                content["description"],
+                content.get("coverImageUrl"),
+                json.dumps(content["tags"], ensure_ascii=False),
+                json.dumps(content["benefits"], ensure_ascii=False),
+                content["priceFen"],
+                fingerprint,
+                now,
+                now,
+                workspace_id,
+                plan["product_id"],
+            ),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO product_versions(
+                id, workspace_id, product_id, fingerprint, content_json, captured_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"version_{uuid.uuid4().hex}",
+                workspace_id,
+                plan["product_id"],
+                fingerprint,
+                json.dumps(content, ensure_ascii=False, sort_keys=True),
+                now,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO audit_events(
+                id, workspace_id, action, entity_type, entity_id,
+                outcome, summary, created_at
+            ) VALUES (?, ?, ?, 'plan_execution', ?, 'success', ?, ?)
+            """,
+            (
+                f"audit_{uuid.uuid4().hex}",
+                workspace_id,
+                audit_action,
+                execution_id,
+                audit_summary,
+                now,
+            ),
+        )
+        return self._execution_row(conn, workspace_id, execution_id)
+
+    def verify_platform_review_execution(
+        self,
+        workspace_id: str,
+        execution_id: str,
+        *,
+        platform_product_id: str,
+        content: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Resolve an async platform review only from a fresh allowlisted read."""
+        self.initialize()
+        now = _iso_now()
+        content_keys = {
+            "benefits": "benefits",
+            "cover": "coverImageUrl",
+            "description": "description",
+            "price": "priceFen",
+            "tags": "tags",
+            "title": "title",
+        }
+        with self.database.transaction() as conn:
+            execution = self._execution_row(conn, workspace_id, execution_id)
+            field_results = json.loads(execution["field_results_json"])
+            if execution["status"] != "running" or {
+                item.get("status") for item in field_results
+            } != {"pending_review"}:
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION",
+                    "当前执行没有待验真的平台审核。",
+                    status=409,
+                )
+            plan = self._plan_row(conn, workspace_id, execution["plan_id"])
+            product = conn.execute(
+                "SELECT * FROM products WHERE workspace_id = ? AND id = ?",
+                (workspace_id, plan["product_id"]),
+            ).fetchone()
+            if product is None or product["platform_product_id"] != platform_product_id:
+                raise StoreBrainServiceError(
+                    "INVALID_REQUEST", "重读商品与平台审核任务不匹配。", status=400
+                )
+            changes = json.loads(plan["changes_json"])
+            proposed_matches = all(
+                content.get(content_keys[item["field"]]) == item["proposed_value"]
+                for item in changes
+            )
+            if proposed_matches:
+                updated = self._complete_execution_from_verified_content(
+                    conn,
+                    workspace_id=workspace_id,
+                    execution_id=execution_id,
+                    plan=plan,
+                    changes=changes,
+                    content=content,
+                    now=now,
+                    audit_action="execution.review_verified",
+                    audit_summary="平台审核结果已通过专用会话重读并逐字段验证。",
+                )
+                return self._execution_to_dict(updated)
+
+            baseline = json.loads(plan["baseline_content_json"])
+            baseline_matches = all(
+                content.get(content_keys[item["field"]])
+                == baseline.get(content_keys[item["field"]])
+                for item in changes
+            )
+            if not baseline_matches:
+                raise StoreBrainServiceError(
+                    "BASELINE_CONFLICT",
+                    "平台当前值既不是审核前基线，也不是已批准的新值，请人工核对。",
+                    status=409,
+                )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'execution.review_check', 'plan_execution', ?, 'unknown', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    execution_id,
+                    "平台仍显示审核前基线，继续等待；未创建回滚审批。",
+                    now,
+                ),
+            )
+            updated = self._execution_row(conn, workspace_id, execution_id)
+        return self._execution_to_dict(updated)
+
     def verify_manual_execution(
         self,
         workspace_id: str,
@@ -3352,87 +3598,17 @@ class StoreBrainService:
                     f"线上重读仍未匹配已批准字段：{', '.join(mismatched)}。",
                     status=409,
                 )
-            field_results = [
-                {
-                    "error_code": None,
-                    "field": item["field"],
-                    "status": "succeeded",
-                    "verified_at": now,
-                }
-                for item in changes
-            ]
-            fingerprint = _content_fingerprint(content)
-            conn.execute(
-                """
-                UPDATE plan_executions
-                SET status = 'succeeded', field_results_json = ?,
-                    post_write_content_json = ?, completed_at = ?
-                WHERE workspace_id = ? AND id = ?
-                """,
-                (
-                    json.dumps(field_results, ensure_ascii=False, sort_keys=True),
-                    json.dumps(content, ensure_ascii=False, sort_keys=True),
-                    now,
-                    workspace_id,
-                    execution_id,
-                ),
+            updated = self._complete_execution_from_verified_content(
+                conn,
+                workspace_id=workspace_id,
+                execution_id=execution_id,
+                plan=plan,
+                changes=changes,
+                content=content,
+                now=now,
+                audit_action="execution.manual_verify",
+                audit_summary="人工处理后已通过专用会话重新读取并逐字段验证。",
             )
-            conn.execute(
-                "UPDATE optimization_plans SET status = 'executed', updated_at = ? WHERE workspace_id = ? AND id = ?",
-                (now, workspace_id, plan["id"]),
-            )
-            conn.execute(
-                """
-                UPDATE products SET title = ?, description = ?, cover_image_url = ?,
-                    tags_json = ?, benefits_json = ?, price_fen = ?,
-                    content_fingerprint = ?, freshness_at = ?, updated_at = ?
-                WHERE workspace_id = ? AND id = ?
-                """,
-                (
-                    content["title"],
-                    content["description"],
-                    content.get("coverImageUrl"),
-                    json.dumps(content["tags"], ensure_ascii=False),
-                    json.dumps(content["benefits"], ensure_ascii=False),
-                    content["priceFen"],
-                    fingerprint,
-                    now,
-                    now,
-                    workspace_id,
-                    plan["product_id"],
-                ),
-            )
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO product_versions(
-                    id, workspace_id, product_id, fingerprint, content_json, captured_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    f"version_{uuid.uuid4().hex}",
-                    workspace_id,
-                    plan["product_id"],
-                    fingerprint,
-                    json.dumps(content, ensure_ascii=False, sort_keys=True),
-                    now,
-                ),
-            )
-            conn.execute(
-                """
-                INSERT INTO audit_events(
-                    id, workspace_id, action, entity_type, entity_id,
-                    outcome, summary, created_at
-                ) VALUES (?, ?, 'execution.manual_verify', 'plan_execution', ?, 'success', ?, ?)
-                """,
-                (
-                    f"audit_{uuid.uuid4().hex}",
-                    workspace_id,
-                    execution_id,
-                    "人工处理后已通过专用会话重新读取并逐字段验证。",
-                    now,
-                ),
-            )
-            updated = self._execution_row(conn, workspace_id, execution_id)
         return self._execution_to_dict(updated)
 
     def get_patrol_schedule(

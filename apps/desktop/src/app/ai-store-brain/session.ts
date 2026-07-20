@@ -15,6 +15,7 @@ export const desktopStoreBrainSessionBridge: StoreBrainSessionBridge = {
   commitCookieImport: importId => sessionBridge().commitCookieImport(importId),
   disconnect: () => sessionBridge().disconnect(),
   executeApprovedPlan: authorization => sessionBridge().executeApprovedPlan(authorization),
+  verifyPendingReview: input => sessionBridge().verifyPendingReview(input),
   openLogin: () => sessionBridge().openLogin(),
   readSnapshot: input => sessionBridge().readSnapshot(input),
   scheduleApprovedPlan: input => sessionBridge().scheduleApprovedPlan(input),
