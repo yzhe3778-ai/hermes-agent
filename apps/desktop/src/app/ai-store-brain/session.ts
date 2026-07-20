@@ -1,0 +1,22 @@
+import type { StoreBrainSessionBridge } from '@hermes/shared'
+
+function sessionBridge(): Window['hermesDesktop']['storeBrain'] {
+  const bridge = window.hermesDesktop?.storeBrain
+
+  if (!bridge) {
+    throw new Error('当前 Hermes Desktop 版本不支持 AI 店脑登录会话。')
+  }
+
+  return bridge
+}
+
+export const desktopStoreBrainSessionBridge: StoreBrainSessionBridge = {
+  cancelCookieImport: importId => sessionBridge().cancelCookieImport(importId),
+  commitCookieImport: importId => sessionBridge().commitCookieImport(importId),
+  disconnect: () => sessionBridge().disconnect(),
+  openLogin: () => sessionBridge().openLogin(),
+  readSnapshot: () => sessionBridge().readSnapshot(),
+  selectCookieFile: () => sessionBridge().selectCookieFile(),
+  status: () => sessionBridge().status(),
+  verify: () => sessionBridge().verify()
+}

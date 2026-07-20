@@ -102,6 +102,23 @@ describe('BrowserPane', () => {
     )
   })
 
+  it('reuses the AI 店脑 login partition in its dedicated Agent profile', () => {
+    $activeGatewayProfile.set('ai-store-brain')
+    setBrowserSessionState('session-1', { url: 'https://life.douyin.com/p/goods-list' })
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    const firstWebview = document.querySelector('webview')
+
+    expect(firstWebview?.getAttribute('partition')).toBe('persist:hermes-browser-ai-store-brain')
+
+    act(() => $activeSessionId.set('session-2'))
+
+    expect(document.querySelector('webview')).not.toBe(firstWebview)
+    expect(document.querySelector('webview')?.getAttribute('partition')).toBe(
+      'persist:hermes-browser-ai-store-brain'
+    )
+  })
+
   it('routes Gmail into one shared partition without sharing ordinary sites', () => {
     setBrowserSessionState('session-1', { url: 'https://example.com/' })
     render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)

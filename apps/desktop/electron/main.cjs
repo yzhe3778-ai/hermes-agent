@@ -131,6 +131,7 @@ const {
   resolveTimeoutMs
 } = require('./hardening.cjs')
 const { installHermesGuestHardening, installSessionPermissionPolicy } = require('./browser-session-policy.cjs')
+const { createAiStoreBrainSessionManager } = require('./ai-store-brain-session.cjs')
 
 let nodePty = null
 let nodePtyDir = null
@@ -812,6 +813,13 @@ function registerMediaProtocol() {
 }
 
 let mainWindow = null
+const aiStoreBrainSessionManager = createAiStoreBrainSessionManager({
+  BrowserWindow,
+  dialog,
+  getParentWindow: () => mainWindow,
+  installSessionPermissionPolicy,
+  session
+})
 let hermesProcess = null
 let connectionPromise = null
 // Additional per-profile backends, keyed by profile name. The PRIMARY backend
@@ -7007,6 +7015,19 @@ ipcMain.handle('hermes:browser:goForward', (event, sessionId) => {
   const key = optionalBrowserSessionKey(sessionId)
   event.sender.send('hermes:browser:drive', { action: 'goForward', ...(key ? { sessionId: key } : {}) })
 })
+
+ipcMain.handle('hermes:store-brain:session:status', () => aiStoreBrainSessionManager.status())
+ipcMain.handle('hermes:store-brain:session:open-login', () => aiStoreBrainSessionManager.openLogin())
+ipcMain.handle('hermes:store-brain:session:verify', () => aiStoreBrainSessionManager.verify())
+ipcMain.handle('hermes:store-brain:session:read-snapshot', () => aiStoreBrainSessionManager.readSnapshot())
+ipcMain.handle('hermes:store-brain:session:disconnect', () => aiStoreBrainSessionManager.disconnect())
+ipcMain.handle('hermes:store-brain:cookies:select', () => aiStoreBrainSessionManager.selectCookieFile())
+ipcMain.handle('hermes:store-brain:cookies:commit', (_event, importId) =>
+  aiStoreBrainSessionManager.commitCookieImport(importId)
+)
+ipcMain.handle('hermes:store-brain:cookies:cancel', (_event, importId) =>
+  aiStoreBrainSessionManager.cancelCookieImport(importId)
+)
 
 ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
   if (!(await openPreviewInBrowser(url))) {

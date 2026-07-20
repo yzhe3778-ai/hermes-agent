@@ -45,6 +45,16 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     get: () => ipcRenderer.invoke('hermes:profile:get'),
     set: name => ipcRenderer.invoke('hermes:profile:set', name)
   },
+  storeBrain: {
+    cancelCookieImport: importId => ipcRenderer.invoke('hermes:store-brain:cookies:cancel', importId),
+    commitCookieImport: importId => ipcRenderer.invoke('hermes:store-brain:cookies:commit', importId),
+    disconnect: () => ipcRenderer.invoke('hermes:store-brain:session:disconnect'),
+    openLogin: () => ipcRenderer.invoke('hermes:store-brain:session:open-login'),
+    readSnapshot: () => ipcRenderer.invoke('hermes:store-brain:session:read-snapshot'),
+    selectCookieFile: () => ipcRenderer.invoke('hermes:store-brain:cookies:select'),
+    status: () => ipcRenderer.invoke('hermes:store-brain:session:status'),
+    verify: () => ipcRenderer.invoke('hermes:store-brain:session:verify')
+  },
   api: request => ipcRenderer.invoke('hermes:api', request),
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),

@@ -20,3 +20,4 @@ export {
   type WebSocketAuthParam
 } from './websocket-url'
 export * from './douyin-lead'
+export * from './ai-store-brain'

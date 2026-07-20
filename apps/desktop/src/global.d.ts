@@ -1,3 +1,5 @@
+import type { CookieImportPreview, StoreBrainConnectionStatus, StoreBrainReadSnapshot } from '@hermes/shared'
+
 import type {
   PetOverlayBounds,
   PetOverlayControl,
@@ -61,6 +63,16 @@ declare global {
         // backend under the new HERMES_HOME (reloads the window). Pass null to
         // clear the preference.
         set: (name: string | null) => Promise<DesktopActiveProfile>
+      }
+      storeBrain: {
+        cancelCookieImport: (importId: string) => Promise<boolean>
+        commitCookieImport: (importId: string) => Promise<StoreBrainConnectionStatus>
+        disconnect: () => Promise<StoreBrainConnectionStatus>
+        openLogin: () => Promise<StoreBrainConnectionStatus>
+        readSnapshot: () => Promise<StoreBrainReadSnapshot>
+        selectCookieFile: () => Promise<CookieImportPreview | null>
+        status: () => Promise<StoreBrainConnectionStatus>
+        verify: () => Promise<StoreBrainConnectionStatus>
       }
       api: <T>(request: HermesApiRequest) => Promise<T>
       notify: (payload: HermesNotification) => Promise<boolean>

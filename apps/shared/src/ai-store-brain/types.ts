@@ -1,0 +1,435 @@
+export type StoreBrainIsoDateTime = string
+export type EntityId = string
+
+export interface StoreBrainCursorPage<T> {
+  items: T[]
+  nextCursor: null | string
+}
+
+export interface StoreBrainCursorPagination {
+  cursor?: string
+  limit: number
+}
+
+export interface TimeRange {
+  from: StoreBrainIsoDateTime
+  to: StoreBrainIsoDateTime
+  timezone: string
+}
+
+export interface EvidenceRef {
+  capturedAt: StoreBrainIsoDateTime
+  id: EntityId
+  label: string
+  source: 'douyin_life' | 'public_peer_source' | 'derived_metric' | 'operator_input'
+}
+
+export type StoreBrainConnectionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'expired'
+  | 'risk_control'
+  | 'error'
+
+export interface StoreBrainAccount {
+  displayName: string
+  id: EntityId
+  maskedIdentity: null | string
+}
+
+export interface StoreSummary {
+  accountId: EntityId
+  city: null | string
+  id: EntityId
+  name: string
+  status: 'active' | 'inactive' | 'unknown'
+}
+
+export interface StoreBrainCapabilitySet {
+  canReadBusinessMetrics: boolean
+  canReadProducts: boolean
+  canWriteBenefits: boolean
+  canWriteDescription: boolean
+  canWriteImages: boolean
+  canWritePrice: boolean
+  canWriteTags: boolean
+  canWriteTitle: boolean
+}
+
+export interface StoreBrainConnectionStatus {
+  account: null | StoreBrainAccount
+  capabilities: StoreBrainCapabilitySet
+  connectedAt: null | StoreBrainIsoDateTime
+  lastVerifiedAt: null | StoreBrainIsoDateTime
+  selectedStore: null | StoreSummary
+  state: StoreBrainConnectionState
+  statusMessage: string
+}
+
+export interface CookieImportSummary {
+  acceptedCount: number
+  domainCount: number
+  earliestExpiryAt: null | StoreBrainIsoDateTime
+  rejectedCount: number
+  sourceFormat: 'netscape' | 'json'
+}
+
+export interface CookieImportPreview extends CookieImportSummary {
+  importId: string
+}
+
+export type SyncResource = 'account' | 'stores' | 'products' | 'business_metrics'
+export type SyncRunStatus = 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled'
+
+export interface SyncResourceResult {
+  errorCode: null | string
+  errorMessage: null | string
+  recordsRead: number
+  recordsWritten: number
+  resource: SyncResource
+  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
+}
+
+export interface SyncRun {
+  completedAt: null | StoreBrainIsoDateTime
+  createdAt: StoreBrainIsoDateTime
+  cursor: null | string
+  id: EntityId
+  range: TimeRange
+  resources: SyncResourceResult[]
+  startedAt: null | StoreBrainIsoDateTime
+  status: SyncRunStatus
+  storeId: EntityId
+}
+
+export interface StartSyncInput {
+  range: TimeRange
+  resources?: SyncResource[]
+  storeId: EntityId
+}
+
+export type ProductLifecycleStatus = 'active' | 'inactive' | 'sold_out' | 'reviewing' | 'unknown'
+
+export interface ProductContent {
+  benefits: string[]
+  coverImageUrl: null | string
+  description: string
+  priceFen: number
+  tags: string[]
+  title: string
+}
+
+export interface ProductMetricSnapshot {
+  conversionRate: null | number
+  grossMerchandiseValueFen: null | number
+  impressions: null | number
+  orders: null | number
+  range: TimeRange
+  refunds: null | number
+  unitPriceFen: null | number
+  visitors: null | number
+}
+
+export interface ProductSummary {
+  content: ProductContent
+  freshnessAt: StoreBrainIsoDateTime
+  id: EntityId
+  metrics: ProductMetricSnapshot
+  platformDisplayedSales: null | number
+  platformProductId: string
+  status: ProductLifecycleStatus
+  storeId: EntityId
+  updatedAt: StoreBrainIsoDateTime
+}
+
+export interface StoreBrainReadProduct {
+  content: ProductContent
+  platformDisplayedSales: null | number
+  platformProductId: string
+  status: ProductLifecycleStatus
+  storeId: EntityId
+}
+
+export interface StoreBrainReadSnapshot {
+  account: StoreBrainAccount
+  capturedAt: StoreBrainIsoDateTime
+  metrics: ProductMetricSnapshot[]
+  products: StoreBrainReadProduct[]
+  selectedStoreId: EntityId
+  stores: StoreSummary[]
+}
+
+export interface ListProductsInput extends StoreBrainCursorPagination {
+  freshness?: 'fresh' | 'stale'
+  query?: string
+  sort?: 'gmv_desc' | 'orders_desc' | 'updated_desc' | 'opportunity_desc'
+  status?: ProductLifecycleStatus
+  storeId: EntityId
+}
+
+export interface KpiValue {
+  changeRate: null | number
+  completeness: 'complete' | 'partial' | 'unavailable'
+  evidenceIds: EntityId[]
+  value: null | number
+}
+
+export interface StoreOverview {
+  freshnessAt: StoreBrainIsoDateTime
+  grossMerchandiseValueFen: KpiValue
+  orders: KpiValue
+  range: TimeRange
+  storeId: EntityId
+  unitPriceFen: KpiValue
+  visitors: KpiValue
+}
+
+export type DiagnosisSeverity = 'info' | 'opportunity' | 'warning' | 'critical'
+export type DiagnosisDimension = 'cover' | 'title' | 'description' | 'tags' | 'price' | 'benefits' | 'funnel'
+
+export interface ProductDiagnosis {
+  createdAt: StoreBrainIsoDateTime
+  dimension: DiagnosisDimension
+  evidence: EvidenceRef[]
+  id: EntityId
+  opportunityScore: number
+  productId: EntityId
+  rationale: string
+  recommendation: string
+  severity: DiagnosisSeverity
+}
+
+export interface PeerSample {
+  capturedAt: StoreBrainIsoDateTime
+  city: null | string
+  distanceMeters: null | number
+  id: EntityId
+  priceFen: null | number
+  qualityScore: number
+  sourceLabel: string
+  sourceUrl: string
+  storeName: string
+  summary: string
+  tags: string[]
+  title: string
+}
+
+export interface ListPeerSamplesInput extends StoreBrainCursorPagination {
+  category?: string
+  city?: string
+  maxDistanceMeters?: number
+  maxPriceFen?: number
+  minPriceFen?: number
+  productId: EntityId
+  query?: string
+}
+
+export interface PeerGroup {
+  createdAt: StoreBrainIsoDateTime
+  id: EntityId
+  name: string
+  productId: EntityId
+  sampleIds: EntityId[]
+  updatedAt: StoreBrainIsoDateTime
+}
+
+export interface SavePeerGroupInput {
+  name: string
+  productId: EntityId
+  sampleIds: EntityId[]
+}
+
+export type OptimizationField = 'cover' | 'title' | 'description' | 'tags' | 'price' | 'benefits'
+export type OptimizationPlanStatus =
+  | 'draft'
+  | 'validating'
+  | 'needs_revision'
+  | 'ready_for_approval'
+  | 'pending_approval'
+  | 'approved'
+  | 'executing'
+  | 'executed'
+  | 'partially_failed'
+  | 'rejected'
+  | 'superseded'
+
+export interface FieldChange {
+  field: OptimizationField
+  proposedValue: unknown
+  rationale: string
+  sourceEvidenceIds: EntityId[]
+}
+
+export interface OptimizationBaseline {
+  capturedAt: StoreBrainIsoDateTime
+  content: ProductContent
+  fingerprint: string
+  productId: EntityId
+}
+
+export interface OptimizationPlan {
+  baseline: OptimizationBaseline
+  changes: FieldChange[]
+  createdAt: StoreBrainIsoDateTime
+  id: EntityId
+  peerGroupId: null | EntityId
+  productId: EntityId
+  status: OptimizationPlanStatus
+  updatedAt: StoreBrainIsoDateTime
+  validation: ValidationFinding[]
+}
+
+export interface CreateOptimizationPlanInput {
+  diagnosisIds: EntityId[]
+  fields: OptimizationField[]
+  peerGroupId?: EntityId
+  productId: EntityId
+}
+
+export interface UpdateOptimizationPlanInput {
+  changes: FieldChange[]
+  expectedUpdatedAt: StoreBrainIsoDateTime
+}
+
+export interface ValidationFinding {
+  code: string
+  field: null | OptimizationField
+  message: string
+  severity: 'error' | 'warning' | 'info'
+}
+
+export type GeneratedAssetTaskStatus = 'queued' | 'submitted' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+
+export interface GeneratedAssetTask {
+  completedAt: null | StoreBrainIsoDateTime
+  costFen: null | number
+  createdAt: StoreBrainIsoDateTime
+  id: EntityId
+  modelRef: string
+  outputAssetIds: EntityId[]
+  planId: EntityId
+  provider: 'dreamina_cli'
+  status: GeneratedAssetTaskStatus
+  submitId: null | string
+}
+
+export interface CreateGeneratedAssetTaskInput {
+  aspectRatio: string
+  count: number
+  modelRef?: string
+  planId: EntityId
+  prompt: string
+  referenceAssetIds: EntityId[]
+}
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'consumed'
+
+export interface Approval {
+  approvedAt: null | StoreBrainIsoDateTime
+  createdAt: StoreBrainIsoDateTime
+  expiresAt: StoreBrainIsoDateTime
+  id: EntityId
+  planId: EntityId
+  reviewerNote: null | string
+  status: ApprovalStatus
+}
+
+export interface ReviewApprovalInput {
+  expectedPlanFingerprint: string
+  note?: string
+}
+
+export type FieldExecutionStatus = 'pending' | 'succeeded' | 'failed' | 'skipped' | 'unknown'
+
+export interface FieldExecutionResult {
+  errorCode: null | string
+  field: OptimizationField
+  status: FieldExecutionStatus
+  verifiedAt: null | StoreBrainIsoDateTime
+}
+
+export interface PlanExecution {
+  approvalId: EntityId
+  baselineFingerprint: string
+  completedAt: null | StoreBrainIsoDateTime
+  createdAt: StoreBrainIsoDateTime
+  fieldResults: FieldExecutionResult[]
+  id: EntityId
+  planId: EntityId
+  rollbackOfExecutionId: null | EntityId
+  status: 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'verification_unknown'
+}
+
+export interface PatrolSchedule {
+  cronExpression: string
+  enabled: boolean
+  id: EntityId
+  lastRunAt: null | StoreBrainIsoDateTime
+  nextRunAt: null | StoreBrainIsoDateTime
+  storeId: EntityId
+  timezone: string
+}
+
+export interface UpdatePatrolScheduleInput {
+  cronExpression: string
+  enabled: boolean
+  timezone: string
+}
+
+export interface PatrolRun {
+  completedAt: null | StoreBrainIsoDateTime
+  createdAt: StoreBrainIsoDateTime
+  diagnosesCreated: number
+  id: EntityId
+  scheduleId: EntityId
+  status: 'queued' | 'running' | 'succeeded' | 'partial' | 'failed'
+}
+
+export interface StoreExperiment {
+  createdAt: StoreBrainIsoDateTime
+  endsAt: null | StoreBrainIsoDateTime
+  id: EntityId
+  metric: 'gmv' | 'orders' | 'conversion_rate' | 'unit_price'
+  planId: EntityId
+  startsAt: StoreBrainIsoDateTime
+  status: 'draft' | 'running' | 'completed' | 'cancelled'
+}
+
+export interface StoreBrainAuditEvent {
+  action: string
+  actorLabel: string
+  correlationId: null | string
+  createdAt: StoreBrainIsoDateTime
+  entityId: EntityId
+  entityType: string
+  id: EntityId
+  outcome: 'success' | 'failure' | 'unknown'
+  summary: string
+}
+
+export interface ListAuditEventsInput extends StoreBrainCursorPagination {
+  entityId?: EntityId
+  entityType?: string
+  outcome?: StoreBrainAuditEvent['outcome']
+  range?: TimeRange
+}
+
+export interface StoreBrainHealth {
+  connection: 'ready' | 'blocked' | 'degraded'
+  database: 'ready' | 'blocked' | 'degraded'
+  dreamina: 'ready' | 'blocked' | 'degraded'
+  overall: 'ready' | 'blocked' | 'degraded'
+  version: string
+}
+
+export interface StoreBrainSessionBridge {
+  cancelCookieImport(importId: string): Promise<boolean>
+  commitCookieImport(importId: string): Promise<StoreBrainConnectionStatus>
+  disconnect(): Promise<StoreBrainConnectionStatus>
+  openLogin(): Promise<StoreBrainConnectionStatus>
+  readSnapshot(): Promise<StoreBrainReadSnapshot>
+  selectCookieFile(): Promise<null | CookieImportPreview>
+  status(): Promise<StoreBrainConnectionStatus>
+  verify(): Promise<StoreBrainConnectionStatus>
+}

@@ -175,6 +175,8 @@ const TITLEBAR_GROUP_ID = 'browser'
 const BROWSER_PARTITION_PREFIX = 'persist:hermes-browser'
 const DOUYIN_LEAD_PROFILE_ID = 'douyin-lead-agent'
 const DOUYIN_OPERATOR_PARTITION = `${BROWSER_PARTITION_PREFIX}-douyin-operator`
+const AI_STORE_BRAIN_PROFILE_ID = 'ai-store-brain'
+const AI_STORE_BRAIN_PARTITION = `${BROWSER_PARTITION_PREFIX}-ai-store-brain`
 const GMAIL_SHARED_PARTITION = `${BROWSER_PARTITION_PREFIX}-gmail`
 const GMAIL_URL = 'https://mail.google.com/'
 
@@ -389,7 +391,9 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
       ? GMAIL_SHARED_PARTITION
       : normalizeProfileKey(activeGatewayProfile) === DOUYIN_LEAD_PROFILE_ID
         ? DOUYIN_OPERATOR_PARTITION
-        : profilePartitionResolution.partition
+        : normalizeProfileKey(activeGatewayProfile) === AI_STORE_BRAIN_PROFILE_ID
+          ? AI_STORE_BRAIN_PARTITION
+          : profilePartitionResolution.partition
 
   const sharedGmailBrowser = partition === GMAIL_SHARED_PARTITION
   const nextProfileSeeds = profilePartitionResolution.nextProfileSeeds
@@ -436,7 +440,9 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
           ? GMAIL_SHARED_PARTITION
           : normalizeProfileKey(activeGatewayProfile) === DOUYIN_LEAD_PROFILE_ID
             ? DOUYIN_OPERATOR_PARTITION
-            : profilePartitionResolution.partition
+            : normalizeProfileKey(activeGatewayProfile) === AI_STORE_BRAIN_PROFILE_ID
+              ? AI_STORE_BRAIN_PARTITION
+              : profilePartitionResolution.partition
 
       if (webviewPartitionRef.current === targetPartition) {
         navigateWebview(webviewRef.current, url, webviewDomReadyRef.current)

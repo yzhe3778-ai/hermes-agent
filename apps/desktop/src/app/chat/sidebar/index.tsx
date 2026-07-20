@@ -97,6 +97,7 @@ import {
 
 import {
   AI_EMPLOYEES_ROUTE,
+  AI_STORE_BRAIN_ROUTE,
   type AppView,
   ARTIFACTS_ROUTE,
   DOUYIN_LEAD_AGENT_ROUTE,
@@ -171,6 +172,12 @@ const SIDEBAR_NAV: SidebarNavItem[] = [
     label: '抖音获客',
     icon: props => <Codicon name="comment-discussion" {...props} />,
     route: DOUYIN_LEAD_AGENT_ROUTE
+  },
+  {
+    id: 'ai-store-brain',
+    label: 'AI 店脑',
+    icon: props => <Codicon name="lightbulb-autofix" {...props} />,
+    route: AI_STORE_BRAIN_ROUTE
   },
   {
     id: 'video-studio',
@@ -1090,6 +1097,7 @@ export function ChatSidebar({
                   (item.id === 'ai-employees' && currentView === 'ai-employees') ||
                   (item.id === 'lead-agent' && currentView === 'lead-agent') ||
                   (item.id === 'douyin-lead-agent' && currentView === 'douyin-lead-agent') ||
+                  (item.id === 'ai-store-brain' && currentView === 'ai-store-brain') ||
                   (item.id === 'video-studio' && currentView === 'video-studio')
 
                 const isNewSession = item.id === 'new-session'

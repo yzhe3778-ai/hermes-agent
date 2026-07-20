@@ -148,6 +148,9 @@ const LeadAgentView = lazy(async () => ({ default: (await import('./lead-agent')
 const DouyinLeadAgentView = lazy(async () => ({
   default: (await import('./douyin-lead-agent')).DouyinLeadAgentView
 }))
+const AiStoreBrainView = lazy(async () => ({
+  default: (await import('./ai-store-brain')).AiStoreBrainView
+}))
 
 // Latest cron-job sessions surfaced in the collapsed "Cron jobs" section. The
 // Cron sessions are written by a background scheduler tick (the desktop
@@ -1277,6 +1280,14 @@ export function DesktopController() {
               </Suspense>
             }
             path="douyin-lead-agent"
+          />
+          <Route
+            element={
+              <Suspense fallback={null}>
+                <AiStoreBrainView />
+              </Suspense>
+            }
+            path="ai-store-brain"
           />
           <Route element={null} path="cron" />
           <Route element={null} path="profiles" />
