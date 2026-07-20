@@ -34,6 +34,35 @@ def snapshot_with_metric(
     return payload
 
 
+def snapshot_with_store_metric() -> dict:
+    payload = snapshot_payload()
+    payload["businessMetricsStatus"] = {"errorCode": None, "state": "available"}
+    payload["storeMetrics"] = [
+        {
+            "grossMerchandiseValueChangeRate": 0.6038,
+            "grossMerchandiseValueFen": 83_780,
+            "orders": 11,
+            "ordersChangeRate": -0.2667,
+            "platformUpdatedLabel": "体验数据 16:23 更新",
+            "range": {
+                "from": "2026-07-13T00:00:00Z",
+                "to": "2026-07-20T00:00:00Z",
+                "timezone": "Asia/Shanghai",
+            },
+            "refundAmountChangeRate": 40.9681,
+            "refundAmountFen": 78_900,
+            "sourceRangeLabel": "last_7_days",
+            "storeId": "store-1",
+            "verifiedAmountChangeRate": -0.9193,
+            "verifiedAmountFen": 1_880,
+            "verifiedOrders": 1,
+            "verifiedOrdersChangeRate": -0.8333,
+            "visitors": None,
+        }
+    ]
+    return payload
+
+
 def ingest(client: TestClient, payload: dict, *, include_metrics: bool = True) -> dict:
     run = create_sync(client, include_metrics=include_metrics)
     response = client.post(
@@ -84,6 +113,61 @@ def test_authorized_metrics_keep_their_range_and_drive_explainable_kpis(
     assert overview["unitPriceFen"]["value"] == 8_800
     assert overview["visitors"]["value"] == 10
     assert len(overview["orders"]["evidenceIds"]) == 1
+
+
+def test_store_aggregate_metrics_drive_complete_platform_kpis(
+    client: TestClient,
+) -> None:
+    result = ingest(client, snapshot_with_store_metric())
+
+    assert result["status"] == "succeeded"
+    connection = client.get("/api/plugins/ai-store-brain/connection").json()
+    assert connection["capabilities"]["canReadBusinessMetrics"] is True
+
+    overview = client.get(
+        "/api/plugins/ai-store-brain/overview",
+        params={
+            "storeId": "store-1",
+            "from": "2026-07-13T00:00:00Z",
+            "to": "2026-07-20T00:00:00Z",
+        },
+    ).json()
+
+    assert overview["grossMerchandiseValueFen"] == {
+        "changeRate": 0.6038,
+        "completeness": "complete",
+        "evidenceIds": overview["grossMerchandiseValueFen"]["evidenceIds"],
+        "value": 83_780,
+    }
+    assert len(overview["grossMerchandiseValueFen"]["evidenceIds"]) == 1
+    assert overview["orders"]["value"] == 11
+    assert overview["orders"]["changeRate"] == -0.2667
+    assert overview["unitPriceFen"]["value"] == 7_616
+    assert overview["verifiedAmountFen"]["value"] == 1_880
+    assert overview["verifiedOrders"]["value"] == 1
+    assert overview["refundAmountFen"]["value"] == 78_900
+    assert overview["refundAmountFen"]["changeRate"] == 40.9681
+    assert overview["visitors"]["value"] is None
+
+    millisecond_query = client.get(
+        "/api/plugins/ai-store-brain/overview",
+        params={
+            "storeId": "store-1",
+            "from": "2026-07-13T00:00:00.000Z",
+            "to": "2026-07-20T00:00:00.000Z",
+        },
+    ).json()
+    assert millisecond_query["grossMerchandiseValueFen"]["value"] == 83_780
+
+    broader_query = client.get(
+        "/api/plugins/ai-store-brain/overview",
+        params={
+            "storeId": "store-1",
+            "from": "2026-07-06T00:00:00Z",
+            "to": "2026-07-20T00:00:00Z",
+        },
+    ).json()
+    assert broader_query["grossMerchandiseValueFen"]["value"] is None
 
 
 def test_diagnosis_is_deterministic_and_calls_out_missing_metric_authorization(

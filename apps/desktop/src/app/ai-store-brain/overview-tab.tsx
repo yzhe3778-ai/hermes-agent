@@ -10,7 +10,7 @@ function formatFen(value: number): string {
 
 function metricText(value: null | number, kind: 'currency' | 'number'): string {
   if (value === null) {
-    return '未授权'
+    return '暂不可用'
   }
 
   return kind === 'currency' ? formatFen(value) : new Intl.NumberFormat('zh-CN').format(value)
@@ -24,7 +24,13 @@ function changeText(value: null | number): string {
   return `${value >= 0 ? '+' : ''}${(value * 100).toFixed(1)}% 对比上一周期`
 }
 
-export function StoreOverviewTab({ overview, products }: { overview: null | StoreOverview; products: ProductSummary[] }) {
+export function StoreOverviewTab({
+  overview,
+  products
+}: {
+  overview: null | StoreOverview
+  products: ProductSummary[]
+}) {
   const metricsAvailable = overview?.orders.completeness !== 'unavailable'
   const displayedSales = products.reduce((total, product) => total + (product.platformDisplayedSales ?? 0), 0)
 
@@ -56,6 +62,27 @@ export function StoreOverviewTab({ overview, products }: { overview: null | Stor
       kind: 'number' as const,
       label: '访问人数',
       value: overview?.visitors.value ?? null
+    },
+    {
+      change: overview?.verifiedAmountFen?.changeRate ?? null,
+      completeness: overview?.verifiedAmountFen?.completeness ?? 'unavailable',
+      kind: 'currency' as const,
+      label: '核销金额',
+      value: overview?.verifiedAmountFen?.value ?? null
+    },
+    {
+      change: overview?.verifiedOrders?.changeRate ?? null,
+      completeness: overview?.verifiedOrders?.completeness ?? 'unavailable',
+      kind: 'number' as const,
+      label: '核销券数',
+      value: overview?.verifiedOrders?.value ?? null
+    },
+    {
+      change: overview?.refundAmountFen?.changeRate ?? null,
+      completeness: overview?.refundAmountFen?.completeness ?? 'unavailable',
+      kind: 'currency' as const,
+      label: '退款金额',
+      value: overview?.refundAmountFen?.value ?? null
     }
   ]
 
@@ -64,9 +91,9 @@ export function StoreOverviewTab({ overview, products }: { overview: null | Stor
       {!metricsAvailable && (
         <Alert variant="warning">
           <Codicon name="info" />
-          <AlertTitle>商品已同步，生意经指标待授权</AlertTitle>
+          <AlertTitle>商品已同步，经营指标暂不可用</AlertTitle>
           <AlertDescription>
-            营业额、订单、客单价和访问人数保持“未授权”。平台展示已售仅作展示值，不参与经营指标计算。
+            可能是生意经尚未授权或平台本次读取失败，可重新同步。平台展示已售仅作展示值，不参与经营指标计算。
           </AlertDescription>
         </Alert>
       )}
@@ -77,11 +104,7 @@ export function StoreOverviewTab({ overview, products }: { overview: null | Stor
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs text-(--ui-text-tertiary)">{card.label}</p>
               <Badge variant={card.completeness === 'complete' ? 'default' : 'outline'}>
-                {card.completeness === 'complete'
-                  ? '完整'
-                  : card.completeness === 'partial'
-                    ? '部分'
-                    : '未授权'}
+                {card.completeness === 'complete' ? '完整' : card.completeness === 'partial' ? '部分' : '暂不可用'}
               </Badge>
             </div>
             <p className="mt-2 text-2xl font-semibold">{metricText(card.value, card.kind)}</p>
@@ -102,7 +125,8 @@ export function StoreOverviewTab({ overview, products }: { overview: null | Stor
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium">{product.content.title}</p>
                   <p className="mt-0.5 truncate text-xs text-(--ui-text-tertiary)">
-                    {formatFen(product.content.priceFen)} · 数据于 {new Date(product.freshnessAt).toLocaleDateString('zh-CN')}
+                    {formatFen(product.content.priceFen)} · 数据于{' '}
+                    {new Date(product.freshnessAt).toLocaleDateString('zh-CN')}
                   </p>
                 </div>
                 <div>

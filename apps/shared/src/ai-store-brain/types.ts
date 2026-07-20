@@ -175,12 +175,55 @@ export interface StoreBrainReadMetric extends ProductMetricSnapshot {
   storeId: EntityId;
 }
 
+export type StoreBrainBusinessMetricsState =
+  | "available"
+  | "not_authorized"
+  | "unavailable"
+  | "not_requested";
+
+export interface StoreBrainBusinessMetricsStatus {
+  errorCode: null | string;
+  state: StoreBrainBusinessMetricsState;
+}
+
+export interface StoreMetricSnapshot {
+  grossMerchandiseValueChangeRate: null | number;
+  grossMerchandiseValueFen: null | number;
+  orders: null | number;
+  ordersChangeRate: null | number;
+  platformUpdatedLabel: null | string;
+  range: TimeRange;
+  refundAmountChangeRate: null | number;
+  refundAmountFen: null | number;
+  sourceRangeLabel:
+    | "today"
+    | "yesterday"
+    | "last_7_days"
+    | "last_30_days"
+    | "this_month";
+  verifiedAmountChangeRate: null | number;
+  verifiedAmountFen: null | number;
+  verifiedOrders: null | number;
+  verifiedOrdersChangeRate: null | number;
+  visitors: null | number;
+}
+
+export interface StoreBrainReadStoreMetric extends StoreMetricSnapshot {
+  storeId: EntityId;
+}
+
+export interface StoreBrainReadSnapshotInput {
+  range: TimeRange;
+}
+
 export interface StoreBrainReadSnapshot {
   account: StoreBrainAccount;
+  businessMetricsStatus?: StoreBrainBusinessMetricsStatus;
   capturedAt: StoreBrainIsoDateTime;
   metrics: StoreBrainReadMetric[];
   products: StoreBrainReadProduct[];
   selectedStoreId: EntityId;
+  storeMetrics?: StoreBrainReadStoreMetric[];
   stores: StoreSummary[];
 }
 
@@ -212,8 +255,11 @@ export interface StoreOverview {
   grossMerchandiseValueFen: KpiValue;
   orders: KpiValue;
   range: TimeRange;
+  refundAmountFen?: KpiValue;
   storeId: EntityId;
   unitPriceFen: KpiValue;
+  verifiedAmountFen?: KpiValue;
+  verifiedOrders?: KpiValue;
   visitors: KpiValue;
 }
 
@@ -584,6 +630,7 @@ export interface PatrolReport {
   id: EntityId;
   metricCompleteness: {
     authorizedProductCount: number;
+    storeAggregateAvailable?: boolean;
     totalProductCount: number;
   };
   priorities: PatrolReportPriority[];
@@ -596,9 +643,12 @@ export interface PatrolReport {
     diagnosesCreated: number;
     grossMerchandiseValueFen: null | number;
     orders: null | number;
+    refundAmountFen?: null | number;
     refunds: null | number;
     totalProducts: number;
     unitPriceFen: null | number;
+    verifiedAmountFen?: null | number;
+    verifiedOrders?: null | number;
   };
 }
 
@@ -672,7 +722,9 @@ export interface StoreBrainSessionBridge {
     authorization: StoreBrainExecutionAuthorization,
   ): Promise<StoreBrainPlatformExecutionResult>;
   openLogin(): Promise<StoreBrainConnectionStatus>;
-  readSnapshot(): Promise<StoreBrainReadSnapshot>;
+  readSnapshot(
+    input?: StoreBrainReadSnapshotInput,
+  ): Promise<StoreBrainReadSnapshot>;
   scheduleApprovedPlan(
     input: ScheduleApprovedPlanInput,
   ): Promise<ScheduledPlanExecution>;

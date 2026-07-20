@@ -1,6 +1,7 @@
 import {
   canReadStoreBrainData,
   type CookieImportPreview,
+  latestCompletedChinaDaysRange,
   type ProductSummary,
   type StoreBrainConnectionStatus,
   type StoreBrainSessionBridge,
@@ -426,12 +427,11 @@ export function AiStoreBrainView({
       onSync ??
         (async () => {
           await ensureProfile()
-          const snapshot = await sessionBridge.readSnapshot()
-          const to = new Date()
-          const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1_000)
+          const range = latestCompletedChinaDaysRange()
+          const snapshot = await sessionBridge.readSnapshot({ range })
 
           const syncRun = await client.startSync({
-            range: { from: from.toISOString(), timezone: 'Asia/Shanghai', to: to.toISOString() },
+            range,
             resources: ['account', 'stores', 'products', 'business_metrics'],
             storeId: snapshot.selectedStoreId
           })
@@ -447,9 +447,7 @@ export function AiStoreBrainView({
             const [page, nextOverview] = await Promise.all([
               client.listProducts({ limit: 100, storeId: merged.selectedStore.id }),
               client.getOverview(merged.selectedStore.id, {
-                from: from.toISOString(),
-                timezone: 'Asia/Shanghai',
-                to: to.toISOString()
+                ...range
               })
             ])
 

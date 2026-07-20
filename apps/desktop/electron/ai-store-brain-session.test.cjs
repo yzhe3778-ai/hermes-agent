@@ -3,7 +3,10 @@ const { EventEmitter } = require('node:events')
 const test = require('node:test')
 
 const {
+  AI_STORE_BRAIN_HOME_METRICS_MARKER,
+  AI_STORE_BRAIN_HOME_RANGE_MARKER,
   AI_STORE_BRAIN_PARTITION,
+  AI_STORE_BRAIN_READ_HOME_METRICS,
   AI_STORE_BRAIN_READ_SNAPSHOT,
   AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER,
   AI_STORE_BRAIN_WRITE_TITLE_MARKER,
@@ -120,6 +123,30 @@ function managerFixture(
       this.options = windowOptions
       this.webContents = new EventEmitter()
       this.webContents.executeJavaScript = async script => {
+        if (String(script).includes(AI_STORE_BRAIN_HOME_RANGE_MARKER)) {
+          return { marker: AI_STORE_BRAIN_HOME_RANGE_MARKER, ok: true }
+        }
+        if (String(script).includes(AI_STORE_BRAIN_HOME_METRICS_MARKER)) {
+          return (
+            options.homeMetric || {
+              adapterVersion: AI_STORE_BRAIN_HOME_METRICS_MARKER,
+              capturedAt: '2026-07-20T00:00:01.000Z',
+              grossMerchandiseValueChangeRate: 0.6038,
+              grossMerchandiseValueFen: 83_780,
+              orders: 11,
+              ordersChangeRate: -0.2667,
+              platformUpdatedLabel: '体验数据 16:23 更新',
+              rangeLabel: '近7天',
+              refundAmountChangeRate: 40.9681,
+              refundAmountFen: 78_900,
+              verifiedAmountChangeRate: -0.9193,
+              verifiedAmountFen: 1_880,
+              verifiedOrders: 1,
+              verifiedOrdersChangeRate: -0.8333,
+              visitors: null
+            }
+          )
+        }
         if (String(script).includes(AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER)) {
           return options.openEditorResult || { marker: AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER, ok: true }
         }
@@ -243,6 +270,43 @@ test('read snapshot waits for the asynchronous product table and revalidates the
   const snapshot = await manager.readSnapshot()
 
   assert.equal(snapshot.products[0].platformProductId, 'product-1')
+})
+
+test('read snapshot selects an allowlisted home range and returns only structured store metrics', async () => {
+  const { manager } = managerFixture()
+  const range = {
+    from: '2026-07-13T00:00:00.000Z',
+    timezone: 'Asia/Shanghai',
+    to: '2026-07-20T00:00:00.000Z'
+  }
+
+  const snapshot = await manager.readSnapshot({ range })
+
+  assert.equal(snapshot.businessMetricsStatus.state, 'available')
+  assert.equal(snapshot.storeMetrics.length, 1)
+  assert.equal(snapshot.storeMetrics[0].grossMerchandiseValueFen, 83_780)
+  assert.equal(snapshot.storeMetrics[0].refundAmountFen, 78_900)
+  assert.equal(snapshot.storeMetrics[0].sourceRangeLabel, 'last_7_days')
+  assert.deepEqual(snapshot.storeMetrics[0].range, range)
+  assert.equal(JSON.stringify(snapshot).includes('体验数据 16:23 更新'), true)
+  assert.equal(AI_STORE_BRAIN_READ_HOME_METRICS.includes('localStorage'), false)
+  assert.equal(AI_STORE_BRAIN_READ_HOME_METRICS.includes('document.cookie'), false)
+  assert.equal(AI_STORE_BRAIN_READ_HOME_METRICS.includes('innerHTML'), false)
+})
+
+test('read snapshot rejects non-China or overlong business ranges before navigation', async () => {
+  const { manager } = managerFixture()
+
+  await assert.rejects(
+    manager.readSnapshot({
+      range: {
+        from: '2026-06-01T00:00:00.000Z',
+        timezone: 'UTC',
+        to: '2026-07-20T00:00:00.000Z'
+      }
+    }),
+    error => error?.code === 'INVALID_REQUEST'
+  )
 })
 
 test('approved title execution checks baseline, uses a one-time grant and re-reads the platform result', async () => {

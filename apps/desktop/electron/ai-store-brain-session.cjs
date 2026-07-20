@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const AI_STORE_BRAIN_PARTITION = 'persist:hermes-browser-ai-store-brain'
 const AI_STORE_BRAIN_LOGIN_URL = 'https://life.douyin.com/p/login'
 const AI_STORE_BRAIN_VERIFY_URL = 'https://life.douyin.com/p/goods-list'
+const AI_STORE_BRAIN_HOME_URL = 'https://life.douyin.com/p/home'
 const COOKIE_FILE_MAX_BYTES = 2 * 1024 * 1024
 const PENDING_IMPORT_TTL_MS = 5 * 60 * 1000
 
@@ -105,6 +106,98 @@ const AI_STORE_BRAIN_READ_SNAPSHOT = `(() => {
     products,
     selectedStoreId: selectedStore.id,
     stores: [selectedStore]
+  }
+})()`
+
+const AI_STORE_BRAIN_HOME_RANGE_MARKER = 'life-home-range-select-v1'
+const AI_STORE_BRAIN_HOME_METRICS_MARKER = 'life-home-metrics-dom-v1'
+const HOME_RANGE_LABELS = Object.freeze({
+  last_30_days: '近30天',
+  last_7_days: '近7天',
+  this_month: '本月',
+  today: '今天',
+  yesterday: '昨天'
+})
+
+function selectHomeRangeScript(rangeKey) {
+  const label = HOME_RANGE_LABELS[rangeKey]
+  if (!label) throw storeBrainError('INVALID_REQUEST', '经营数据区间不受支持。')
+  return `(() => {
+    const marker = ${JSON.stringify(AI_STORE_BRAIN_HOME_RANGE_MARKER)}
+    const label = ${JSON.stringify(label)}
+    const compact = value => String(value || '').trim().replace(/\\s+/g, ' ')
+    const buttons = Array.from(document.querySelectorAll('button')).filter(button =>
+      compact(button.innerText || button.textContent) === label && button.getClientRects().length > 0
+    )
+    if (buttons.length !== 1) return { marker, ok: false, reason: 'RANGE_ACTION_NOT_UNIQUE' }
+    buttons[0].click()
+    return { marker, ok: true }
+  })()`
+}
+
+const AI_STORE_BRAIN_READ_HOME_METRICS = `(() => {
+  const adapterVersion = ${JSON.stringify(AI_STORE_BRAIN_HOME_METRICS_MARKER)}
+  const capturedAt = new Date().toISOString()
+  const compact = value => String(value || '').trim().replace(/\\s+/g, ' ').slice(0, 240)
+  const visible = element => Boolean(element && element.getClientRects().length > 0)
+  const leaves = Array.from(document.querySelectorAll('*')).filter(element =>
+    element.children.length === 0 && visible(element)
+  )
+  const metricText = label => {
+    const labels = leaves.filter(element => compact(element.innerText || element.textContent) === label)
+    for (const leaf of labels) {
+      let node = leaf.parentElement
+      for (let depth = 0; node && depth < 5; depth += 1, node = node.parentElement) {
+        const text = compact(node.innerText || node.textContent)
+        if (visible(node) && text.startsWith(label) && text.length <= 120 && /[¥￥%\\d]/.test(text.slice(label.length))) {
+          return text
+        }
+      }
+    }
+    return ''
+  }
+  const amountFen = text => {
+    const match = text.match(/[¥￥]\\s*([\\d,]+(?:\\.\\d{1,2})?)/)
+    return match ? Math.round(Number(match[1].replace(/,/g, '')) * 100) : null
+  }
+  const count = (text, label) => {
+    const match = text.slice(label.length).match(/([\\d,]+)/)
+    return match ? Number(match[1].replace(/,/g, '')) : null
+  }
+  const changeRate = text => {
+    const match = text.match(/([+-]?[\\d,]+(?:\\.\\d+)?)\\s*%/)
+    return match ? Number(match[1].replace(/,/g, '')) / 100 : null
+  }
+  const gmvText = metricText('成交金额')
+  const ordersText = metricText('成交券数')
+  const verifiedAmountText = metricText('核销金额')
+  const verifiedOrdersText = metricText('核销券数')
+  const refundText = metricText('退款金额')
+  const visitorsText = metricText('商品访问人数')
+  const activeRange = Array.from(document.querySelectorAll('li[data-tab-id]')).find(element =>
+    visible(element) && /active/i.test(String(element.className || ''))
+  )
+  const rangeLabel = compact(activeRange?.innerText || activeRange?.textContent)
+  const updateElement = leaves.find(element => /体验数据.*更新/.test(compact(element.innerText || element.textContent)))
+  if (!gmvText || !ordersText || !verifiedAmountText || !verifiedOrdersText || !refundText) {
+    return { adapterVersion, errorCode: 'HOME_METRICS_NOT_READY' }
+  }
+  return {
+    adapterVersion,
+    capturedAt,
+    grossMerchandiseValueChangeRate: changeRate(gmvText),
+    grossMerchandiseValueFen: amountFen(gmvText),
+    orders: count(ordersText, '成交券数'),
+    ordersChangeRate: changeRate(ordersText),
+    platformUpdatedLabel: updateElement ? compact(updateElement.innerText || updateElement.textContent) : null,
+    rangeLabel,
+    refundAmountChangeRate: changeRate(refundText),
+    refundAmountFen: amountFen(refundText),
+    verifiedAmountChangeRate: changeRate(verifiedAmountText),
+    verifiedAmountFen: amountFen(verifiedAmountText),
+    verifiedOrders: count(verifiedOrdersText, '核销券数'),
+    verifiedOrdersChangeRate: changeRate(verifiedOrdersText),
+    visitors: visitorsText ? count(visitorsText, '商品访问人数') : null
   }
 })()`
 
@@ -439,6 +532,73 @@ function isAllowedDouyinNavigation(value) {
   return host === 'douyin.com' || host.endsWith('.douyin.com')
 }
 
+function sanitizeReadSnapshotInput(value) {
+  if (value === undefined || value === null) return null
+  const range = value?.range
+  const timezone = String(range?.timezone || '')
+  const fromMs = Date.parse(String(range?.from || ''))
+  const toMs = Date.parse(String(range?.to || ''))
+  const durationMs = toMs - fromMs
+  if (
+    timezone !== 'Asia/Shanghai' ||
+    !Number.isFinite(fromMs) ||
+    !Number.isFinite(toMs) ||
+    durationMs <= 0 ||
+    durationMs > 31 * 24 * 60 * 60 * 1_000
+  ) {
+    throw storeBrainError('INVALID_REQUEST', '经营数据区间必须是 Asia/Shanghai 下不超过 31 天的有效时间范围。')
+  }
+  const durationDays = durationMs / (24 * 60 * 60 * 1_000)
+  const rangeKey = durationDays <= 1.5 ? 'today' : durationDays <= 8 ? 'last_7_days' : 'last_30_days'
+  return {
+    range: {
+      from: new Date(fromMs).toISOString(),
+      timezone,
+      to: new Date(toMs).toISOString()
+    },
+    rangeKey
+  }
+}
+
+function sanitizeHomeMetric(value, request, storeId) {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    value.errorCode ||
+    value.adapterVersion !== AI_STORE_BRAIN_HOME_METRICS_MARKER ||
+    String(value.rangeLabel || '') !== HOME_RANGE_LABELS[request.rangeKey]
+  ) {
+    throw storeBrainError('PLATFORM_READ_FAILED', '抖音来客经营数据尚未加载完成。')
+  }
+
+  const nullableInteger = raw =>
+    Number.isSafeInteger(raw) && raw >= 0 ? raw : raw === null || raw === undefined ? null : undefined
+  const nullableRate = raw =>
+    typeof raw === 'number' && Number.isFinite(raw) ? raw : raw === null || raw === undefined ? null : undefined
+  const metric = {
+    grossMerchandiseValueChangeRate: nullableRate(value.grossMerchandiseValueChangeRate),
+    grossMerchandiseValueFen: nullableInteger(value.grossMerchandiseValueFen),
+    orders: nullableInteger(value.orders),
+    ordersChangeRate: nullableRate(value.ordersChangeRate),
+    platformUpdatedLabel:
+      typeof value.platformUpdatedLabel === 'string' ? value.platformUpdatedLabel.slice(0, 120) : null,
+    range: request.range,
+    refundAmountChangeRate: nullableRate(value.refundAmountChangeRate),
+    refundAmountFen: nullableInteger(value.refundAmountFen),
+    sourceRangeLabel: request.rangeKey,
+    storeId,
+    verifiedAmountChangeRate: nullableRate(value.verifiedAmountChangeRate),
+    verifiedAmountFen: nullableInteger(value.verifiedAmountFen),
+    verifiedOrders: nullableInteger(value.verifiedOrders),
+    verifiedOrdersChangeRate: nullableRate(value.verifiedOrdersChangeRate),
+    visitors: nullableInteger(value.visitors)
+  }
+  if (Object.values(metric).some(item => item === undefined)) {
+    throw storeBrainError('PLATFORM_READ_FAILED', '抖音来客经营数据格式异常。')
+  }
+  return metric
+}
+
 function sanitizeReadSnapshot(value) {
   if (!value || typeof value !== 'object' || value.errorCode) {
     throw storeBrainError('PLATFORM_READ_FAILED', '抖音来客商品表格尚未加载完成。')
@@ -517,10 +677,12 @@ function sanitizeReadSnapshot(value) {
 
   return {
     account: { displayName, id: accountId, maskedIdentity: null },
+    businessMetricsStatus: { errorCode: null, state: 'not_requested' },
     capturedAt,
     metrics: [],
     products,
     selectedStoreId,
+    storeMetrics: [],
     stores
   }
 }
@@ -761,7 +923,8 @@ function createAiStoreBrainSessionManager(dependencies) {
     return loadAndInspect(AI_STORE_BRAIN_VERIFY_URL, { show: false })
   }
 
-  async function readSnapshot() {
+  async function readSnapshot(rawInput) {
+    const request = sanitizeReadSnapshotInput(rawInput)
     const win = createLoginWindow({ show: false })
     const url = String(win.webContents.getURL?.() || '')
     if (!isAllowedDouyinNavigation(url) || !/\/p\/goods-list(?:[/?#]|$)/.test(url)) {
@@ -769,6 +932,7 @@ function createAiStoreBrainSessionManager(dependencies) {
     }
 
     let lastReadError = null
+    let productSnapshot = null
     for (let attempt = 0; attempt < 16; attempt += 1) {
       const status = await inspectWindow(win)
       if (status.state !== 'connected') {
@@ -780,7 +944,8 @@ function createAiStoreBrainSessionManager(dependencies) {
 
       const snapshot = await win.webContents.executeJavaScript(AI_STORE_BRAIN_READ_SNAPSHOT, false)
       try {
-        return sanitizeReadSnapshot(snapshot)
+        productSnapshot = sanitizeReadSnapshot(snapshot)
+        break
       } catch (error) {
         lastReadError = error
         if (error?.code !== 'PLATFORM_READ_FAILED' || attempt === 15) throw error
@@ -788,7 +953,64 @@ function createAiStoreBrainSessionManager(dependencies) {
       }
     }
 
-    throw lastReadError || storeBrainError('PLATFORM_READ_FAILED', '抖音来客商品表格尚未加载完成。')
+    if (!productSnapshot) {
+      throw lastReadError || storeBrainError('PLATFORM_READ_FAILED', '抖音来客商品表格尚未加载完成。')
+    }
+    if (!request) return productSnapshot
+
+    const goodsUrl = String(win.webContents.getURL?.() || AI_STORE_BRAIN_VERIFY_URL)
+    const homeUrl = new URL(AI_STORE_BRAIN_HOME_URL)
+    homeUrl.searchParams.set('groupid', productSnapshot.account.id)
+    try {
+      await win.loadURL(homeUrl.toString())
+      let rangeSelected = false
+      for (let attempt = 0; attempt < 16; attempt += 1) {
+        const status = await inspectWindow(win)
+        if (status.state !== 'connected') {
+          throw storeBrainError(
+            status.state === 'risk_control' ? 'RISK_CONTROL_DETECTED' : 'SESSION_EXPIRED',
+            status.statusMessage
+          )
+        }
+        if (!rangeSelected) {
+          const selection = await win.webContents.executeJavaScript(selectHomeRangeScript(request.rangeKey), false)
+          if (selection?.marker !== AI_STORE_BRAIN_HOME_RANGE_MARKER || !selection.ok) {
+            await sleep(500)
+            continue
+          }
+          rangeSelected = true
+          await sleep(2_000)
+        }
+        const rawMetric = await win.webContents.executeJavaScript(AI_STORE_BRAIN_READ_HOME_METRICS, false)
+        try {
+          const metric = sanitizeHomeMetric(rawMetric, request, productSnapshot.selectedStoreId)
+          return {
+            ...productSnapshot,
+            businessMetricsStatus: { errorCode: null, state: 'available' },
+            storeMetrics: [metric]
+          }
+        } catch (error) {
+          lastReadError = error
+          if (error?.code !== 'PLATFORM_READ_FAILED' || attempt === 15) throw error
+          await sleep(500)
+        }
+      }
+    } catch (error) {
+      if (error?.code === 'RISK_CONTROL_DETECTED' || error?.code === 'SESSION_EXPIRED') throw error
+      lastReadError = error
+    } finally {
+      try {
+        await win.loadURL(isAllowedDouyinNavigation(goodsUrl) ? goodsUrl : AI_STORE_BRAIN_VERIFY_URL)
+      } catch {
+        // Restoring the hidden reader is best-effort after the structured snapshot is complete.
+      }
+    }
+
+    return {
+      ...productSnapshot,
+      businessMetricsStatus: { errorCode: 'PLATFORM_READ_FAILED', state: 'unavailable' },
+      storeMetrics: []
+    }
   }
 
   async function executeApprovedPlan(rawAuthorization, authorizeExecution) {
@@ -1004,11 +1226,15 @@ async function runScheduledExecutionOnce(manager, callbacks = {}) {
 }
 
 module.exports = {
+  AI_STORE_BRAIN_HOME_METRICS_MARKER,
+  AI_STORE_BRAIN_HOME_RANGE_MARKER,
+  AI_STORE_BRAIN_HOME_URL,
   AI_STORE_BRAIN_LOGIN_URL,
   AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER,
   AI_STORE_BRAIN_PAGE_PROBE,
   AI_STORE_BRAIN_PARTITION,
   AI_STORE_BRAIN_READ_SNAPSHOT,
+  AI_STORE_BRAIN_READ_HOME_METRICS,
   AI_STORE_BRAIN_VERIFY_URL,
   AI_STORE_BRAIN_WRITE_TITLE_MARKER,
   ALLOWED_COOKIE_DOMAINS,
@@ -1019,6 +1245,8 @@ module.exports = {
   isAllowedDouyinNavigation,
   parseCookieFile,
   runScheduledExecutionOnce,
+  sanitizeHomeMetric,
   sanitizeExecutionAuthorization,
+  sanitizeReadSnapshotInput,
   sanitizeReadSnapshot
 }

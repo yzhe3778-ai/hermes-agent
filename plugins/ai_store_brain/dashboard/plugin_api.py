@@ -8,7 +8,7 @@ Electron adapter; credential-shaped keys are rejected before validation.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Request
@@ -42,8 +42,14 @@ class TimeRange(ApiModel):
 
     @model_validator(mode="after")
     def validate_order(self) -> "TimeRange":
-        if self.to < self.from_:
-            raise ValueError("range.to must not precede range.from")
+        if self.from_.utcoffset() is None or self.to.utcoffset() is None:
+            raise ValueError("range timestamps must include a timezone offset")
+        if self.to <= self.from_:
+            raise ValueError("range.to must follow range.from")
+        if self.to - self.from_ > timedelta(days=31):
+            raise ValueError("range must not exceed 31 days")
+        if self.timezone != "Asia/Shanghai":
+            raise ValueError("range.timezone must be Asia/Shanghai")
         return self
 
 
@@ -99,16 +105,49 @@ class MetricRead(ApiModel):
     visitors: int | None = Field(default=None, ge=0)
 
 
+class BusinessMetricsStatusRead(ApiModel):
+    error_code: str | None = Field(default=None, max_length=80)
+    state: Literal["available", "not_authorized", "unavailable", "not_requested"]
+
+
+class StoreMetricRead(ApiModel):
+    gross_merchandise_value_change_rate: float | None = None
+    gross_merchandise_value_fen: int | None = Field(default=None, ge=0)
+    orders: int | None = Field(default=None, ge=0)
+    orders_change_rate: float | None = None
+    platform_updated_label: str | None = Field(default=None, max_length=120)
+    range: TimeRange
+    refund_amount_change_rate: float | None = None
+    refund_amount_fen: int | None = Field(default=None, ge=0)
+    source_range_label: Literal[
+        "today", "yesterday", "last_7_days", "last_30_days", "this_month"
+    ]
+    store_id: str = Field(min_length=1, max_length=200)
+    verified_amount_change_rate: float | None = None
+    verified_amount_fen: int | None = Field(default=None, ge=0)
+    verified_orders: int | None = Field(default=None, ge=0)
+    verified_orders_change_rate: float | None = None
+    visitors: int | None = Field(default=None, ge=0)
+
+
 class ReadSnapshot(ApiModel):
     account: AccountRead
+    business_metrics_status: BusinessMetricsStatusRead = Field(
+        default_factory=lambda: BusinessMetricsStatusRead(
+            error_code="CAPABILITY_NOT_ALLOWED", state="not_authorized"
+        )
+    )
     captured_at: datetime
     metrics: list[MetricRead] = Field(default_factory=list, max_length=10_000)
     products: list[ProductRead] = Field(min_length=1, max_length=10_000)
     selected_store_id: str = Field(min_length=1, max_length=200)
+    store_metrics: list[StoreMetricRead] = Field(default_factory=list, max_length=1_000)
     stores: list[StoreRead] = Field(min_length=1, max_length=1_000)
 
     @model_validator(mode="after")
     def validate_relations(self) -> "ReadSnapshot":
+        if self.captured_at.utcoffset() is None:
+            raise ValueError("capturedAt must include a timezone offset")
         store_ids = {store.id for store in self.stores}
         if self.selected_store_id not in store_ids:
             raise ValueError("selectedStoreId must reference a supplied store")
@@ -122,6 +161,8 @@ class ReadSnapshot(ApiModel):
         }
         if any(metric.store_id not in store_ids for metric in self.metrics):
             raise ValueError("every metric must reference a supplied store")
+        if any(metric.store_id not in store_ids for metric in self.store_metrics):
+            raise ValueError("every store metric must reference a supplied store")
         if any(
             (metric.store_id, metric.platform_product_id) not in product_keys
             for metric in self.metrics
@@ -357,11 +398,25 @@ def _problem(error: StoreBrainServiceError) -> JSONResponse:
     )
 
 
+def _utc_iso(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
 def _snapshot_payload(model: ReadSnapshot) -> dict[str, Any]:
     value = model.model_dump(by_alias=False, mode="json")
-    value["captured_at"] = model.captured_at.isoformat().replace("+00:00", "Z")
-    for metric in value["metrics"]:
-        metric["range"]["from"] = metric["range"].pop("from_")
+    value["captured_at"] = _utc_iso(model.captured_at)
+    for dumped, metric in zip(value["metrics"], model.metrics, strict=True):
+        dumped["range"] = {
+            "from": _utc_iso(metric.range.from_),
+            "timezone": metric.range.timezone,
+            "to": _utc_iso(metric.range.to),
+        }
+    for dumped, metric in zip(value["store_metrics"], model.store_metrics, strict=True):
+        dumped["range"] = {
+            "from": _utc_iso(metric.range.from_),
+            "timezone": metric.range.timezone,
+            "to": _utc_iso(metric.range.to),
+        }
     return value
 
 
@@ -394,8 +449,8 @@ def create_sync_run(payload: CreateSyncRequest, request: Request):
         return _service().create_sync_run(
             _workspace_id(request),
             store_id=payload.store_id,
-            range_from=payload.range.from_.isoformat(),
-            range_to=payload.range.to.isoformat(),
+            range_from=_utc_iso(payload.range.from_),
+            range_to=_utc_iso(payload.range.to),
             timezone=payload.range.timezone,
             resources=list(payload.resources),
         )
@@ -496,11 +551,25 @@ def get_overview(
     range_to: str = Query(alias="to", min_length=1, max_length=80),
     timezone: str = Query(default="Asia/Shanghai", min_length=1, max_length=80),
 ):
-    return _service().overview(
-        _workspace_id(request),
-        store_id=store_id,
-        range_value={"from": range_from, "to": range_to, "timezone": timezone},
-    )
+    try:
+        parsed = TimeRange.model_validate(
+            {"from": range_from, "to": range_to, "timezone": timezone}
+        )
+        return _service().overview(
+            _workspace_id(request),
+            store_id=store_id,
+            range_value={
+                "from": _utc_iso(parsed.from_),
+                "to": _utc_iso(parsed.to),
+                "timezone": parsed.timezone,
+            },
+        )
+    except ValidationError:
+        return _problem(
+            StoreBrainServiceError(
+                "INVALID_REQUEST", "经营数据区间格式不正确。", status=400
+            )
+        )
 
 
 @router.post("/peer-samples", status_code=201)

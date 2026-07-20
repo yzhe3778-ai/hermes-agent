@@ -1,7 +1,6 @@
 import type {
   CookieImportPreview,
   StoreBrainConnectionStatus,
-  StoreBrainReadSnapshot,
   StoreBrainSessionBridge
 } from '@hermes/shared'
 
@@ -75,7 +74,7 @@ declare global {
         disconnect: () => Promise<StoreBrainConnectionStatus>
         executeApprovedPlan: StoreBrainSessionBridge['executeApprovedPlan']
         openLogin: () => Promise<StoreBrainConnectionStatus>
-        readSnapshot: () => Promise<StoreBrainReadSnapshot>
+        readSnapshot: StoreBrainSessionBridge['readSnapshot']
         scheduleApprovedPlan: StoreBrainSessionBridge['scheduleApprovedPlan']
         selectCookieFile: () => Promise<CookieImportPreview | null>
         status: () => Promise<StoreBrainConnectionStatus>

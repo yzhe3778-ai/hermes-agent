@@ -210,8 +210,8 @@ describe('AI 店脑页面壳', () => {
     const firstSync = await screen.findByRole('button', { name: '首次同步' })
     fireEvent.click(firstSync)
 
-    await screen.findByText('商品已同步，生意经指标待授权')
-    expect(screen.getAllByText('未授权').length).toBeGreaterThan(0)
+    await screen.findByText('商品已同步，经营指标暂不可用')
+    expect(screen.getAllByText('暂不可用').length).toBeGreaterThan(0)
     expect(client.startSync).toHaveBeenCalledOnce()
     expect(client.ingestReadSnapshot).toHaveBeenCalledOnce()
 

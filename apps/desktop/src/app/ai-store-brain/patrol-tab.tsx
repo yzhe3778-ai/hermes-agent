@@ -1,15 +1,16 @@
-import type {
-  Approval,
-  OptimizationPlan,
-  PatrolReport,
-  PatrolRun,
-  PatrolSchedule,
-  PlanExecution,
-  ProductSummary,
-  ScheduledPlanExecution,
-  StoreBrainAuditEvent,
-  StoreBrainSessionBridge,
-  StoreExperiment
+import {
+  type Approval,
+  latestCompletedChinaDaysRange,
+  type OptimizationPlan,
+  type PatrolReport,
+  type PatrolRun,
+  type PatrolSchedule,
+  type PlanExecution,
+  type ProductSummary,
+  type ScheduledPlanExecution,
+  type StoreBrainAuditEvent,
+  type StoreBrainSessionBridge,
+  type StoreExperiment
 } from '@hermes/shared'
 import { useCallback, useEffect, useState } from 'react'
 
@@ -65,11 +66,15 @@ export function patrolReportMarkdown(report: PatrolReport): string {
     `- 报告 ID：${report.id}`,
     `- 数据截止：${report.dataAsOf}`,
     `- 指标区间：${range}`,
-    `- 指标覆盖：${report.metricCompleteness.authorizedProductCount}/${report.metricCompleteness.totalProductCount} 个商品`,
+    `- 门店经营总览：${report.metricCompleteness.storeAggregateAvailable ? '已同步' : '暂不可用'}`,
+    `- 商品级指标覆盖：${report.metricCompleteness.authorizedProductCount}/${report.metricCompleteness.totalProductCount} 个商品`,
     `- 在售商品：${report.summary.activeProducts}/${report.summary.totalProducts}`,
     `- 营业额：${formatFen(report.summary.grossMerchandiseValueFen)}`,
     `- 订单：${report.summary.orders ?? '未授权'}`,
     `- 客单价：${formatFen(report.summary.unitPriceFen)}`,
+    `- 核销金额：${formatFen(report.summary.verifiedAmountFen ?? null)}`,
+    `- 核销券数：${report.summary.verifiedOrders ?? '未授权'}`,
+    `- 退款金额：${formatFen(report.summary.refundAmountFen ?? null)}`,
     `- 转化率：${report.summary.conversionRate === null ? '未授权' : `${(report.summary.conversionRate * 100).toFixed(2)}%`}`,
     '',
     '## 本轮优先事项',
@@ -242,17 +247,15 @@ export function PatrolApprovalTab({
         throw new Error(status.statusMessage)
       }
 
-      const snapshot = await sessionBridge.readSnapshot()
+      const range = latestCompletedChinaDaysRange()
+      const snapshot = await sessionBridge.readSnapshot({ range })
 
       if (snapshot.selectedStoreId !== storeId) {
         throw new Error('当前登录门店与 AI 店脑工作区不一致。')
       }
 
-      const to = new Date()
-      const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1_000)
-
       const sync = await client.startSync({
-        range: { from: from.toISOString(), timezone: 'Asia/Shanghai', to: to.toISOString() },
+        range,
         resources: ['account', 'stores', 'products', 'business_metrics'],
         storeId
       })
@@ -663,8 +666,9 @@ export function PatrolApprovalTab({
             <div>
               <h2 className="text-sm font-semibold">巡店报告</h2>
               <p className="mt-1 text-xs text-(--ui-text-tertiary)">
-                数据截止 {new Date(report.dataAsOf).toLocaleString('zh-CN')} · 指标覆盖{' '}
-                {report.metricCompleteness.authorizedProductCount}/{report.metricCompleteness.totalProductCount} 个商品
+                数据截止 {new Date(report.dataAsOf).toLocaleString('zh-CN')} · 门店总览{' '}
+                {report.metricCompleteness.storeAggregateAvailable ? '已同步' : '暂不可用'} · 商品级指标{' '}
+                {report.metricCompleteness.authorizedProductCount}/{report.metricCompleteness.totalProductCount}
               </p>
             </div>
             <div className="flex gap-2">

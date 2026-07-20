@@ -48,13 +48,41 @@ const unavailableOverview: StoreOverview = {
 }
 
 describe('AI 店脑 M1 标签页', () => {
-  it('经营指标未授权时保留缺失值，并明确区分平台展示已售', () => {
+  it('经营指标不可用时保留缺失值，并明确区分平台展示已售', () => {
     render(<StoreOverviewTab overview={unavailableOverview} products={[product]} />)
 
-    expect(screen.getByText('商品已同步，生意经指标待授权')).toBeTruthy()
-    expect(screen.getAllByText('未授权').length).toBeGreaterThan(4)
+    expect(screen.getByText('商品已同步，经营指标暂不可用')).toBeTruthy()
+    expect(screen.getAllByText('暂不可用').length).toBeGreaterThan(4)
     expect(screen.getByText('平台展示已售合计')).toBeTruthy()
     expect(screen.getByText('32')).toBeTruthy()
+  })
+
+  it('展示门店聚合的核销与退款指标，不伪装成商品级指标', () => {
+    const complete = (value: number, changeRate: number | null = null) => ({
+      changeRate,
+      completeness: 'complete' as const,
+      evidenceIds: ['store-metric-evidence-1'],
+      value
+    })
+
+    const overview: StoreOverview = {
+      ...unavailableOverview,
+      grossMerchandiseValueFen: complete(83_780, 0.6038),
+      orders: complete(11, -0.2667),
+      refundAmountFen: complete(78_900, 40.9681),
+      unitPriceFen: complete(7_616),
+      verifiedAmountFen: complete(1_880, -0.9193),
+      verifiedOrders: complete(1, -0.8333),
+      visitors: { changeRate: null, completeness: 'unavailable', evidenceIds: ['store-metric-evidence-1'], value: null }
+    }
+
+    render(<StoreOverviewTab overview={overview} products={[product]} />)
+
+    expect(screen.queryByText('商品已同步，经营指标暂不可用')).toBeNull()
+    expect(screen.getByText('核销金额')).toBeTruthy()
+    expect(screen.getByText('核销券数')).toBeTruthy()
+    expect(screen.getByText('退款金额')).toBeTruthy()
+    expect(screen.getAllByText('完整').length).toBeGreaterThanOrEqual(6)
   })
 
   it('从当前商品生成带证据与机会值的诊断', async () => {

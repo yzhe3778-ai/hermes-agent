@@ -1,4 +1,5 @@
 export type { StoreBrainClient } from './client'
+export { latestCompletedChinaDaysRange } from './range'
 export {
   STORE_BRAIN_ERROR_CODES,
   StoreBrainApiError,

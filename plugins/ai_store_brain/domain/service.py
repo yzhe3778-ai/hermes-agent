@@ -165,6 +165,9 @@ class StoreBrainService:
                            JOIN products p
                              ON p.workspace_id = pm.workspace_id AND p.id = pm.product_id
                            WHERE pm.workspace_id = s.workspace_id AND p.store_id = s.id
+                       ) OR EXISTS(
+                           SELECT 1 FROM store_metrics sm
+                           WHERE sm.workspace_id = s.workspace_id AND sm.store_id = s.id
                        ) metrics_available
                 FROM stores s
                 JOIN accounts a ON a.workspace_id = s.workspace_id AND a.id = s.account_id
@@ -510,12 +513,118 @@ class StoreBrainService:
                 )
                 metrics_written += 1
 
+            for metric in snapshot.get("store_metrics", []):
+                range_value = metric["range"]
+                conn.execute(
+                    """
+                    INSERT INTO store_metrics(
+                        workspace_id, store_id, range_from, range_to, timezone,
+                        source_range_label, gmv_fen, gmv_change_rate, orders,
+                        orders_change_rate, verified_amount_fen,
+                        verified_amount_change_rate, verified_orders,
+                        verified_orders_change_rate, refund_amount_fen,
+                        refund_amount_change_rate, visitors, platform_updated_label,
+                        freshness_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(workspace_id, store_id, range_from, range_to) DO UPDATE SET
+                        timezone = excluded.timezone,
+                        source_range_label = excluded.source_range_label,
+                        gmv_fen = excluded.gmv_fen,
+                        gmv_change_rate = excluded.gmv_change_rate,
+                        orders = excluded.orders,
+                        orders_change_rate = excluded.orders_change_rate,
+                        verified_amount_fen = excluded.verified_amount_fen,
+                        verified_amount_change_rate = excluded.verified_amount_change_rate,
+                        verified_orders = excluded.verified_orders,
+                        verified_orders_change_rate = excluded.verified_orders_change_rate,
+                        refund_amount_fen = excluded.refund_amount_fen,
+                        refund_amount_change_rate = excluded.refund_amount_change_rate,
+                        visitors = excluded.visitors,
+                        platform_updated_label = excluded.platform_updated_label,
+                        freshness_at = excluded.freshness_at
+                    """,
+                    (
+                        workspace_id,
+                        metric["store_id"],
+                        range_value["from"],
+                        range_value["to"],
+                        range_value["timezone"],
+                        metric["source_range_label"],
+                        metric.get("gross_merchandise_value_fen"),
+                        metric.get("gross_merchandise_value_change_rate"),
+                        metric.get("orders"),
+                        metric.get("orders_change_rate"),
+                        metric.get("verified_amount_fen"),
+                        metric.get("verified_amount_change_rate"),
+                        metric.get("verified_orders"),
+                        metric.get("verified_orders_change_rate"),
+                        metric.get("refund_amount_fen"),
+                        metric.get("refund_amount_change_rate"),
+                        metric.get("visitors"),
+                        metric.get("platform_updated_label"),
+                        captured_at,
+                    ),
+                )
+                metric_evidence_id = _evidence_id(
+                    "store_metric",
+                    workspace_id,
+                    metric["store_id"],
+                    range_value["from"],
+                    range_value["to"],
+                )
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO evidence_refs(
+                        id, workspace_id, entity_type, entity_id, source,
+                        label, captured_at, payload_json
+                    ) VALUES (?, ?, 'store_metric', ?, 'douyin_life', ?, ?, ?)
+                    """,
+                    (
+                        metric_evidence_id,
+                        workspace_id,
+                        metric["store_id"],
+                        "抖音来客门店经营指标",
+                        captured_at,
+                        json.dumps(
+                            {
+                                "platformUpdatedLabel": metric.get(
+                                    "platform_updated_label"
+                                ),
+                                "range": range_value,
+                                "sourceRangeLabel": metric["source_range_label"],
+                                "values": {
+                                    "grossMerchandiseValueFen": metric.get(
+                                        "gross_merchandise_value_fen"
+                                    ),
+                                    "orders": metric.get("orders"),
+                                    "refundAmountFen": metric.get(
+                                        "refund_amount_fen"
+                                    ),
+                                    "verifiedAmountFen": metric.get(
+                                        "verified_amount_fen"
+                                    ),
+                                    "verifiedOrders": metric.get(
+                                        "verified_orders"
+                                    ),
+                                    "visitors": metric.get("visitors"),
+                                },
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        ),
+                    ),
+                )
+                metrics_written += 1
+
             resources = json.loads(run["resources_json"])
             counts = {
                 "account": (1, 1),
                 "stores": (len(snapshot["stores"]), len(snapshot["stores"])),
                 "products": (len(snapshot["products"]), products_written),
-                "business_metrics": (len(snapshot["metrics"]), metrics_written),
+                "business_metrics": (
+                    len(snapshot["metrics"]) + len(snapshot.get("store_metrics", [])),
+                    metrics_written,
+                ),
             }
             partial = False
             for resource in resources:
@@ -525,9 +634,17 @@ class StoreBrainService:
                 error_message = None
                 if resource == "business_metrics" and read_count == 0:
                     partial = True
-                    resource_status = "skipped"
-                    error_code = "CAPABILITY_NOT_ALLOWED"
-                    error_message = "生意经尚未授权登录，未同步经营指标。"
+                    metric_state = snapshot.get("business_metrics_status", {}).get(
+                        "state", "not_authorized"
+                    )
+                    if metric_state == "unavailable":
+                        resource_status = "failed"
+                        error_code = "PLATFORM_READ_FAILED"
+                        error_message = "抖音来客经营数据暂时读取失败，可稍后重试。"
+                    else:
+                        resource_status = "skipped"
+                        error_code = "CAPABILITY_NOT_ALLOWED"
+                        error_message = "生意经尚未授权登录，未同步经营指标。"
                 conn.execute(
                     """
                     UPDATE sync_resource_results
@@ -563,7 +680,7 @@ class StoreBrainService:
                     f"audit_{uuid.uuid4().hex}",
                     workspace_id,
                     sync_run_id,
-                    f"只读同步 {products_written} 个商品。",
+                    f"只读同步 {products_written} 个商品、{metrics_written} 组经营指标。",
                     completed_at,
                 ),
             )
@@ -744,6 +861,7 @@ class StoreBrainService:
         duration = range_to - range_from
         previous_to = range_from
         previous_from = previous_to - duration
+        direct_changes: dict[str, float | None] = {}
         with self.database.connection() as conn:
             freshness = conn.execute(
                 "SELECT MAX(freshness_at) value FROM products WHERE workspace_id = ? AND store_id = ?",
@@ -768,13 +886,72 @@ class StoreBrainService:
                 ),
                 product_count,
             )
+            store_metric = conn.execute(
+                """
+                SELECT * FROM store_metrics
+                WHERE workspace_id = ? AND store_id = ?
+                  AND range_from = ? AND range_to = ?
+                ORDER BY freshness_at DESC, range_to DESC
+                LIMIT 1
+                """,
+                (workspace_id, store_id, range_value["from"], range_value["to"]),
+            ).fetchone()
+            if store_metric is not None:
+                evidence_id = _evidence_id(
+                    "store_metric",
+                    workspace_id,
+                    store_id,
+                    store_metric["range_from"],
+                    store_metric["range_to"],
+                )
+                gmv = store_metric["gmv_fen"]
+                orders = store_metric["orders"]
+                current = {
+                    "completeness": "complete",
+                    "evidence_ids": [evidence_id],
+                    "gmv": gmv,
+                    "orders": orders,
+                    "refund_amount": store_metric["refund_amount_fen"],
+                    "unit_price": (
+                        round(gmv / orders)
+                        if gmv is not None and orders is not None and orders > 0
+                        else None
+                    ),
+                    "verified_amount": store_metric["verified_amount_fen"],
+                    "verified_orders": store_metric["verified_orders"],
+                    "visitors": store_metric["visitors"],
+                }
+                previous = {key: None for key in current}
+                direct_changes = {
+                    "gmv": store_metric["gmv_change_rate"],
+                    "orders": store_metric["orders_change_rate"],
+                    "refund_amount": store_metric["refund_amount_change_rate"],
+                    "verified_amount": store_metric["verified_amount_change_rate"],
+                    "verified_orders": store_metric["verified_orders_change_rate"],
+                }
+                gmv_rate = store_metric["gmv_change_rate"]
+                orders_rate = store_metric["orders_change_rate"]
+                if (
+                    gmv_rate is not None
+                    and orders_rate is not None
+                    and orders_rate != -1
+                ):
+                    direct_changes["unit_price"] = round(
+                        (1 + gmv_rate) / (1 + orders_rate) - 1, 6
+                    )
+                freshness = store_metric["freshness_at"]
 
         def kpi(key: str) -> dict[str, Any]:
+            value = current.get(key)
             return {
-                "changeRate": change(current[key], previous[key]),
-                "completeness": current["completeness"],
+                "changeRate": direct_changes.get(
+                    key, change(current.get(key), previous.get(key))
+                ),
+                "completeness": (
+                    current["completeness"] if value is not None else "unavailable"
+                ),
                 "evidenceIds": current["evidence_ids"],
-                "value": current[key],
+                "value": value,
             }
 
         return {
@@ -782,8 +959,11 @@ class StoreBrainService:
             "grossMerchandiseValueFen": kpi("gmv"),
             "orders": kpi("orders"),
             "range": range_value,
+            "refundAmountFen": kpi("refund_amount"),
             "storeId": store_id,
             "unitPriceFen": kpi("unit_price"),
+            "verifiedAmountFen": kpi("verified_amount"),
+            "verifiedOrders": kpi("verified_orders"),
             "visitors": kpi("visitors"),
         }
 
@@ -3409,6 +3589,15 @@ class StoreBrainService:
                 """,
                 (workspace_id, run["store_id"]),
             ).fetchone()
+            store_metric = conn.execute(
+                """
+                SELECT * FROM store_metrics
+                WHERE workspace_id = ? AND store_id = ?
+                ORDER BY range_to DESC, freshness_at DESC
+                LIMIT 1
+                """,
+                (workspace_id, run["store_id"]),
+            ).fetchone()
             metrics = []
             if latest_range is not None:
                 metrics = conn.execute(
@@ -3470,8 +3659,20 @@ class StoreBrainService:
         orders = total_or_none(metric_values["orders"])
         refunds = total_or_none(metric_values["refunds"])
         visitors = total_or_none(metric_values["visitors"])
+        refund_amount = None
+        verified_amount = None
+        verified_orders = None
+        if store_metric is not None:
+            gmv = store_metric["gmv_fen"]
+            orders = store_metric["orders"]
+            refund_amount = store_metric["refund_amount_fen"]
+            verified_amount = store_metric["verified_amount_fen"]
+            verified_orders = store_metric["verified_orders"]
+            visitors = store_metric["visitors"]
         timestamps = [row["freshness_at"] for row in products]
         timestamps.extend(row["freshness_at"] for row in metrics)
+        if store_metric is not None:
+            timestamps.append(store_metric["freshness_at"])
         data_as_of = min(timestamps) if timestamps else run["completed_at"] or run["created_at"]
         return {
             "dataAsOf": data_as_of,
@@ -3479,6 +3680,7 @@ class StoreBrainService:
             "id": f"report_{run_id}",
             "metricCompleteness": {
                 "authorizedProductCount": len(metrics),
+                "storeAggregateAvailable": store_metric is not None,
                 "totalProductCount": len(products),
             },
             "priorities": [
@@ -3495,11 +3697,11 @@ class StoreBrainService:
             ],
             "range": (
                 {
-                    "from": latest_range["range_from"],
-                    "timezone": latest_range["timezone"],
-                    "to": latest_range["range_to"],
+                    "from": (store_metric or latest_range)["range_from"],
+                    "timezone": (store_metric or latest_range)["timezone"],
+                    "to": (store_metric or latest_range)["range_to"],
                 }
-                if latest_range is not None
+                if store_metric is not None or latest_range is not None
                 else None
             ),
             "runId": run_id,
@@ -3510,9 +3712,12 @@ class StoreBrainService:
                 "diagnosesCreated": run["diagnoses_created"],
                 "grossMerchandiseValueFen": gmv,
                 "orders": orders,
+                "refundAmountFen": refund_amount,
                 "refunds": refunds,
                 "totalProducts": len(products),
                 "unitPriceFen": round(gmv / orders) if gmv is not None and orders else None,
+                "verifiedAmountFen": verified_amount,
+                "verifiedOrders": verified_orders,
             },
         }
 

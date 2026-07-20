@@ -438,6 +438,36 @@ CREATE INDEX scheduled_executions_due_idx
 ON scheduled_executions(workspace_id, status, execute_at);
 """
 
+MIGRATION_10 = """
+CREATE TABLE store_metrics (
+    workspace_id TEXT NOT NULL,
+    store_id TEXT NOT NULL,
+    range_from TEXT NOT NULL,
+    range_to TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    source_range_label TEXT NOT NULL CHECK(source_range_label IN (
+        'today', 'yesterday', 'last_7_days', 'last_30_days', 'this_month'
+    )),
+    gmv_fen INTEGER,
+    gmv_change_rate REAL,
+    orders INTEGER,
+    orders_change_rate REAL,
+    verified_amount_fen INTEGER,
+    verified_amount_change_rate REAL,
+    verified_orders INTEGER,
+    verified_orders_change_rate REAL,
+    refund_amount_fen INTEGER,
+    refund_amount_change_rate REAL,
+    visitors INTEGER,
+    platform_updated_label TEXT,
+    freshness_at TEXT NOT NULL,
+    PRIMARY KEY(workspace_id, store_id, range_from, range_to),
+    FOREIGN KEY(workspace_id, store_id) REFERENCES stores(workspace_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX store_metrics_store_range_idx
+ON store_metrics(workspace_id, store_id, range_to DESC, freshness_at DESC);
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -448,6 +478,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (7, MIGRATION_7),
     (8, MIGRATION_8),
     (9, MIGRATION_9),
+    (10, MIGRATION_10),
 )
 
 

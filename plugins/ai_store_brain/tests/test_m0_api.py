@@ -126,6 +126,31 @@ def test_first_sync_is_partial_when_business_metrics_are_not_authorized(
     assert products["items"][0]["metrics"]["orders"] is None
 
 
+def test_sync_distinguishes_platform_read_failure_from_missing_authorization(
+    client: TestClient,
+) -> None:
+    sync_run = create_sync(client)
+    payload = snapshot_payload()
+    payload["businessMetricsStatus"] = {
+        "errorCode": "PLATFORM_READ_FAILED",
+        "state": "unavailable",
+    }
+
+    response = client.post(
+        f"/api/plugins/ai-store-brain/sync-runs/{sync_run['id']}/ingest",
+        json=payload,
+    )
+
+    assert response.status_code == 200
+    metrics = next(
+        resource
+        for resource in response.json()["resources"]
+        if resource["resource"] == "business_metrics"
+    )
+    assert metrics["status"] == "failed"
+    assert metrics["errorCode"] == "PLATFORM_READ_FAILED"
+
+
 def test_snapshot_ingestion_is_idempotent(client: TestClient) -> None:
     sync_run = create_sync(client, include_metrics=False)
     url = f"/api/plugins/ai-store-brain/sync-runs/{sync_run['id']}/ingest"

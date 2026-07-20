@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { isStoreBrainErrorCode, StoreBrainApiError } from './errors'
+import { latestCompletedChinaDaysRange } from './range'
 import {
   canReadStoreBrainData,
   canTransitionApproval,
@@ -19,6 +20,16 @@ const CAPABILITIES = {
   canWriteTags: false,
   canWriteTitle: false
 } as const
+
+describe('AI 店脑平台自然日区间', () => {
+  it('近 7 日映射为北京时间前 7 个完整自然日', () => {
+    expect(latestCompletedChinaDaysRange(7, new Date('2026-07-20T09:00:00Z'))).toEqual({
+      from: '2026-07-12T16:00:00.000Z',
+      timezone: 'Asia/Shanghai',
+      to: '2026-07-19T16:00:00.000Z'
+    })
+  })
+})
 
 function connection(
   overrides: Partial<StoreBrainConnectionStatus> = {}

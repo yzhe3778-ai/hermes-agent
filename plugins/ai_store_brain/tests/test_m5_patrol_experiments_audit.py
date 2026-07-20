@@ -11,6 +11,7 @@ from plugins.ai_store_brain.adapters.cron import HermesCronAdapter
 from plugins.ai_store_brain.domain.service import StoreBrainService, default_database
 
 from .test_m0_api import client, create_sync, snapshot_payload
+from .test_m1_analytics import snapshot_with_store_metric
 
 
 class FakeCron:
@@ -135,6 +136,7 @@ def test_patrol_maps_to_hermes_cron_is_idempotent_and_never_writes_platform(
     assert report.json()["dataAsOf"] == "2026-07-20T00:00:00Z"
     assert report.json()["metricCompleteness"] == {
         "authorizedProductCount": 0,
+        "storeAggregateAvailable": False,
         "totalProductCount": 1,
     }
     assert report.json()["range"] is None
@@ -197,6 +199,45 @@ def test_patrol_maps_to_hermes_cron_is_idempotent_and_never_writes_platform(
     assert "未配置任何自动平台写入" in patrol_audit["summary"]
     assert "cookie" not in str(audits).lower()
     assert "token" not in str(audits).lower()
+
+
+def test_patrol_report_prefers_authorized_store_aggregate_metrics(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sync = create_sync(client)
+    ingested = client.post(
+        f"/api/plugins/ai-store-brain/sync-runs/{sync['id']}/ingest",
+        json=snapshot_with_store_metric(),
+    )
+    assert ingested.status_code == 200
+
+    service = StoreBrainService(
+        default_database(),
+        cron=FakeCron(),  # type: ignore[arg-type]
+        clock=lambda: datetime(2026, 7, 20, 12, tzinfo=UTC),
+    )
+    monkeypatch.setattr(plugin_api, "_service", lambda: service)
+    schedule = client.put(
+        "/api/plugins/ai-store-brain/schedules/store-1",
+        json={
+            "cronExpression": "0 9 * * *",
+            "enabled": True,
+            "timezone": "Asia/Shanghai",
+        },
+    )
+    assert schedule.status_code == 200
+    run = client.post("/api/plugins/ai-store-brain/runs", json={"storeId": "store-1"})
+    assert run.status_code == 201
+
+    report = client.get(
+        f"/api/plugins/ai-store-brain/reports/{run.json()['id']}"
+    ).json()
+    assert report["metricCompleteness"]["storeAggregateAvailable"] is True
+    assert report["summary"]["grossMerchandiseValueFen"] == 83_780
+    assert report["summary"]["orders"] == 11
+    assert report["summary"]["verifiedAmountFen"] == 1_880
+    assert report["summary"]["refundAmountFen"] == 78_900
+    assert report["range"]["from"] == "2026-07-13T00:00:00Z"
 
 
 def test_experiment_requires_verified_execution_and_audit_is_append_only(

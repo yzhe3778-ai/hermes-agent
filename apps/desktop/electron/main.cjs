@@ -7117,7 +7117,7 @@ ipcMain.handle('hermes:browser:goForward', (event, sessionId) => {
 ipcMain.handle('hermes:store-brain:session:status', () => aiStoreBrainSessionManager.status())
 ipcMain.handle('hermes:store-brain:session:open-login', () => aiStoreBrainSessionManager.openLogin())
 ipcMain.handle('hermes:store-brain:session:verify', () => aiStoreBrainSessionManager.verify())
-ipcMain.handle('hermes:store-brain:session:read-snapshot', () => aiStoreBrainSessionManager.readSnapshot())
+ipcMain.handle('hermes:store-brain:session:read-snapshot', (_event, input) => aiStoreBrainSessionManager.readSnapshot(input))
 ipcMain.handle('hermes:store-brain:adapter:execute', async (_event, authorization) => {
   return executeAuthorizedPlan(
     aiStoreBrainSessionManager,
