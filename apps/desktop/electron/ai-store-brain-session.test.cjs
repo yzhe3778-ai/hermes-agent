@@ -37,6 +37,17 @@ test('Cookie parser accepts supported Douyin scopes without returning values in 
   assert.equal(JSON.stringify(parsed.summary).includes('secret-value'), false)
 })
 
+test('Cookie parser accepts Netscape parent-domain notation for life.douyin.com', () => {
+  const future = Math.floor(Date.now() / 1000) + 3_600
+  const parsed = parseCookieFile(`.life.douyin.com\tTRUE\t/\tTRUE\t${future}\tlife_session\tsecret`)
+
+  assert.equal(parsed.summary.acceptedCount, 1)
+  assert.equal(parsed.summary.domainCount, 1)
+  assert.equal(parsed.cookies[0].domain, '.life.douyin.com')
+  assert.equal(parsed.cookies[0].url, 'https://life.douyin.com/')
+  assert.equal(JSON.stringify(parsed.summary).includes('secret'), false)
+})
+
 test('Cookie parser rejects expired, malformed and out-of-scope files', () => {
   assert.throws(
     () =>

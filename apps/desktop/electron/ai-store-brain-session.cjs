@@ -7,7 +7,7 @@ const AI_STORE_BRAIN_VERIFY_URL = 'https://life.douyin.com/p/goods-list'
 const COOKIE_FILE_MAX_BYTES = 2 * 1024 * 1024
 const PENDING_IMPORT_TTL_MS = 5 * 60 * 1000
 
-const ALLOWED_COOKIE_DOMAINS = new Set(['douyin.com', '.douyin.com', 'life.douyin.com'])
+const ALLOWED_COOKIE_DOMAINS = new Set(['douyin.com', '.douyin.com', 'life.douyin.com', '.life.douyin.com'])
 
 const EMPTY_CAPABILITIES = Object.freeze({
   canReadBusinessMetrics: false,
