@@ -9,7 +9,7 @@ MIGRATION_1 = """
 CREATE TABLE collection_jobs (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('keyword_search', 'live_room')),
+    kind TEXT NOT NULL CHECK (kind IN ('keyword_search', 'video_comments', 'live_room')),
     query_json TEXT NOT NULL,
     status TEXT NOT NULL CHECK (
         status IN ('draft', 'queued', 'running', 'paused', 'completed', 'failed', 'cancelled')
@@ -235,12 +235,70 @@ CREATE INDEX reply_actions_status_updated_idx
 """
 
 
+MIGRATION_6 = """
+CREATE TABLE collection_job_content_items (
+    collection_job_id TEXT NOT NULL REFERENCES collection_jobs(id) ON DELETE RESTRICT,
+    workspace_id TEXT NOT NULL,
+    content_item_id TEXT NOT NULL REFERENCES content_items(id) ON DELETE RESTRICT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(collection_job_id, content_item_id)
+);
+CREATE INDEX collection_job_content_items_workspace_idx
+    ON collection_job_content_items(workspace_id, collection_job_id, created_at);
+
+CREATE TABLE collection_job_comments (
+    collection_job_id TEXT NOT NULL REFERENCES collection_jobs(id) ON DELETE RESTRICT,
+    workspace_id TEXT NOT NULL,
+    comment_id TEXT NOT NULL REFERENCES comments(id) ON DELETE RESTRICT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(collection_job_id, comment_id)
+);
+CREATE INDEX collection_job_comments_workspace_idx
+    ON collection_job_comments(workspace_id, collection_job_id, created_at);
+
+INSERT OR IGNORE INTO collection_job_content_items(
+    collection_job_id, workspace_id, content_item_id, created_at
+)
+SELECT collection_jobs.id, content_items.workspace_id, content_items.id, content_items.created_at
+FROM content_items
+JOIN collection_jobs
+  ON collection_jobs.workspace_id = content_items.workspace_id
+ AND collection_jobs.id = substr(content_items.raw_ref, 1, instr(content_items.raw_ref, '/') - 1)
+WHERE content_items.raw_ref IS NOT NULL AND instr(content_items.raw_ref, '/') > 1;
+
+INSERT OR IGNORE INTO collection_job_comments(
+    collection_job_id, workspace_id, comment_id, created_at
+)
+SELECT collection_jobs.id, comments.workspace_id, comments.id, comments.created_at
+FROM comments
+JOIN collection_jobs
+  ON collection_jobs.workspace_id = comments.workspace_id
+ AND collection_jobs.id = substr(comments.raw_ref, 1, instr(comments.raw_ref, '/') - 1)
+WHERE comments.raw_ref IS NOT NULL AND instr(comments.raw_ref, '/') > 1;
+"""
+
+
+MIGRATION_7 = """
+PRAGMA writable_schema = ON;
+UPDATE sqlite_schema
+SET sql = replace(
+    sql,
+    'kind IN (''keyword_search'', ''live_room'')',
+    'kind IN (''keyword_search'', ''video_comments'', ''live_room'')'
+)
+WHERE type = 'table' AND name = 'collection_jobs';
+PRAGMA writable_schema = OFF;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
     (3, MIGRATION_3),
     (4, MIGRATION_4),
     (5, MIGRATION_5),
+    (6, MIGRATION_6),
+    (7, MIGRATION_7),
 )
 
 

@@ -1,0 +1,414 @@
+0 verbose cli /Users/ruoyu/.nvm/versions/node/v24.16.0/bin/node /Users/ruoyu/.nvm/versions/node/v24.16.0/bin/npm
+1 info using npm@11.13.0
+2 info using node@v24.16.0
+3 silly config load:file:/Users/ruoyu/.nvm/versions/node/v24.16.0/lib/node_modules/npm/npmrc
+4 silly config load:file:/Users/ruoyu/Documents/diannao/hermes-agent/.superpowers/ai-store-brain-prototype/.npmrc
+5 silly config load:file:/Users/ruoyu/.npmrc
+6 silly config load:file:/Users/ruoyu/.nvm/versions/node/v24.16.0/etc/npmrc
+7 verbose title npm install recharts
+8 verbose argv "install" "recharts"
+9 verbose logfile logs-max:10 dir:/Users/ruoyu/Documents/diannao/hermes-agent/.superpowers/ai-store-brain-prototype/.npm-cache/_logs/2026-07-20T03_27_02_782Z-
+10 verbose logfile /Users/ruoyu/Documents/diannao/hermes-agent/.superpowers/ai-store-brain-prototype/.npm-cache/_logs/2026-07-20T03_27_02_782Z-debug-0.log
+11 silly logfile done cleaning log files
+12 silly packumentCache heap:4496293888 maxSize:1124073472 maxEntrySize:562036736
+13 silly idealTree buildDeps
+14 silly fetch manifest recharts@*
+15 silly packumentCache full:https://registry.npmjs.org/recharts cache-miss
+16 http fetch GET 200 https://registry.npmjs.org/recharts 456ms (cache miss)
+17 silly packumentCache full:https://registry.npmjs.org/recharts set size:undefined disposed:false
+18 silly fetch manifest react@19.2.0
+19 silly packumentCache full:https://registry.npmjs.org/react cache-miss
+20 http cache https://registry.npmjs.org/react 14ms (cache hit)
+21 silly packumentCache full:https://registry.npmjs.org/react set size:6805811 disposed:false
+22 silly fetch manifest react-dom@19.2.0
+23 silly packumentCache full:https://registry.npmjs.org/react-dom cache-miss
+24 http cache https://registry.npmjs.org/react-dom 14ms (cache hit)
+25 silly packumentCache full:https://registry.npmjs.org/react-dom set size:9121038 disposed:false
+26 silly fetch manifest react-is@^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+27 silly packumentCache full:https://registry.npmjs.org/react-is cache-miss
+28 http fetch GET 200 https://registry.npmjs.org/react-is 502ms (cache miss)
+29 silly packumentCache full:https://registry.npmjs.org/react-is set size:undefined disposed:false
+30 silly placeDep ROOT recharts@3.9.2 OK for: ai-store-brain-prototype@0.0.0 want: *
+31 silly placeDep ROOT react-is@19.2.7 OK for: recharts@3.9.2 want: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+32 silly fetch manifest @reduxjs/toolkit@^1.9.0 || 2.x.x
+33 silly packumentCache full:https://registry.npmjs.org/@reduxjs%2ftoolkit cache-miss
+34 silly fetch manifest clsx@^2.1.1
+35 silly packumentCache full:https://registry.npmjs.org/clsx cache-miss
+36 silly fetch manifest decimal.js-light@^2.5.1
+37 silly packumentCache full:https://registry.npmjs.org/decimal.js-light cache-miss
+38 silly fetch manifest es-toolkit@^1.39.3
+39 silly packumentCache full:https://registry.npmjs.org/es-toolkit cache-miss
+40 silly fetch manifest eventemitter3@^5.0.1
+41 silly packumentCache full:https://registry.npmjs.org/eventemitter3 cache-miss
+42 silly fetch manifest immer@^11.1.8
+43 silly packumentCache full:https://registry.npmjs.org/immer cache-miss
+44 silly fetch manifest react-redux@8.x.x || 9.x.x
+45 silly packumentCache full:https://registry.npmjs.org/react-redux cache-miss
+46 silly fetch manifest reselect@5.2.0
+47 silly packumentCache full:https://registry.npmjs.org/reselect cache-miss
+48 silly fetch manifest tiny-invariant@^1.3.3
+49 silly packumentCache full:https://registry.npmjs.org/tiny-invariant cache-miss
+50 http fetch GET 200 https://registry.npmjs.org/@reduxjs%2ftoolkit 170ms (cache miss)
+51 silly packumentCache full:https://registry.npmjs.org/@reduxjs%2ftoolkit set size:undefined disposed:false
+52 silly fetch manifest use-sync-external-store@^1.2.2
+53 silly packumentCache full:https://registry.npmjs.org/use-sync-external-store cache-miss
+54 http fetch GET 200 https://registry.npmjs.org/clsx 400ms (cache miss)
+55 silly packumentCache full:https://registry.npmjs.org/clsx set size:undefined disposed:false
+56 silly fetch manifest victory-vendor@^37.0.2
+57 silly packumentCache full:https://registry.npmjs.org/victory-vendor cache-miss
+58 http fetch GET 200 https://registry.npmjs.org/decimal.js-light 410ms (cache miss)
+59 silly packumentCache full:https://registry.npmjs.org/decimal.js-light set size:undefined disposed:false
+60 http fetch GET 200 https://registry.npmjs.org/eventemitter3 419ms (cache miss)
+61 silly packumentCache full:https://registry.npmjs.org/eventemitter3 set size:undefined disposed:false
+62 http fetch GET 200 https://registry.npmjs.org/tiny-invariant 420ms (cache miss)
+63 silly packumentCache full:https://registry.npmjs.org/tiny-invariant set size:undefined disposed:false
+64 http fetch GET 200 https://registry.npmjs.org/reselect 452ms (cache miss)
+65 silly packumentCache full:https://registry.npmjs.org/reselect set size:undefined disposed:false
+66 http fetch GET 200 https://registry.npmjs.org/react-redux 525ms (cache miss)
+67 silly packumentCache full:https://registry.npmjs.org/react-redux set size:undefined disposed:false
+68 http fetch GET 200 https://registry.npmjs.org/immer 557ms (cache miss)
+69 silly packumentCache full:https://registry.npmjs.org/immer set size:undefined disposed:false
+70 http fetch GET 200 https://registry.npmjs.org/victory-vendor 169ms (cache miss)
+71 silly packumentCache full:https://registry.npmjs.org/victory-vendor set size:undefined disposed:false
+72 http fetch GET 200 https://registry.npmjs.org/es-toolkit 795ms (cache miss)
+73 silly packumentCache full:https://registry.npmjs.org/es-toolkit set size:undefined disposed:false
+74 http fetch GET 200 https://registry.npmjs.org/use-sync-external-store 710ms (cache miss)
+75 silly packumentCache full:https://registry.npmjs.org/use-sync-external-store set size:undefined disposed:false
+76 silly fetch manifest react@^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+77 silly packumentCache full:https://registry.npmjs.org/react cache-miss
+78 http cache https://registry.npmjs.org/react 12ms (cache hit)
+79 silly packumentCache full:https://registry.npmjs.org/react set size:6805811 disposed:false
+80 silly fetch manifest @types/react@^18.2.25 || ^19
+81 silly packumentCache full:https://registry.npmjs.org/@types%2freact cache-miss
+82 http fetch GET 200 https://registry.npmjs.org/@types%2freact 243ms (cache miss)
+83 silly packumentCache full:https://registry.npmjs.org/@types%2freact set size:undefined disposed:false
+84 silly fetch manifest redux@^5.0.0
+85 silly packumentCache full:https://registry.npmjs.org/redux cache-miss
+86 http fetch GET 200 https://registry.npmjs.org/redux 145ms (cache miss)
+87 silly packumentCache full:https://registry.npmjs.org/redux set size:undefined disposed:false
+88 silly placeDep ROOT @reduxjs/toolkit@2.12.0 OK for: recharts@3.9.2 want: ^1.9.0 || 2.x.x
+89 silly placeDep ROOT clsx@2.1.1 OK for: recharts@3.9.2 want: ^2.1.1
+90 silly placeDep ROOT decimal.js-light@2.5.1 OK for: recharts@3.9.2 want: ^2.5.1
+91 silly placeDep ROOT es-toolkit@1.49.0 OK for: recharts@3.9.2 want: ^1.39.3
+92 silly placeDep ROOT eventemitter3@5.0.4 OK for: recharts@3.9.2 want: ^5.0.1
+93 silly placeDep ROOT immer@11.1.15 OK for: recharts@3.9.2 want: ^11.1.8
+94 silly placeDep ROOT react-redux@9.3.0 OK for: recharts@3.9.2 want: 8.x.x || 9.x.x
+95 silly placeDep ROOT reselect@5.2.0 OK for: recharts@3.9.2 want: 5.2.0
+96 silly placeDep ROOT tiny-invariant@1.3.3 OK for: recharts@3.9.2 want: ^1.3.3
+97 silly placeDep ROOT use-sync-external-store@1.6.0 OK for: recharts@3.9.2 want: ^1.2.2
+98 silly placeDep ROOT victory-vendor@37.3.6 OK for: recharts@3.9.2 want: ^37.0.2
+99 silly fetch manifest @standard-schema/spec@^1.0.0
+100 silly packumentCache full:https://registry.npmjs.org/@standard-schema%2fspec cache-miss
+101 silly fetch manifest @standard-schema/utils@^0.3.0
+102 silly packumentCache full:https://registry.npmjs.org/@standard-schema%2futils cache-miss
+103 silly fetch manifest immer@^11.0.0
+104 silly packumentCache full:https://registry.npmjs.org/immer cache-miss
+105 silly fetch manifest redux@^5.0.1
+106 silly packumentCache full:https://registry.npmjs.org/redux cache-miss
+107 silly fetch manifest redux-thunk@^3.1.0
+108 silly packumentCache full:https://registry.npmjs.org/redux-thunk cache-miss
+109 silly fetch manifest reselect@^5.1.0
+110 silly packumentCache full:https://registry.npmjs.org/reselect cache-miss
+111 silly fetch manifest @types/use-sync-external-store@^0.0.6
+112 silly packumentCache full:https://registry.npmjs.org/@types%2fuse-sync-external-store cache-miss
+113 silly fetch manifest use-sync-external-store@^1.4.0
+114 silly packumentCache full:https://registry.npmjs.org/use-sync-external-store cache-miss
+115 silly fetch manifest d3-ease@^3.0.1
+116 silly packumentCache full:https://registry.npmjs.org/d3-ease cache-miss
+117 http cache https://registry.npmjs.org/immer 87ms (cache hit)
+118 silly packumentCache full:https://registry.npmjs.org/immer set size:787228 disposed:false
+119 silly fetch manifest d3-time@^3.0.0
+120 silly packumentCache full:https://registry.npmjs.org/d3-time cache-miss
+121 http cache https://registry.npmjs.org/redux 108ms (cache hit)
+122 silly packumentCache full:https://registry.npmjs.org/redux set size:553833 disposed:false
+123 silly fetch manifest d3-array@^3.1.6
+124 silly packumentCache full:https://registry.npmjs.org/d3-array cache-miss
+125 http cache https://registry.npmjs.org/use-sync-external-store 119ms (cache hit)
+126 silly packumentCache full:https://registry.npmjs.org/use-sync-external-store set size:4841454 disposed:false
+127 silly fetch manifest d3-scale@^4.0.2
+128 silly packumentCache full:https://registry.npmjs.org/d3-scale cache-miss
+129 http cache https://registry.npmjs.org/reselect 135ms (cache hit)
+130 silly packumentCache full:https://registry.npmjs.org/reselect set size:353417 disposed:false
+131 silly fetch manifest d3-shape@^3.1.0
+132 silly packumentCache full:https://registry.npmjs.org/d3-shape cache-miss
+133 http fetch GET 200 https://registry.npmjs.org/redux-thunk 210ms (cache miss)
+134 silly packumentCache full:https://registry.npmjs.org/redux-thunk set size:undefined disposed:false
+135 silly fetch manifest d3-timer@^3.0.1
+136 silly packumentCache full:https://registry.npmjs.org/d3-timer cache-miss
+137 http fetch GET 200 https://registry.npmjs.org/@types%2fuse-sync-external-store 213ms (cache miss)
+138 silly packumentCache full:https://registry.npmjs.org/@types%2fuse-sync-external-store set size:undefined disposed:false
+139 silly fetch manifest @types/d3-ease@^3.0.0
+140 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-ease cache-miss
+141 http fetch GET 200 https://registry.npmjs.org/d3-ease 214ms (cache miss)
+142 silly packumentCache full:https://registry.npmjs.org/d3-ease set size:undefined disposed:false
+143 silly fetch manifest @types/d3-time@^3.0.0
+144 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-time cache-miss
+145 http fetch GET 200 https://registry.npmjs.org/@standard-schema%2futils 223ms (cache miss)
+146 silly packumentCache full:https://registry.npmjs.org/@standard-schema%2futils set size:undefined disposed:false
+147 silly fetch manifest d3-interpolate@^3.0.1
+148 silly packumentCache full:https://registry.npmjs.org/d3-interpolate cache-miss
+149 http fetch GET 200 https://registry.npmjs.org/@standard-schema%2fspec 225ms (cache miss)
+150 silly packumentCache full:https://registry.npmjs.org/@standard-schema%2fspec set size:undefined disposed:false
+151 silly fetch manifest @types/d3-array@^3.0.3
+152 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-array cache-miss
+153 http fetch GET 200 https://registry.npmjs.org/d3-time 153ms (cache miss)
+154 silly packumentCache full:https://registry.npmjs.org/d3-time set size:undefined disposed:false
+155 silly fetch manifest @types/d3-scale@^4.0.2
+156 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-scale cache-miss
+157 http fetch GET 200 https://registry.npmjs.org/d3-array 177ms (cache miss)
+158 silly packumentCache full:https://registry.npmjs.org/d3-array set size:undefined disposed:false
+159 silly fetch manifest @types/d3-shape@^3.1.0
+160 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-shape cache-miss
+161 http fetch GET 200 https://registry.npmjs.org/d3-shape 157ms (cache miss)
+162 silly packumentCache full:https://registry.npmjs.org/d3-shape set size:undefined disposed:false
+163 silly fetch manifest @types/d3-timer@^3.0.0
+164 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-timer cache-miss
+165 http fetch GET 200 https://registry.npmjs.org/d3-scale 169ms (cache miss)
+166 silly packumentCache full:https://registry.npmjs.org/d3-scale set size:undefined disposed:false
+167 silly fetch manifest @types/d3-interpolate@^3.0.1
+168 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-interpolate cache-miss
+169 http fetch GET 200 https://registry.npmjs.org/d3-timer 146ms (cache miss)
+170 silly packumentCache full:https://registry.npmjs.org/d3-timer set size:undefined disposed:false
+171 http fetch GET 200 https://registry.npmjs.org/d3-interpolate 167ms (cache miss)
+172 silly packumentCache full:https://registry.npmjs.org/d3-interpolate set size:undefined disposed:false
+173 http fetch GET 200 https://registry.npmjs.org/@types%2fd3-time 176ms (cache miss)
+174 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-time set size:undefined disposed:false
+175 http fetch GET 200 https://registry.npmjs.org/@types%2fd3-ease 191ms (cache miss)
+176 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-ease set size:undefined disposed:false
+177 http fetch GET 200 https://registry.npmjs.org/@types%2fd3-array 181ms (cache miss)
+178 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-array set size:undefined disposed:false
+179 http fetch GET 200 https://registry.npmjs.org/@types%2fd3-scale 164ms (cache miss)
+180 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-scale set size:undefined disposed:false
+181 http fetch GET 200 https://registry.npmjs.org/@types%2fd3-interpolate 140ms (cache miss)
+182 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-interpolate set size:undefined disposed:false
+183 http fetch GET 200 https://registry.npmjs.org/@types%2fd3-shape 157ms (cache miss)
+184 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-shape set size:undefined disposed:false
+185 http fetch GET 200 https://registry.npmjs.org/@types%2fd3-timer 155ms (cache miss)
+186 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-timer set size:undefined disposed:false
+187 silly placeDep ROOT @standard-schema/spec@1.1.0 OK for: @reduxjs/toolkit@2.12.0 want: ^1.0.0
+188 silly placeDep ROOT @standard-schema/utils@0.3.0 OK for: @reduxjs/toolkit@2.12.0 want: ^0.3.0
+189 silly placeDep ROOT redux@5.0.1 OK for: @reduxjs/toolkit@2.12.0 want: ^5.0.1
+190 silly placeDep ROOT redux-thunk@3.1.0 OK for: @reduxjs/toolkit@2.12.0 want: ^3.1.0
+191 silly placeDep ROOT @types/use-sync-external-store@0.0.6 OK for: react-redux@9.3.0 want: ^0.0.6
+192 silly placeDep ROOT @types/d3-array@3.2.2 OK for: victory-vendor@37.3.6 want: ^3.0.3
+193 silly placeDep ROOT @types/d3-ease@3.0.2 OK for: victory-vendor@37.3.6 want: ^3.0.0
+194 silly placeDep ROOT @types/d3-interpolate@3.0.4 OK for: victory-vendor@37.3.6 want: ^3.0.1
+195 silly placeDep ROOT @types/d3-scale@4.0.9 OK for: victory-vendor@37.3.6 want: ^4.0.2
+196 silly placeDep ROOT @types/d3-shape@3.1.8 OK for: victory-vendor@37.3.6 want: ^3.1.0
+197 silly placeDep ROOT @types/d3-time@3.0.4 OK for: victory-vendor@37.3.6 want: ^3.0.0
+198 silly placeDep ROOT @types/d3-timer@3.0.2 OK for: victory-vendor@37.3.6 want: ^3.0.0
+199 silly placeDep ROOT d3-array@3.2.4 OK for: victory-vendor@37.3.6 want: ^3.1.6
+200 silly placeDep ROOT d3-ease@3.0.1 OK for: victory-vendor@37.3.6 want: ^3.0.1
+201 silly placeDep ROOT d3-interpolate@3.0.1 OK for: victory-vendor@37.3.6 want: ^3.0.1
+202 silly placeDep ROOT d3-scale@4.0.2 OK for: victory-vendor@37.3.6 want: ^4.0.2
+203 silly placeDep ROOT d3-shape@3.2.0 OK for: victory-vendor@37.3.6 want: ^3.1.0
+204 silly placeDep ROOT d3-time@3.1.0 OK for: victory-vendor@37.3.6 want: ^3.0.0
+205 silly placeDep ROOT d3-timer@3.0.1 OK for: victory-vendor@37.3.6 want: ^3.0.1
+206 silly fetch manifest @types/d3-color@*
+207 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-color cache-miss
+208 silly fetch manifest @types/d3-time@*
+209 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-time cache-miss
+210 silly fetch manifest @types/d3-path@*
+211 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-path cache-miss
+212 silly fetch manifest internmap@1 - 2
+213 silly packumentCache full:https://registry.npmjs.org/internmap cache-miss
+214 silly fetch manifest d3-color@1 - 3
+215 silly packumentCache full:https://registry.npmjs.org/d3-color cache-miss
+216 silly fetch manifest d3-format@1 - 3
+217 silly packumentCache full:https://registry.npmjs.org/d3-format cache-miss
+218 silly fetch manifest d3-time@2.1.1 - 3
+219 silly packumentCache full:https://registry.npmjs.org/d3-time cache-miss
+220 silly fetch manifest d3-time-format@2 - 4
+221 silly packumentCache full:https://registry.npmjs.org/d3-time-format cache-miss
+222 silly fetch manifest d3-path@^3.1.0
+223 silly packumentCache full:https://registry.npmjs.org/d3-path cache-miss
+224 http cache https://registry.npmjs.org/d3-time 6ms (cache hit)
+225 silly packumentCache full:https://registry.npmjs.org/d3-time set size:150406 disposed:false
+226 http cache https://registry.npmjs.org/@types%2fd3-time 10ms (cache hit)
+227 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-time set size:52652 disposed:false
+228 http fetch GET 200 https://registry.npmjs.org/internmap 129ms (cache miss)
+229 silly packumentCache full:https://registry.npmjs.org/internmap set size:undefined disposed:false
+230 http fetch GET 200 https://registry.npmjs.org/d3-format 133ms (cache miss)
+231 silly packumentCache full:https://registry.npmjs.org/d3-format set size:undefined disposed:false
+232 http fetch GET 200 https://registry.npmjs.org/d3-path 143ms (cache miss)
+233 silly packumentCache full:https://registry.npmjs.org/d3-path set size:undefined disposed:false
+234 http fetch GET 200 https://registry.npmjs.org/@types%2fd3-color 155ms (cache miss)
+235 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-color set size:undefined disposed:false
+236 http fetch GET 200 https://registry.npmjs.org/@types%2fd3-path 155ms (cache miss)
+237 silly packumentCache full:https://registry.npmjs.org/@types%2fd3-path set size:undefined disposed:false
+238 http fetch GET 200 https://registry.npmjs.org/d3-time-format 153ms (cache miss)
+239 silly packumentCache full:https://registry.npmjs.org/d3-time-format set size:undefined disposed:false
+240 http fetch GET 200 https://registry.npmjs.org/d3-color 155ms (cache miss)
+241 silly packumentCache full:https://registry.npmjs.org/d3-color set size:undefined disposed:false
+242 silly placeDep ROOT @types/d3-color@3.1.3 OK for: @types/d3-interpolate@3.0.4 want: *
+243 silly placeDep ROOT @types/d3-path@3.1.1 OK for: @types/d3-shape@3.1.8 want: *
+244 silly placeDep ROOT internmap@2.0.3 OK for: d3-array@3.2.4 want: 1 - 2
+245 silly placeDep ROOT d3-color@3.1.0 OK for: d3-interpolate@3.0.1 want: 1 - 3
+246 silly placeDep ROOT d3-format@3.1.2 OK for: d3-scale@4.0.2 want: 1 - 3
+247 silly placeDep ROOT d3-time-format@4.1.0 OK for: d3-scale@4.0.2 want: 2 - 4
+248 silly placeDep ROOT d3-path@3.1.0 OK for: d3-shape@3.2.0 want: ^3.1.0
+249 silly reify moves {}
+250 http cache d3-path@https://registry.npmjs.org/d3-path/-/d3-path-3.1.0.tgz 0ms (cache hit)
+251 http cache d3-color@https://registry.npmjs.org/d3-color/-/d3-color-3.1.0.tgz 0ms (cache hit)
+252 http cache d3-format@https://registry.npmjs.org/d3-format/-/d3-format-3.1.2.tgz 1ms (cache hit)
+253 http cache d3-time-format@https://registry.npmjs.org/d3-time-format/-/d3-time-format-4.1.0.tgz 0ms (cache hit)
+254 http cache @types/d3-path@https://registry.npmjs.org/@types/d3-path/-/d3-path-3.1.1.tgz 0ms (cache hit)
+255 http cache internmap@https://registry.npmjs.org/internmap/-/internmap-2.0.3.tgz 0ms (cache hit)
+256 http cache @types/d3-color@https://registry.npmjs.org/@types/d3-color/-/d3-color-3.1.3.tgz 0ms (cache hit)
+257 http cache d3-timer@https://registry.npmjs.org/d3-timer/-/d3-timer-3.0.1.tgz 0ms (cache hit)
+258 http cache d3-shape@https://registry.npmjs.org/d3-shape/-/d3-shape-3.2.0.tgz 0ms (cache hit)
+259 http cache d3-scale@https://registry.npmjs.org/d3-scale/-/d3-scale-4.0.2.tgz 0ms (cache hit)
+260 http cache d3-ease@https://registry.npmjs.org/d3-ease/-/d3-ease-3.0.1.tgz 0ms (cache hit)
+261 http cache d3-interpolate@https://registry.npmjs.org/d3-interpolate/-/d3-interpolate-3.0.1.tgz 0ms (cache hit)
+262 http cache d3-time@https://registry.npmjs.org/d3-time/-/d3-time-3.1.0.tgz 0ms (cache hit)
+263 http cache @types/d3-timer@https://registry.npmjs.org/@types/d3-timer/-/d3-timer-3.0.2.tgz 0ms (cache hit)
+264 http cache @types/d3-time@https://registry.npmjs.org/@types/d3-time/-/d3-time-3.0.4.tgz 0ms (cache hit)
+265 http cache @types/d3-shape@https://registry.npmjs.org/@types/d3-shape/-/d3-shape-3.1.8.tgz 0ms (cache hit)
+266 http cache @types/d3-scale@https://registry.npmjs.org/@types/d3-scale/-/d3-scale-4.0.9.tgz 0ms (cache hit)
+267 http cache @types/d3-ease@https://registry.npmjs.org/@types/d3-ease/-/d3-ease-3.0.2.tgz 0ms (cache hit)
+268 http cache @types/d3-interpolate@https://registry.npmjs.org/@types/d3-interpolate/-/d3-interpolate-3.0.4.tgz 0ms (cache hit)
+269 http cache @types/d3-array@https://registry.npmjs.org/@types/d3-array/-/d3-array-3.2.2.tgz 0ms (cache hit)
+270 http cache @types/use-sync-external-store@https://registry.npmjs.org/@types/use-sync-external-store/-/use-sync-external-store-0.0.6.tgz 0ms (cache hit)
+271 http cache redux@https://registry.npmjs.org/redux/-/redux-5.0.1.tgz 0ms (cache hit)
+272 http cache d3-array@https://registry.npmjs.org/d3-array/-/d3-array-3.2.4.tgz 0ms (cache hit)
+273 http cache @standard-schema/utils@https://registry.npmjs.org/@standard-schema/utils/-/utils-0.3.0.tgz 0ms (cache hit)
+274 http cache @standard-schema/spec@https://registry.npmjs.org/@standard-schema/spec/-/spec-1.1.0.tgz 0ms (cache hit)
+275 http cache redux-thunk@https://registry.npmjs.org/redux-thunk/-/redux-thunk-3.1.0.tgz 0ms (cache hit)
+276 http cache victory-vendor@https://registry.npmjs.org/victory-vendor/-/victory-vendor-37.3.6.tgz 0ms (cache hit)
+277 http cache use-sync-external-store@https://registry.npmjs.org/use-sync-external-store/-/use-sync-external-store-1.6.0.tgz 0ms (cache hit)
+278 http cache immer@https://registry.npmjs.org/immer/-/immer-11.1.15.tgz 0ms (cache hit)
+279 http cache tiny-invariant@https://registry.npmjs.org/tiny-invariant/-/tiny-invariant-1.3.3.tgz 0ms (cache hit)
+280 http cache reselect@https://registry.npmjs.org/reselect/-/reselect-5.2.0.tgz 0ms (cache hit)
+281 http cache eventemitter3@https://registry.npmjs.org/eventemitter3/-/eventemitter3-5.0.4.tgz 0ms (cache hit)
+282 http cache react-redux@https://registry.npmjs.org/react-redux/-/react-redux-9.3.0.tgz 0ms (cache hit)
+283 http cache es-toolkit@https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.49.0.tgz 0ms (cache hit)
+284 http cache clsx@https://registry.npmjs.org/clsx/-/clsx-2.1.1.tgz 0ms (cache hit)
+285 http cache decimal.js-light@https://registry.npmjs.org/decimal.js-light/-/decimal.js-light-2.5.1.tgz 0ms (cache hit)
+286 http cache @reduxjs/toolkit@https://registry.npmjs.org/@reduxjs/toolkit/-/toolkit-2.12.0.tgz 0ms (cache hit)
+287 http cache react-is@https://registry.npmjs.org/react-is/-/react-is-19.2.7.tgz 0ms (cache hit)
+288 http cache recharts@https://registry.npmjs.org/recharts/-/recharts-3.9.2.tgz 0ms (cache hit)
+289 http cache fsevents@https://registry.npmjs.org/fsevents/-/fsevents-2.3.3.tgz 0ms (cache hit)
+290 silly tarball no local data for d3-path@https://registry.npmjs.org/d3-path/-/d3-path-3.1.0.tgz. Extracting by manifest.
+291 silly tarball no local data for d3-color@https://registry.npmjs.org/d3-color/-/d3-color-3.1.0.tgz. Extracting by manifest.
+292 silly tarball no local data for d3-format@https://registry.npmjs.org/d3-format/-/d3-format-3.1.2.tgz. Extracting by manifest.
+293 silly tarball no local data for d3-time-format@https://registry.npmjs.org/d3-time-format/-/d3-time-format-4.1.0.tgz. Extracting by manifest.
+294 silly tarball no local data for @types/d3-path@https://registry.npmjs.org/@types/d3-path/-/d3-path-3.1.1.tgz. Extracting by manifest.
+295 silly tarball no local data for internmap@https://registry.npmjs.org/internmap/-/internmap-2.0.3.tgz. Extracting by manifest.
+296 silly tarball no local data for @types/d3-color@https://registry.npmjs.org/@types/d3-color/-/d3-color-3.1.3.tgz. Extracting by manifest.
+297 silly tarball no local data for d3-timer@https://registry.npmjs.org/d3-timer/-/d3-timer-3.0.1.tgz. Extracting by manifest.
+298 silly tarball no local data for d3-shape@https://registry.npmjs.org/d3-shape/-/d3-shape-3.2.0.tgz. Extracting by manifest.
+299 silly tarball no local data for d3-scale@https://registry.npmjs.org/d3-scale/-/d3-scale-4.0.2.tgz. Extracting by manifest.
+300 silly tarball no local data for d3-ease@https://registry.npmjs.org/d3-ease/-/d3-ease-3.0.1.tgz. Extracting by manifest.
+301 silly tarball no local data for d3-interpolate@https://registry.npmjs.org/d3-interpolate/-/d3-interpolate-3.0.1.tgz. Extracting by manifest.
+302 silly tarball no local data for d3-time@https://registry.npmjs.org/d3-time/-/d3-time-3.1.0.tgz. Extracting by manifest.
+303 silly tarball no local data for @types/d3-timer@https://registry.npmjs.org/@types/d3-timer/-/d3-timer-3.0.2.tgz. Extracting by manifest.
+304 silly tarball no local data for @types/d3-time@https://registry.npmjs.org/@types/d3-time/-/d3-time-3.0.4.tgz. Extracting by manifest.
+305 silly tarball no local data for @types/d3-shape@https://registry.npmjs.org/@types/d3-shape/-/d3-shape-3.1.8.tgz. Extracting by manifest.
+306 silly tarball no local data for @types/d3-scale@https://registry.npmjs.org/@types/d3-scale/-/d3-scale-4.0.9.tgz. Extracting by manifest.
+307 silly tarball no local data for @types/d3-ease@https://registry.npmjs.org/@types/d3-ease/-/d3-ease-3.0.2.tgz. Extracting by manifest.
+308 silly tarball no local data for @types/d3-interpolate@https://registry.npmjs.org/@types/d3-interpolate/-/d3-interpolate-3.0.4.tgz. Extracting by manifest.
+309 silly tarball no local data for @types/d3-array@https://registry.npmjs.org/@types/d3-array/-/d3-array-3.2.2.tgz. Extracting by manifest.
+310 silly tarball no local data for @types/use-sync-external-store@https://registry.npmjs.org/@types/use-sync-external-store/-/use-sync-external-store-0.0.6.tgz. Extracting by manifest.
+311 silly tarball no local data for redux@https://registry.npmjs.org/redux/-/redux-5.0.1.tgz. Extracting by manifest.
+312 silly tarball no local data for d3-array@https://registry.npmjs.org/d3-array/-/d3-array-3.2.4.tgz. Extracting by manifest.
+313 silly tarball no local data for @standard-schema/utils@https://registry.npmjs.org/@standard-schema/utils/-/utils-0.3.0.tgz. Extracting by manifest.
+314 silly tarball no local data for @standard-schema/spec@https://registry.npmjs.org/@standard-schema/spec/-/spec-1.1.0.tgz. Extracting by manifest.
+315 silly tarball no local data for redux-thunk@https://registry.npmjs.org/redux-thunk/-/redux-thunk-3.1.0.tgz. Extracting by manifest.
+316 silly tarball no local data for victory-vendor@https://registry.npmjs.org/victory-vendor/-/victory-vendor-37.3.6.tgz. Extracting by manifest.
+317 silly tarball no local data for use-sync-external-store@https://registry.npmjs.org/use-sync-external-store/-/use-sync-external-store-1.6.0.tgz. Extracting by manifest.
+318 silly tarball no local data for immer@https://registry.npmjs.org/immer/-/immer-11.1.15.tgz. Extracting by manifest.
+319 silly tarball no local data for tiny-invariant@https://registry.npmjs.org/tiny-invariant/-/tiny-invariant-1.3.3.tgz. Extracting by manifest.
+320 silly tarball no local data for reselect@https://registry.npmjs.org/reselect/-/reselect-5.2.0.tgz. Extracting by manifest.
+321 silly tarball no local data for eventemitter3@https://registry.npmjs.org/eventemitter3/-/eventemitter3-5.0.4.tgz. Extracting by manifest.
+322 silly tarball no local data for react-redux@https://registry.npmjs.org/react-redux/-/react-redux-9.3.0.tgz. Extracting by manifest.
+323 silly tarball no local data for es-toolkit@https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.49.0.tgz. Extracting by manifest.
+324 silly tarball no local data for clsx@https://registry.npmjs.org/clsx/-/clsx-2.1.1.tgz. Extracting by manifest.
+325 silly tarball no local data for decimal.js-light@https://registry.npmjs.org/decimal.js-light/-/decimal.js-light-2.5.1.tgz. Extracting by manifest.
+326 silly tarball no local data for @reduxjs/toolkit@https://registry.npmjs.org/@reduxjs/toolkit/-/toolkit-2.12.0.tgz. Extracting by manifest.
+327 silly tarball no local data for react-is@https://registry.npmjs.org/react-is/-/react-is-19.2.7.tgz. Extracting by manifest.
+328 silly tarball no local data for recharts@https://registry.npmjs.org/recharts/-/recharts-3.9.2.tgz. Extracting by manifest.
+329 http fetch GET 200 https://registry.npmjs.org/d3-path/-/d3-path-3.1.0.tgz 146ms (cache miss)
+330 http fetch GET 200 https://registry.npmjs.org/@types/d3-color/-/d3-color-3.1.3.tgz 166ms (cache miss)
+331 http fetch GET 200 https://registry.npmjs.org/internmap/-/internmap-2.0.3.tgz 167ms (cache miss)
+332 http fetch GET 200 https://registry.npmjs.org/@types/d3-path/-/d3-path-3.1.1.tgz 168ms (cache miss)
+333 http fetch GET 200 https://registry.npmjs.org/d3-timer/-/d3-timer-3.0.1.tgz 168ms (cache miss)
+334 http fetch GET 200 https://registry.npmjs.org/d3-time-format/-/d3-time-format-4.1.0.tgz 172ms (cache miss)
+335 http fetch GET 200 https://registry.npmjs.org/d3-color/-/d3-color-3.1.0.tgz 177ms (cache miss)
+336 http fetch GET 200 https://registry.npmjs.org/d3-format/-/d3-format-3.1.2.tgz 187ms (cache miss)
+337 http fetch GET 200 https://registry.npmjs.org/d3-shape/-/d3-shape-3.2.0.tgz 252ms (cache miss)
+338 http fetch GET 200 https://registry.npmjs.org/@types/d3-array/-/d3-array-3.2.2.tgz 284ms (cache miss)
+339 http fetch GET 200 https://registry.npmjs.org/@types/d3-scale/-/d3-scale-4.0.9.tgz 284ms (cache miss)
+340 http fetch GET 200 https://registry.npmjs.org/@types/d3-ease/-/d3-ease-3.0.2.tgz 309ms (cache miss)
+341 http fetch GET 200 https://registry.npmjs.org/@types/d3-interpolate/-/d3-interpolate-3.0.4.tgz 311ms (cache miss)
+342 http fetch GET 200 https://registry.npmjs.org/@types/d3-shape/-/d3-shape-3.1.8.tgz 312ms (cache miss)
+343 http fetch GET 200 https://registry.npmjs.org/@types/use-sync-external-store/-/use-sync-external-store-0.0.6.tgz 311ms (cache miss)
+344 http fetch GET 200 https://registry.npmjs.org/d3-array/-/d3-array-3.2.4.tgz 379ms (cache miss)
+345 http fetch GET 200 https://registry.npmjs.org/redux/-/redux-5.0.1.tgz 387ms (cache miss)
+346 http fetch GET 200 https://registry.npmjs.org/d3-ease/-/d3-ease-3.0.1.tgz 399ms (cache miss)
+347 http fetch GET 200 https://registry.npmjs.org/d3-scale/-/d3-scale-4.0.2.tgz 410ms (cache miss)
+348 http fetch GET 200 https://registry.npmjs.org/d3-interpolate/-/d3-interpolate-3.0.1.tgz 409ms (cache miss)
+349 http fetch GET 200 https://registry.npmjs.org/@types/d3-timer/-/d3-timer-3.0.2.tgz 432ms (cache miss)
+350 http fetch GET 200 https://registry.npmjs.org/@standard-schema/utils/-/utils-0.3.0.tgz 430ms (cache miss)
+351 http fetch GET 200 https://registry.npmjs.org/@standard-schema/spec/-/spec-1.1.0.tgz 432ms (cache miss)
+352 http fetch GET 200 https://registry.npmjs.org/@types/d3-time/-/d3-time-3.0.4.tgz 436ms (cache miss)
+353 http fetch GET 200 https://registry.npmjs.org/redux-thunk/-/redux-thunk-3.1.0.tgz 433ms (cache miss)
+354 http fetch GET 200 https://registry.npmjs.org/tiny-invariant/-/tiny-invariant-1.3.3.tgz 449ms (cache miss)
+355 http fetch GET 200 https://registry.npmjs.org/use-sync-external-store/-/use-sync-external-store-1.6.0.tgz 453ms (cache miss)
+356 http fetch GET 200 https://registry.npmjs.org/d3-time/-/d3-time-3.1.0.tgz 507ms (cache miss)
+357 http fetch GET 200 https://registry.npmjs.org/clsx/-/clsx-2.1.1.tgz 554ms (cache miss)
+358 http fetch GET 200 https://registry.npmjs.org/eventemitter3/-/eventemitter3-5.0.4.tgz 566ms (cache miss)
+359 http fetch GET 200 https://registry.npmjs.org/victory-vendor/-/victory-vendor-37.3.6.tgz 573ms (cache miss)
+360 http fetch GET 200 https://registry.npmjs.org/react-is/-/react-is-19.2.7.tgz 643ms (cache miss)
+361 http fetch GET 200 https://registry.npmjs.org/decimal.js-light/-/decimal.js-light-2.5.1.tgz 726ms (cache miss)
+362 http fetch GET 200 https://registry.npmjs.org/reselect/-/reselect-5.2.0.tgz 889ms (cache miss)
+363 http fetch GET 200 https://registry.npmjs.org/immer/-/immer-11.1.15.tgz 923ms (cache miss)
+364 http fetch GET 200 https://registry.npmjs.org/react-redux/-/react-redux-9.3.0.tgz 952ms (cache miss)
+365 http fetch GET 200 https://registry.npmjs.org/@reduxjs/toolkit/-/toolkit-2.12.0.tgz 1522ms (cache miss)
+366 http fetch GET 200 https://registry.npmjs.org/recharts/-/recharts-3.9.2.tgz 1653ms (cache miss)
+367 http fetch GET 200 https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.49.0.tgz 2141ms (cache miss)
+368 silly ADD node_modules/d3-path
+369 silly ADD node_modules/d3-time-format
+370 silly ADD node_modules/d3-format
+371 silly ADD node_modules/d3-color
+372 silly ADD node_modules/internmap
+373 silly ADD node_modules/@types/d3-path
+374 silly ADD node_modules/@types/d3-color
+375 silly ADD node_modules/d3-timer
+376 silly ADD node_modules/d3-time
+377 silly ADD node_modules/d3-shape
+378 silly ADD node_modules/d3-scale
+379 silly ADD node_modules/d3-interpolate
+380 silly ADD node_modules/d3-ease
+381 silly ADD node_modules/d3-array
+382 silly ADD node_modules/@types/d3-timer
+383 silly ADD node_modules/@types/d3-time
+384 silly ADD node_modules/@types/d3-shape
+385 silly ADD node_modules/@types/d3-scale
+386 silly ADD node_modules/@types/d3-interpolate
+387 silly ADD node_modules/@types/d3-ease
+388 silly ADD node_modules/@types/d3-array
+389 silly ADD node_modules/@types/use-sync-external-store
+390 silly ADD node_modules/redux-thunk
+391 silly ADD node_modules/redux
+392 silly ADD node_modules/@standard-schema/utils
+393 silly ADD node_modules/@standard-schema/spec
+394 silly ADD node_modules/victory-vendor
+395 silly ADD node_modules/use-sync-external-store
+396 silly ADD node_modules/tiny-invariant
+397 silly ADD node_modules/reselect
+398 silly ADD node_modules/react-redux
+399 silly ADD node_modules/immer
+400 silly ADD node_modules/eventemitter3
+401 silly ADD node_modules/es-toolkit
+402 silly ADD node_modules/decimal.js-light
+403 silly ADD node_modules/clsx
+404 silly ADD node_modules/@reduxjs/toolkit
+405 silly ADD node_modules/react-is
+406 silly ADD node_modules/recharts
+407 silly ADD node_modules/fsevents
+408 verbose cwd /Users/ruoyu/Documents/diannao/hermes-agent/.superpowers/ai-store-brain-prototype
+409 verbose os Darwin 25.1.0
+410 verbose node v24.16.0
+411 verbose npm  v11.13.0
+412 verbose exit 0
+413 info ok

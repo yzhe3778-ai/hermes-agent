@@ -30,6 +30,7 @@ interface LeadAgentViewProps extends React.ComponentProps<'section'> {
 function statusLabel(status: string): string {
   const labels: Record<string, string> = {
     approved: '已人工批准',
+    approved_partial: '已批准首批，目标待补齐',
     agent_queued: 'Agent 排队中',
     data_review_required: '数据未通过门槛',
     draft_ready: 'Excel 与草稿已就绪',
@@ -293,11 +294,16 @@ export function LeadAgentView({
     setBusy('approve')
 
     try {
-      upsertJob(await leadAgentClient.approveJob(selected.id, selectedCompanies))
+      const approvedJob = await leadAgentClient.approveJob(selected.id, selectedCompanies)
+      upsertJob(approvedJob)
+      const gap = approvedJob.approval_scope?.remaining_gap ?? 0
       notify({
         kind: 'success',
-        title: '审核已记录',
-        message: `已批准 ${selectedCompanies.length} 家；尚未发送任何邮件。`
+        title: approvedJob.approval_scope?.mode === 'partial' ? '首批审核已记录' : '审核已记录',
+        message:
+          gap > 0
+            ? `已批准 ${selectedCompanies.length} 家进入首批发件；完整目标仍缺 ${gap} 家，尚未发送邮件。`
+            : `已批准 ${selectedCompanies.length} 家；尚未发送任何邮件。`
       })
     } catch (error) {
       notifyError(error, '记录审核失败')
@@ -475,7 +481,9 @@ export function LeadAgentView({
                 disabled={
                   !selected ||
                   busy === 'agent' ||
-                  (!selected.approved && !['research_pending', 'research_failed'].includes(selected.status))
+                  (selected.approved
+                    ? !gmailConfirmed
+                    : !['research_pending', 'research_failed'].includes(selected.status))
                 }
                 onClick={() => void startAgent()}
                 variant="secondary"
@@ -484,7 +492,14 @@ export function LeadAgentView({
                   ? '正在创建 Agent…'
                   : selected?.approved
                     ? '进入 Gmail 发件准备'
-                    : '交给企业获客 Agent'}
+                    : selected?.status === 'data_review_required' && selected.data_quality
+                      ? `继续补齐 ${Math.max(
+                          (selected.data_quality.required_queue_ready_count ??
+                            selected.parsed.sendable_target_count ??
+                            selected.parsed.target_count) - selected.data_quality.queue_ready_count,
+                          0
+                        )} 家`
+                      : '交给企业获客 Agent'}
               </Button>
             </div>
           </div>
@@ -536,10 +551,13 @@ export function LeadAgentView({
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     {[
-                      ['目标', `${selected.parsed.target_count} 家`],
-                      ['出口市场', selected.parsed.export_markets.join('、') || '待核验'],
-                      ['报价', `¥${selected.parsed.offer_price_cny}`],
-                      ['Agent 队列', `${selected.artifact?.queue_ready ?? 0} 家`]
+                      ['候选名单', `${selected.artifact?.rows ?? 0}/${selected.parsed.target_count} 家`],
+                      [
+                        '严格可发送',
+                        `${selected.artifact?.queue_ready ?? 0}/${selected.parsed.sendable_target_count ?? selected.parsed.target_count} 家`
+                      ],
+                      ['严格 Ready', `${selected.data_quality?.strict_ready_count ?? 0} 家`],
+                      ['出口市场', selected.parsed.export_markets.join('、') || '待核验']
                     ].map(([label, value]) => (
                       <div className="rounded-xl bg-(--ui-chat-surface-background) p-3" key={label}>
                         <div className="text-xs text-(--ui-text-tertiary)">{label}</div>
@@ -555,14 +573,36 @@ export function LeadAgentView({
                     </div>
                   )}
 
+                  {selected.research?.retrospective && (
+                    <div className="rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-chat-surface-background) p-3 text-sm">
+                      <div className="text-xs font-medium text-(--ui-text-tertiary)">系统自进化复盘</div>
+                      <div className="mt-1 text-xs text-(--ui-text-secondary)">
+                        候选 {selected.research.retrospective.candidate_actual}/
+                        {selected.research.retrospective.candidate_target}
+                        {' · '}可发送 {selected.research.retrospective.sendable_actual}/
+                        {selected.research.retrospective.sendable_target}
+                        {' · '}失败代码 {selected.research.retrospective.failure_codes.join('、') || '无'}
+                      </div>
+                    </div>
+                  )}
+
                   {selected.data_quality && !selected.data_quality.passed && (
                     <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-sm">
-                      <div className="font-medium">数据尚不能进入人工审批</div>
+                      <div className="font-medium">
+                        {(selected.data_quality.queue_ready_count ?? 0) > 0
+                          ? '完整目标未达标，但严格 Ready 企业可以先做小批次审批'
+                          : '数据尚不能进入人工审批'}
+                      </div>
                       <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-(--ui-text-secondary)">
                         {selected.data_quality.blocking_issues.map(issue => (
                           <li key={issue}>{issue}</li>
                         ))}
                       </ul>
+                      {(selected.data_quality.queue_ready_count ?? 0) > 0 && !selected.approved && (
+                        <p className="mt-2 text-xs text-(--ui-text-secondary)">
+                          下方只展示通过 Ready、公开业务邮箱和 MX 门槛的企业；批准首批不会把剩余缺口标成已完成。
+                        </p>
+                      )}
                     </div>
                   )}
 
@@ -715,7 +755,7 @@ export function LeadAgentView({
                   )}
 
                   <div>
-                    <div className="mb-2 text-sm font-medium">3. 飞书与回复巡检</div>
+                    <div className="mb-2 text-sm font-medium">3. Gmail 发送、飞书记录与回复巡检</div>
                     <label className="mb-3 flex items-center gap-2 text-sm">
                       <input
                         checked={gmailConfirmed}
@@ -724,7 +764,18 @@ export function LeadAgentView({
                       />
                       我已在企业获客 Agent 的专用浏览器中登录 Gmail
                     </label>
+                    <ol className="mb-3 list-decimal space-y-1 pl-5 text-xs text-(--ui-text-secondary)">
+                      <li>人工批准严格 Ready 企业，启动 Gmail Agent；真正点击发送前再次确认。</li>
+                      <li>每封出现 Gmail 可见发送结果后，系统记录会话 URL 和发送时间。</li>
+                      <li>把真实已发送记录幂等写入飞书，再创建工作日回复巡检。</li>
+                    </ol>
                     <div className="flex flex-wrap gap-2">
+                      <Button
+                        disabled={!gmailConfirmed || !selected.approved || busy === 'agent'}
+                        onClick={() => void startAgent()}
+                      >
+                        {busy === 'agent' ? '正在启动 Gmail Agent…' : '启动 Gmail 发件 Agent'}
+                      </Button>
                       <Button
                         disabled={
                           !config?.feishu.ready ||

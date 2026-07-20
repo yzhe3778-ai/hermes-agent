@@ -8,7 +8,12 @@ from typing import Iterable
 
 import pytest
 
-from plugins.douyin_lead.adapters.collector import CollectionSpec, ExternalRun, RawRecord
+from plugins.douyin_lead.adapters.collector import (
+    CollectionSpec,
+    ExternalRun,
+    ExternalRunStatus,
+    RawRecord,
+)
 from plugins.douyin_lead.adapters.fake_collector import FakeCollectorAdapter
 from plugins.douyin_lead.domain.collection_runner import CollectionRunner
 from plugins.douyin_lead.domain.runner_runtime import CollectionRunnerCoordinator
@@ -49,6 +54,21 @@ class ExplodingCollector(CountingCollector):
         raise RuntimeError("Bearer should-never-escape")
 
 
+class FailedCollector(CountingCollector):
+    def __init__(self) -> None:
+        super().__init__(complete_immediately=False)
+
+    def status(self, external_run_id: str) -> ExternalRunStatus:
+        run = self._runs[external_run_id]
+        return ExternalRunStatus(
+            id=run.id,
+            state="failed",
+            started_at=run.started_at,
+            ended_at=run.ended_at,
+            error_message="MediaCrawler 采集进程异常退出（代码 1）。",
+        )
+
+
 @pytest.fixture
 def database(tmp_path: Path) -> DouyinLeadDatabase:
     database = DouyinLeadDatabase(tmp_path / "douyin_lead.db")
@@ -69,6 +89,30 @@ def _queued_job(database: DouyinLeadDatabase) -> str:
         },
     )
     return jobs.transition(job.id, expected="draft", target="queued").id
+
+
+def test_video_comment_job_builds_a_detail_collection_spec(
+    database: DouyinLeadDatabase,
+) -> None:
+    job = CollectionJobRepository(database).create(
+        workspace_id=WORKSPACE_ID,
+        kind="video_comments",
+        query={
+            "comments_per_work": 20,
+            "poc": True,
+            "video_url": "https://www.douyin.com/video/7646665973897973043",
+            "works_limit": 1,
+        },
+    )
+
+    spec = CollectionRunner._spec(job)
+
+    assert spec.mode == "detail"
+    assert spec.keywords == ()
+    assert spec.specified_ids == (
+        "https://www.douyin.com/video/7646665973897973043",
+    )
+    assert spec.works_limit == 1
 
 
 def _runner(
@@ -160,6 +204,27 @@ def test_failure_keeps_raw_evidence_and_redacts_internal_exception(
         )]
     )
     assert "should-never-escape" not in serialized_events
+
+
+def test_failed_collector_status_preserves_safe_reason_and_never_completes_job(
+    database: DouyinLeadDatabase, tmp_path: Path
+) -> None:
+    job_id = _queued_job(database)
+    runner = _runner(database, FailedCollector(), tmp_path, owner="runner-a")
+
+    failed = runner.run_once(job_id=job_id, workspace_id=WORKSPACE_ID)
+
+    assert failed.status == "failed"
+    assert failed.error_code == "COLLECTOR_UNAVAILABLE"
+    assert failed.error_message == "MediaCrawler 采集进程异常退出（代码 1）。"
+    event_types = [
+        event.event_type
+        for event in CollectionEventRepository(database).list_after(
+            WORKSPACE_ID, job_id, cursor=None, limit=100
+        )
+    ]
+    assert "collection.failed" in event_types
+    assert "collection.completed" not in event_types
 
 
 def test_expired_lease_reconciles_existing_run_without_starting_again(

@@ -1,6 +1,9 @@
 import {
   type CollectionJob,
   type CollectionJobEvent,
+  type CollectionJobExport,
+  type CollectionJobResultByKind,
+  type CollectionJobResultKind,
   type CollectorLoginResult,
   type CollectorServiceStatus,
   type CreateCollectionJobInput,
@@ -162,7 +165,9 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
   }
 
   getHealth(): Promise<DouyinLeadHealth> {
-    return this.request('/health')
+    const operatorSessionId = this.getOperatorSessionId()?.trim()
+
+    return this.request(withQuery('/health', { operatorSessionId: operatorSessionId || undefined }))
   }
 
   getConfig(): Promise<DouyinLeadConfig> {
@@ -218,6 +223,24 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
         limit: input.limit
       })
     )
+  }
+
+  listJobResults<Kind extends CollectionJobResultKind>(
+    jobId: string,
+    kind: Kind,
+    input: CursorPagination
+  ): Promise<CursorPage<CollectionJobResultByKind[Kind]>> {
+    return this.request(
+      withQuery(`/jobs/${resourceId(jobId)}/results`, {
+        cursor: input.cursor,
+        kind,
+        limit: input.limit
+      })
+    )
+  }
+
+  exportJobResults(jobId: string): Promise<CollectionJobExport> {
+    return this.request(`/jobs/${resourceId(jobId)}/exports/xlsx`, 'POST')
   }
 
   startJob(jobId: string): Promise<CollectionJob> {

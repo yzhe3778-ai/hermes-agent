@@ -114,12 +114,21 @@ class IngestionService:
                 )
 
             content_ids: dict[str, str] = {}
+            linked_content_ids: set[str] = set()
             works_accepted = 0
             works_duplicate = 0
             for prepared in contents:
                 content_id, created = self._put_content(
                     conn, workspace_id=workspace_id, prepared=prepared
                 )
+                if content_id not in linked_content_ids:
+                    self._link_content(
+                        conn,
+                        job_id=job_id,
+                        workspace_id=workspace_id,
+                        content_item_id=content_id,
+                    )
+                    linked_content_ids.add(content_id)
                 content_ids[prepared.record.platform_item_id] = content_id
                 if created:
                     works_accepted += 1
@@ -139,11 +148,25 @@ class IngestionService:
                 if content_id is None:
                     comments_rejected += 1
                     continue
-                created = self._put_comment(
+                if content_id not in linked_content_ids:
+                    self._link_content(
+                        conn,
+                        job_id=job_id,
+                        workspace_id=workspace_id,
+                        content_item_id=content_id,
+                    )
+                    linked_content_ids.add(content_id)
+                comment_id, created = self._put_comment(
                     conn,
                     workspace_id=workspace_id,
                     content_item_id=content_id,
                     prepared=prepared,
+                )
+                self._link_comment(
+                    conn,
+                    job_id=job_id,
+                    workspace_id=workspace_id,
+                    comment_id=comment_id,
                 )
                 if created:
                     comments_accepted += 1
@@ -154,6 +177,7 @@ class IngestionService:
                 job_row["counts_json"],
                 records_seen=records_seen,
                 works_accepted=works_accepted,
+                works_duplicate=works_duplicate,
                 comments_accepted=comments_accepted,
                 comments_duplicate=comments_duplicate,
                 comments_rejected=comments_rejected,
@@ -276,8 +300,9 @@ class IngestionService:
         workspace_id: str,
         content_item_id: str,
         prepared: _PreparedComment,
-    ) -> bool:
+    ) -> tuple[str, bool]:
         value = prepared.record
+        record_id = _id("comment")
         result = conn.execute(
             """
             INSERT OR IGNORE INTO comments(
@@ -287,7 +312,7 @@ class IngestionService:
             ) VALUES (?, ?, ?, 'douyin', ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                _id("comment"),
+                record_id,
                 workspace_id,
                 content_item_id,
                 value.platform_comment_id,
@@ -300,7 +325,58 @@ class IngestionService:
                 _now(),
             ),
         )
-        return result.rowcount == 1
+        if value.platform_comment_id:
+            row = conn.execute(
+                """
+                SELECT id FROM comments
+                WHERE workspace_id = ? AND platform = 'douyin' AND platform_comment_id = ?
+                """,
+                (workspace_id, value.platform_comment_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id FROM comments WHERE workspace_id = ? AND canonical_hash = ?",
+                (workspace_id, value.canonical_hash),
+            ).fetchone()
+        if row is None:
+            raise IngestionError(
+                "DATABASE_UNAVAILABLE", "comment could not be resolved"
+            )
+        return str(row["id"]), result.rowcount == 1
+
+    @staticmethod
+    def _link_content(
+        conn: sqlite3.Connection,
+        *,
+        job_id: str,
+        workspace_id: str,
+        content_item_id: str,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO collection_job_content_items(
+                collection_job_id, workspace_id, content_item_id, created_at
+            ) VALUES (?, ?, ?, ?)
+            """,
+            (job_id, workspace_id, content_item_id, _now()),
+        )
+
+    @staticmethod
+    def _link_comment(
+        conn: sqlite3.Connection,
+        *,
+        job_id: str,
+        workspace_id: str,
+        comment_id: str,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO collection_job_comments(
+                collection_job_id, workspace_id, comment_id, created_at
+            ) VALUES (?, ?, ?, ?)
+            """,
+            (job_id, workspace_id, comment_id, _now()),
+        )
 
     @staticmethod
     def _updated_counts(
@@ -308,6 +384,7 @@ class IngestionService:
         *,
         records_seen: int,
         works_accepted: int,
+        works_duplicate: int,
         comments_accepted: int,
         comments_duplicate: int,
         comments_rejected: int,
@@ -329,9 +406,11 @@ class IngestionService:
             "leads_created": int(decoded.get("leads_created", 0)),
             "records_seen": int(decoded.get("records_seen", 0)),
             "works_accepted": int(decoded.get("works_accepted", 0)),
+            "works_duplicate": int(decoded.get("works_duplicate", 0)),
         }
         counts["records_seen"] += records_seen
         counts["works_accepted"] += works_accepted
+        counts["works_duplicate"] += works_duplicate
         counts["comments_accepted"] += comments_accepted
         counts["comments_duplicate"] += comments_duplicate
         counts["comments_rejected"] += comments_rejected

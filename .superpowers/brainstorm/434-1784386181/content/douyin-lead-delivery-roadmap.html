@@ -1,0 +1,95 @@
+<h2>SaaS1-2：抖音获客落地路线</h2>
+<p class="subtitle">目标不是“做一个爬虫页面”，而是建立可搜索、可判断、可审核、可执行、可追溯的获客闭环。</p>
+
+<div class="mockup">
+  <div class="mockup-header">最终系统分层</div>
+  <div class="mockup-body" style="padding:16px">
+    <div style="display:grid;grid-template-columns:1fr 36px 1fr 36px 1fr 36px 1fr;gap:7px;align-items:stretch">
+      <div style="border:1px solid #64748b;border-radius:10px;padding:12px">
+        <div class="label">Hermes 页面</div>
+        <h3>抖音获客工作台</h3>
+        <p>任务、筛选、线索、直播监控、回复审核、审计。</p>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:center;font-size:22px">→</div>
+      <div style="border:2px solid #8b5cf6;border-radius:10px;padding:12px;background:rgba(139,92,246,.06)">
+        <div class="label">业务中枢</div>
+        <h3>Douyin Lead Plugin</h3>
+        <p>任务状态、标准化、去重、Agent 编排、知识库、审批和台账。</p>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:center;font-size:22px">→</div>
+      <div style="border:1px solid #3b82f6;border-radius:10px;padding:12px;background:rgba(59,130,246,.05)">
+        <div class="label">只读采集</div>
+        <h3>MediaCrawler Adapter</h3>
+        <p>独立进程与 Chrome Profile，批量搜索作品和历史评论。</p>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:center;font-size:22px">＋</div>
+      <div style="border:1px solid #22c55e;border-radius:10px;padding:12px;background:rgba(34,197,94,.05)">
+        <div class="label">真实执行</div>
+        <h3>Hermes 内置浏览器</h3>
+        <p>持久登录、直播监听、目标复核、受控回复和结果验证。</p>
+      </div>
+    </div>
+    <div style="margin-top:12px;border:1px dashed #f59e0b;border-radius:10px;padding:10px">
+      <strong>Chrome DevTools MCP：</strong>只放在旁路，用于 DOM／网络诊断、选择器修复和外部 Chrome 应急接管，不进入批量采集主链路。
+    </div>
+  </div>
+</div>
+
+<div class="section" style="margin-top:22px">
+  <h3>分阶段上线，每一关都可以独立验收</h3>
+  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+    <div style="border:1px solid #64748b;border-radius:10px;padding:12px">
+      <div class="label">Phase 0</div><h3>合同与隔离</h3>
+      <p>固定数据模型、接口、状态机、开发 HERMES_HOME、两个浏览器 Profile、MediaCrawler 许可门禁。</p>
+      <p><strong>放行：</strong>无生产账号、无外部写操作。</p>
+    </div>
+    <div style="border:1px solid #3b82f6;border-radius:10px;padding:12px">
+      <div class="label">Phase 1</div><h3>关键词只读搜索</h3>
+      <p>MediaCrawler 搜作品／评论，导入结构化库，页面显示进度、结果、证据和失败原因。</p>
+      <p><strong>放行：</strong>固定小样本可重复导入且零重复。</p>
+    </div>
+    <div style="border:1px solid #8b5cf6;border-radius:10px;padding:12px">
+      <div class="label">Phase 2</div><h3>Agent 与知识库</h3>
+      <p>意图分类、线索评分、知识检索、回复草稿、敏感与相似内容检查。</p>
+      <p><strong>放行：</strong>只生成草稿，绝不发送。</p>
+    </div>
+    <div style="border:1px solid #0ea5e9;border-radius:10px;padding:12px">
+      <div class="label">Phase 3</div><h3>直播只读监听</h3>
+      <p>内置浏览器进入直播间，建立 baseline，持续收取新评论并去重、恢复断线。</p>
+      <p><strong>放行：</strong>30 分钟监听零重复、可恢复。</p>
+    </div>
+    <div style="border:2px solid #f59e0b;border-radius:10px;padding:12px;background:rgba(245,158,11,.05)">
+      <div class="label">Phase 4</div><h3>人工审核回复</h3>
+      <p>打开精确目标、绑定 URL／元素指纹／actionId，人工批准后发送一次，再验证结果。</p>
+      <p><strong>放行：</strong>一个测试账号、一个目标、一次回复闭环。</p>
+    </div>
+    <div style="border:2px solid #22c55e;border-radius:10px;padding:12px;background:rgba(34,197,94,.05)">
+      <div class="label">Phase 5</div><h3>受控自动化</h3>
+      <p>白名单意图、限速、黑名单、退出规则、重复防护、风险停机、审计和数据导出。</p>
+      <p><strong>放行：</strong>商业授权、账号策略和安全评审全部通过。</p>
+    </div>
+  </div>
+</div>
+
+<div class="section" style="margin-top:22px">
+  <h3>两条业务流水线</h3>
+  <div class="split">
+    <div class="mockup">
+      <div class="mockup-header">历史评论获客</div>
+      <div class="mockup-body" style="padding:12px">
+        <p>筛选条件 → MediaCrawler 任务 → 原始 JSONL → 标准化／去重 → Agent 评分 → 回复草稿 → 审核 → 内置浏览器执行</p>
+      </div>
+    </div>
+    <div class="mockup">
+      <div class="mockup-header">直播间实时获客</div>
+      <div class="mockup-body" style="padding:12px">
+        <p>打开直播间 → baseline → 新评论流 → 去重／评分 → 知识库草稿 → 审核 → 同一直播间发送 → 页面验证</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="section" style="margin-top:22px">
+  <h3>首版明确不做</h3>
+  <p>不自动私信、不自动关注／点赞、不送礼／支付、不绕过验证码和风控、不并发控制同一账号、不把 Cookie 上传云端、不把 MediaCrawler WebUI 原样嵌入产品、不在未取得商业授权时进入生产获客。</p>
+</div>

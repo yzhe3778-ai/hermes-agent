@@ -29,7 +29,6 @@ import {
 } from './utils'
 
 interface SubmitPromptDeps {
-  activeSessionId: string | null
   activeSessionIdRef: MutableRefObject<string | null>
   busyRef: MutableRefObject<boolean>
   copy: Translations['desktop']
@@ -51,7 +50,6 @@ interface SubmitPromptDeps {
 /** The prompt submit pipeline, extracted from usePromptActions. */
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
-    activeSessionId,
     activeSessionIdRef,
     busyRef,
     copy,
@@ -114,7 +112,12 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       // One submit in flight per session — drop any concurrent re-fire so a
       // stalled turn can't stack the same prompt into multiple real turns.
-      const submitLockKey = selectedStoredSessionIdRef.current || activeSessionId || '__pending_new__'
+      // The rendered prop can be stale when a caller resets to a fresh draft
+      // and submits before its original callback frame unwinds. The ref is
+      // updated synchronously by that reset, so it is the authoritative live
+      // session for both locking and routing this submit.
+      const liveSessionId = activeSessionIdRef.current
+      const submitLockKey = selectedStoredSessionIdRef.current || liveSessionId || '__pending_new__'
 
       if (_submitInFlight.has(submitLockKey)) {
         return false
@@ -205,7 +208,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       setAwaitingResponse(true)
       clearNotifications()
 
-      let sessionId: null | string = activeSessionId
+      let sessionId: null | string = liveSessionId
 
       if (sessionId) {
         seedOptimistic(sessionId)
@@ -333,7 +336,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
     },
     [
-      activeSessionId,
       activeSessionIdRef,
       busyRef,
       copy,

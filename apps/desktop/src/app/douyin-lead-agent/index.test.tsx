@@ -10,7 +10,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { DouyinLeadAgentView } from './index'
+import { DouyinLeadAgentView, resolveHealthRefetchInterval } from './index'
 
 const getHealth = vi.fn()
 const getConfig = vi.fn()
@@ -20,6 +20,8 @@ const restartCollectorService = vi.fn()
 const stopCollectorService = vi.fn()
 const openCollectorLogin = vi.fn()
 const listJobs = vi.fn()
+const listJobResults = vi.fn()
+const exportJobResults = vi.fn()
 const listLeads = vi.fn()
 const getLead = vi.fn()
 const listReplyActions = vi.fn()
@@ -99,7 +101,8 @@ const createdJob: CollectionJob = {
     commentsRejected: 0,
     leadsCreated: 0,
     recordsSeen: 0,
-    worksAccepted: 0
+    worksAccepted: 0,
+    worksDuplicate: 0
   },
   createdAt: '2026-07-18T08:00:00+08:00',
   cursor: null,
@@ -213,6 +216,8 @@ function renderView() {
     getHealth,
     getLead,
     getReplyAction,
+    exportJobResults,
+    listJobResults,
     listJobs,
     listLeads,
     listLiveEvents,
@@ -275,6 +280,12 @@ beforeEach(() => {
   stopCollectorService.mockResolvedValue(collectorService)
   openCollectorLogin.mockResolvedValue({ loginState: 'awaiting_user', message: '请扫码登录。' })
   listJobs.mockResolvedValue({ items: [], nextCursor: null })
+  listJobResults.mockResolvedValue({ items: [], nextCursor: null })
+  exportJobResults.mockResolvedValue({
+    base64: 'UEsDBAoAAAAA',
+    filename: '抖音采集-测试.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  })
   listLeads.mockResolvedValue({ items: [], nextCursor: null })
   listReplyActions.mockResolvedValue({ items: [], nextCursor: null })
   getReplyAction.mockRejectedValue(new Error('not configured in workspace test'))
@@ -298,10 +309,34 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   vi.clearAllMocks()
 })
 
 describe('DouyinLeadAgentView', () => {
+  it('keeps checking health while the operator browser login is not ready', () => {
+    expect(resolveHealthRefetchInterval(health)).toBe(2_000)
+    expect(
+      resolveHealthRefetchInterval({
+        ...health,
+        collectorService: { ...health.collectorService, crawlerState: 'running' }
+      })
+    ).toBe(1_000)
+    expect(
+      resolveHealthRefetchInterval({
+        ...health,
+        checks: {
+          ...health.checks,
+          operatorBrowser: {
+            code: 'OPERATOR_BROWSER_READY',
+            message: 'Hermes 内置浏览器已连接抖音，且未检测到登录提示。',
+            state: 'ready'
+          }
+        }
+      })
+    ).toBe(false)
+  })
+
   it('provisions the isolated local profile and remains externally read-only when the page opens', async () => {
     renderView()
 
@@ -442,6 +477,72 @@ describe('DouyinLeadAgentView', () => {
     await waitFor(() => expect(listJobs.mock.calls.length).toBeGreaterThan(1))
     expect(listLeads.mock.calls.length).toBeGreaterThan(1)
     expect(startJob).not.toHaveBeenCalled()
+  })
+
+  it('shows real completed-job comments and exports that job as Excel', async () => {
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      counts: {
+        ...createdJob.counts,
+        commentsAccepted: 0,
+        recordsSeen: 2,
+        worksAccepted: 0
+      },
+      id: 'job-completed',
+      status: 'completed'
+    }
+
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+    listJobResults.mockResolvedValue({
+      items: [leadDetail.evidence],
+      nextCursor: null
+    })
+
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
+    expect(await screen.findByText('最近在装修，想了解木门报价。')).toBeTruthy()
+    expect(screen.getByText('准备装修的小林')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '评论 1' })).toBeTruthy()
+    expect(listJobResults).toHaveBeenCalledWith('job-completed', 'comments', { limit: 500 })
+
+    fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }))
+    await waitFor(() => expect(exportJobResults).toHaveBeenCalledWith('job-completed'))
+    expect(anchorClick).toHaveBeenCalledOnce()
+  })
+
+  it('loads additional result pages from the server cursor', async () => {
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      id: 'job-completed',
+      status: 'completed'
+    }
+
+    const secondComment = {
+      ...leadDetail.evidence,
+      id: 'comment-2',
+      platformCommentId: 'comment-platform-2',
+      text: '这是第二页评论。'
+    }
+
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+
+    listJobResults
+      .mockResolvedValueOnce({ items: [leadDetail.evidence], nextCursor: 'comment-1' })
+      .mockResolvedValueOnce({ items: [secondComment], nextCursor: null })
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
+    fireEvent.click(await screen.findByRole('button', { name: '加载更多' }))
+
+    expect(await screen.findByText('这是第二页评论。')).toBeTruthy()
+    expect(listJobResults).toHaveBeenNthCalledWith(2, 'job-completed', 'comments', {
+      cursor: 'comment-1',
+      limit: 500
+    })
   })
 
   it('approves reply content without creating or executing an external action', async () => {

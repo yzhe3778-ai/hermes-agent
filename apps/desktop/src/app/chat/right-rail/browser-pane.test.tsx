@@ -85,6 +85,96 @@ describe('BrowserPane', () => {
     expect(otherProfileWebview?.getAttribute('partition')).toBe('persist:hermes-browser-session%20%2F%20%E4%BA%8C')
   })
 
+  it('uses one dedicated persistent operator partition for the Douyin lead profile', () => {
+    $activeGatewayProfile.set('douyin-lead-agent')
+    setBrowserSessionState('session-1', { url: 'https://www.douyin.com/' })
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    const firstWebview = document.querySelector('webview')
+
+    expect(firstWebview?.getAttribute('partition')).toBe('persist:hermes-browser-douyin-operator')
+
+    act(() => $activeSessionId.set('session-2'))
+
+    expect(document.querySelector('webview')).not.toBe(firstWebview)
+    expect(document.querySelector('webview')?.getAttribute('partition')).toBe(
+      'persist:hermes-browser-douyin-operator'
+    )
+  })
+
+  it('routes Gmail into one shared partition without sharing ordinary sites', () => {
+    setBrowserSessionState('session-1', { url: 'https://example.com/' })
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    const profileWebview = document.querySelector('webview')
+
+    expect(profileWebview?.getAttribute('partition')).toBe('persist:hermes-browser')
+
+    act(() => {
+      driveBrowser({ action: 'navigate', sessionId: 'session-1', url: 'https://mail.google.com/' })
+    })
+
+    const gmailWebview = document.querySelector('webview')
+
+    expect(gmailWebview).not.toBe(profileWebview)
+    expect(gmailWebview?.getAttribute('partition')).toBe('persist:hermes-browser-gmail')
+    expect(gmailWebview?.getAttribute('src')).toBe('https://mail.google.com/')
+    expect(screen.getByLabelText('Shared Gmail browser').textContent).toContain('Gmail 共享')
+
+    act(() => {
+      driveBrowser({ action: 'navigate', sessionId: 'session-1', url: 'https://accounts.google.com/' })
+    })
+
+    expect(document.querySelector('webview')).toBe(gmailWebview)
+    expect(document.querySelector('webview')?.getAttribute('partition')).toBe('persist:hermes-browser-gmail')
+
+    act(() => $activeGatewayProfile.set('lead-acquisition'))
+
+    expect(document.querySelector('webview')?.getAttribute('partition')).toBe('persist:hermes-browser-gmail')
+
+    act(() => {
+      driveBrowser({ action: 'navigate', sessionId: 'session-1', url: 'https://example.org/' })
+    })
+
+    expect(document.querySelector('webview')?.getAttribute('partition')).toBe('persist:hermes-browser-session-1')
+    expect(screen.queryByLabelText('Shared Gmail browser')).toBeNull()
+  })
+
+  it('opens the shared Gmail partition from the browser toolbar', () => {
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    fireEvent.click(screen.getByLabelText('Open shared Gmail browser'))
+
+    expect(document.querySelector('webview')?.getAttribute('partition')).toBe('persist:hermes-browser-gmail')
+    expect(document.querySelector('webview')?.getAttribute('src')).toBe('https://mail.google.com/')
+    expect(screen.getByLabelText('Shared Gmail browser').textContent).toContain('Gmail 共享')
+  })
+
+  it('keeps unrelated Google OAuth navigation in the current profile partition', () => {
+    setBrowserSessionState('session-1', { url: 'https://example.com/' })
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    const profileWebview = document.querySelector('webview')!
+
+    act(() => {
+      profileWebview.dispatchEvent(
+        Object.assign(new Event('did-navigate'), { url: 'https://accounts.google.com/o/oauth2/v2/auth' })
+      )
+    })
+
+    expect(document.querySelector('webview')).toBe(profileWebview)
+    expect(profileWebview.getAttribute('partition')).toBe('persist:hermes-browser')
+    expect($browserCurrentState.get().url).toBe('https://accounts.google.com/o/oauth2/v2/auth')
+  })
+
+  it('restores a saved Google OAuth page without borrowing the shared Gmail session', () => {
+    setBrowserSessionState('session-1', { url: 'https://accounts.google.com/o/oauth2/v2/auth' })
+    render(<BrowserPane setTitlebarToolGroup={vi.fn()} />)
+
+    expect(document.querySelector('webview')?.getAttribute('partition')).toBe('persist:hermes-browser')
+    expect(screen.queryByLabelText('Shared Gmail browser')).toBeNull()
+  })
+
   it('attaches the Electron webview before assigning its initial URL', () => {
     const originalSetAttribute = HTMLElement.prototype.setAttribute
     const srcAssignmentConnectionStates: boolean[] = []

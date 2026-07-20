@@ -11,6 +11,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -106,6 +107,7 @@ class ManagedProcess(Protocol):
 
 ProcessLauncher = Callable[..., ManagedProcess]
 BrowserLauncher = Callable[..., object]
+ProfileBusyProbe = Callable[[Path], bool]
 
 
 def _default_port_probe(host: str, port: int) -> bool:
@@ -114,6 +116,24 @@ def _default_port_probe(host: str, port: int) -> bool:
             return True
     except OSError:
         return False
+
+
+def _default_profile_busy_probe(profile: Path) -> bool:
+    lock_path = profile / "SingletonLock"
+    try:
+        target = os.readlink(lock_path)
+    except (OSError, TypeError, ValueError):
+        return False
+    match = re.search(r"-(\d+)$", target)
+    if match is None:
+        return False
+    try:
+        os.kill(int(match.group(1)), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _default_probe(origin: str) -> SidecarProbe:
@@ -206,6 +226,7 @@ class SidecarRuntime:
         process_launcher: ProcessLauncher = subprocess.Popen,
         browser_resolver: Callable[[], Path | None] = _default_browser_resolver,
         browser_launcher: BrowserLauncher = subprocess.Popen,
+        profile_busy_probe: ProfileBusyProbe = _default_profile_busy_probe,
         readiness_timeout_seconds: float = 15.0,
         shutdown_timeout_seconds: float = 5.0,
         poll_interval_seconds: float = 0.2,
@@ -218,6 +239,7 @@ class SidecarRuntime:
         self._process_launcher = process_launcher
         self._browser_resolver = browser_resolver
         self._browser_launcher = browser_launcher
+        self._profile_busy_probe = profile_busy_probe
         self._readiness_timeout_seconds = readiness_timeout_seconds
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._poll_interval_seconds = poll_interval_seconds
@@ -394,6 +416,19 @@ class SidecarRuntime:
     def ensure_running(self) -> SidecarStatus:
         return self.start()
 
+    def ensure_collection_ready(self) -> SidecarStatus:
+        with self._lock:
+            verification = self._verification()
+            self._require_verified(verification)
+            profile = self._profile_path(verification)
+            if self._profile_busy_probe(profile):
+                raise SidecarRuntimeError(
+                    "COLLECTOR_BROWSER_BUSY",
+                    "MediaCrawler 专用浏览器仍在运行；请先关闭该窗口，再开始采集。",
+                    retryable=True,
+                )
+            return self.start()
+
     def stop(self) -> SidecarStatus:
         with self._lock:
             current = self.status()
@@ -440,15 +475,7 @@ class SidecarRuntime:
                     retryable=True,
                 )
             checkout = self._checkout()
-            assert verification.profile_dir is not None
-            profile = (checkout / verification.profile_dir).resolve(strict=False)
-            try:
-                profile.relative_to(checkout)
-            except ValueError as exc:
-                raise SidecarRuntimeError(
-                    "COLLECTOR_PROFILE_NOT_ISOLATED",
-                    "MediaCrawler 登录 profile 不在审核通过的 checkout 中。",
-                ) from exc
+            profile = self._profile_path(verification)
             profile.mkdir(parents=True, exist_ok=True)
             command = [
                 str(browser),
@@ -526,6 +553,23 @@ class SidecarRuntime:
                 "尚未配置审核通过的 MediaCrawler checkout。",
             )
         return self.config.collector_checkout.resolve(strict=False)
+
+    def _profile_path(self, verification: CheckoutVerification) -> Path:
+        checkout = self._checkout()
+        if verification.profile_dir is None:
+            raise SidecarRuntimeError(
+                "COLLECTOR_PROFILE_NOT_ISOLATED",
+                "MediaCrawler 登录 profile 未通过审核。",
+            )
+        profile = (checkout / verification.profile_dir).resolve(strict=False)
+        try:
+            profile.relative_to(checkout)
+        except ValueError as exc:
+            raise SidecarRuntimeError(
+                "COLLECTOR_PROFILE_NOT_ISOLATED",
+                "MediaCrawler 登录 profile 不在审核通过的 checkout 中。",
+            ) from exc
+        return profile
 
     @staticmethod
     def _checkout_python(checkout: Path) -> Path:

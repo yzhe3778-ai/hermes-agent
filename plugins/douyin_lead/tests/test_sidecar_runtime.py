@@ -260,3 +260,46 @@ def test_login_launch_is_refused_while_crawler_is_running(tmp_path: Path) -> Non
         runtime.open_login()
 
     assert captured.value.code == "SIDECAR_BUSY"
+
+
+def test_collection_is_refused_while_dedicated_login_profile_is_open(tmp_path: Path) -> None:
+    profile_busy = True
+    runtime = SidecarRuntime(
+        _config(tmp_path),
+        state_root=tmp_path / "state",
+        checkout_verifier=lambda _checkout: _verified(),
+        probe=lambda _origin: SidecarProbe(True, "idle"),
+        port_probe=lambda _host, _port: True,
+        profile_busy_probe=lambda _profile: profile_busy,
+    )
+
+    with pytest.raises(SidecarRuntimeError) as captured:
+        runtime.ensure_collection_ready()
+
+    assert captured.value.code == "COLLECTOR_BROWSER_BUSY"
+    assert "关闭" in str(captured.value)
+
+
+def test_default_profile_probe_recognizes_a_live_chrome_singleton_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "plugins.douyin_lead.domain.sidecar_runtime.os.readlink",
+        lambda _path: "test-host-4321",
+    )
+    monkeypatch.setattr(
+        "plugins.douyin_lead.domain.sidecar_runtime.os.kill",
+        lambda pid, signal: (pid, signal),
+    )
+    runtime = SidecarRuntime(
+        _config(tmp_path),
+        state_root=tmp_path / "state",
+        checkout_verifier=lambda _checkout: _verified(),
+        probe=lambda _origin: SidecarProbe(True, "idle"),
+        port_probe=lambda _host, _port: True,
+    )
+
+    with pytest.raises(SidecarRuntimeError) as captured:
+        runtime.ensure_collection_ready()
+
+    assert captured.value.code == "COLLECTOR_BROWSER_BUSY"

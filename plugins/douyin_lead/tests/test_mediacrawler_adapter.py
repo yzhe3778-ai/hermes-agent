@@ -32,9 +32,13 @@ def _verified_checkout() -> CheckoutVerification:
 class FakeMediaCrawlerServer:
     def __init__(self) -> None:
         self.status = "idle"
+        self.error_message: str | None = None
+        self.exit_code: int | None = None
         self.start_payload: dict[str, Any] | None = None
         self.stop_calls = 0
         self.data_list_calls = 0
+        self.data_prefix = "search"
+        self.baseline_has_all_records = False
         self.content_records: list[dict[str, Any]] = [
             {"aweme_id": "old-work", "aweme_url": "https://www.douyin.com/video/old-work"},
             {
@@ -78,7 +82,7 @@ class FakeMediaCrawlerServer:
                     "platform": "dy" if self.status != "idle" else None,
                     "crawler_type": "search" if self.status != "idle" else None,
                     "started_at": "2026-07-18T10:00:00",
-                    "error_message": None,
+                    "error_message": self.error_message,
                 },
             )
         if path == "/api/crawler/start":
@@ -90,32 +94,43 @@ class FakeMediaCrawlerServer:
             self.status = "idle"
             return httpx.Response(200, json={"status": "ok", "message": "Crawler stopped successfully"})
         if path == "/api/crawler/logs":
+            terminal_log = (
+                {
+                    "id": 3,
+                    "timestamp": "10:01:01",
+                    "level": "warning",
+                    "message": f"Crawler exited with code: {self.exit_code}",
+                }
+                if self.exit_code is not None
+                else None
+            )
             return httpx.Response(
                 200,
                 json={
                     "logs": [
                         {"id": 1, "timestamp": "10:00:00", "level": "info", "message": "started"},
                         {"id": 2, "timestamp": "10:01:00", "level": "success", "message": "completed"},
+                        *([terminal_log] if terminal_log is not None else []),
                     ]
                 },
             )
         if path == "/api/data/files":
             self.data_list_calls += 1
-            after_run = self.data_list_calls > 1
+            after_run = self.baseline_has_all_records or self.data_list_calls > 1
             return httpx.Response(
                 200,
                 json={
                     "files": [
                         {
-                            "name": "search_contents_2026-07-18.json",
-                            "path": "douyin/json/search_contents_2026-07-18.json",
+                            "name": f"{self.data_prefix}_contents_2026-07-18.json",
+                            "path": f"douyin/json/{self.data_prefix}_contents_2026-07-18.json",
                             "size": 100,
                             "modified_at": 1,
                             "record_count": len(self.content_records) if after_run else 1,
                         },
                         {
-                            "name": "search_comments_2026-07-18.json",
-                            "path": "douyin/json/search_comments_2026-07-18.json",
+                            "name": f"{self.data_prefix}_comments_2026-07-18.json",
+                            "path": f"douyin/json/{self.data_prefix}_comments_2026-07-18.json",
                             "size": 200,
                             "modified_at": 1,
                             "record_count": len(self.comment_records) if after_run else 1,
@@ -123,7 +138,7 @@ class FakeMediaCrawlerServer:
                     ]
                 },
             )
-        if path.endswith("search_contents_2026-07-18.json"):
+        if path.endswith("_contents_2026-07-18.json"):
             return httpx.Response(
                 200,
                 json={
@@ -131,7 +146,7 @@ class FakeMediaCrawlerServer:
                     "total": len(self.content_records),
                 },
             )
-        if path.endswith("search_comments_2026-07-18.json"):
+        if path.endswith("_comments_2026-07-18.json"):
             return httpx.Response(
                 200,
                 json={
@@ -162,6 +177,17 @@ def adapter(fake_server: FakeMediaCrawlerServer) -> MediaCrawlerAdapter:
 
 def _spec() -> CollectionSpec:
     return CollectionSpec(keywords=("木门 装修",), works_limit=3, comments_per_work=20, poc=True)
+
+
+def _detail_spec() -> CollectionSpec:
+    return CollectionSpec(
+        keywords=(),
+        works_limit=1,
+        comments_per_work=20,
+        poc=True,
+        mode="detail",
+        specified_ids=("https://www.douyin.com/video/7646665973897973043",),
+    )
 
 
 def test_health_requires_http_and_isolated_checkout(adapter: MediaCrawlerAdapter) -> None:
@@ -207,6 +233,96 @@ def test_start_status_logs_and_new_record_slice(
     assert [record.platform_item_id for record in records] == ["work-1", "work-1", "work-1"]
     assert isinstance(records[1], RawComment)
     assert records[1].platform_comment_id == "comment-1"
+
+
+def test_nonzero_exit_is_failed_even_if_legacy_sidecar_reports_idle(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    run = adapter.start(_spec())
+    fake_server.exit_code = 1
+    fake_server.status = "idle"
+
+    status = adapter.status(run.id)
+
+    assert status.state == "failed"
+    assert status.error_message == "MediaCrawler 采集进程异常退出（代码 1）。"
+
+
+def test_new_run_can_recover_from_a_terminal_sidecar_error(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    fake_server.status = "error"
+    fake_server.error_message = "Crawler exited with code: 1"
+
+    run = adapter.start(_spec())
+
+    assert run.state == "running"
+    assert fake_server.status == "running"
+
+
+def test_start_detail_mode_sends_the_video_url_without_search_keywords(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    adapter.start(_detail_spec())
+
+    assert fake_server.start_payload == {
+        "platform": "dy",
+        "login_type": "qrcode",
+        "crawler_type": "detail",
+        "specified_ids": "https://www.douyin.com/video/7646665973897973043",
+        "start_page": 1,
+        "enable_comments": True,
+        "enable_sub_comments": False,
+        "save_option": "json",
+        "headless": False,
+        "max_notes_count": 1,
+        "max_comments_count": 20,
+    }
+
+
+def test_detail_mode_reads_existing_upserted_detail_files_for_the_requested_video(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    video_id = "7646665973897973043"
+    fake_server.data_prefix = "detail"
+    fake_server.baseline_has_all_records = True
+    fake_server.content_records = [
+        {
+            "aweme_id": video_id,
+            "aweme_url": f"https://www.douyin.com/video/{video_id}",
+            "title": "指定视频",
+        }
+    ]
+    fake_server.comment_records = [
+        {
+            "comment_id": "comment-1",
+            "aweme_id": video_id,
+            "content": "真实评论",
+        }
+    ]
+
+    run = adapter.start(_detail_spec())
+    fake_server.status = "idle"
+
+    records = list(adapter.iter_records(run.id))
+
+    assert [type(record) for record in records] == [RawContentItem, RawComment]
+    assert [record.platform_item_id for record in records] == [video_id, video_id]
+
+
+def test_detail_mode_rejects_successful_run_without_the_requested_video(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    fake_server.data_prefix = "detail"
+    fake_server.baseline_has_all_records = True
+
+    run = adapter.start(_detail_spec())
+    fake_server.status = "idle"
+
+    with pytest.raises(MediaCrawlerAdapterError) as error:
+        list(adapter.iter_records(run.id))
+
+    assert error.value.code == "COLLECTOR_UNAVAILABLE"
 
 
 def test_stop_is_bound_to_known_active_run(

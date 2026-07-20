@@ -43,6 +43,8 @@ def _json(value: Any) -> str:
 
 
 def _collection_job(row: sqlite3.Row) -> CollectionJobRecord:
+    counts = json.loads(row["counts_json"])
+    counts.setdefault("works_duplicate", 0)
     return CollectionJobRecord(
         id=row["id"],
         workspace_id=row["workspace_id"],
@@ -51,7 +53,7 @@ def _collection_job(row: sqlite3.Row) -> CollectionJobRecord:
         status=row["status"],
         cursor=row["cursor"],
         external_run_id=row["external_run_id"],
-        counts=json.loads(row["counts_json"]),
+        counts=counts,
         error_code=row["error_code"],
         error_message=row["error_message"],
         heartbeat_at=row["heartbeat_at"],
@@ -121,6 +123,39 @@ def _lead(row: sqlite3.Row) -> LeadRecord:
         rationale=row["rationale"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+def _joined_content_item(row: sqlite3.Row) -> ContentItemRecord:
+    return ContentItemRecord(
+        id=row["evidence_content_id"],
+        workspace_id=row["evidence_content_workspace_id"],
+        platform=row["evidence_content_platform"],
+        platform_item_id=row["evidence_content_platform_item_id"],
+        url=row["evidence_content_url"],
+        author_id=row["evidence_content_author_id"],
+        author_label=row["evidence_content_author_label"],
+        title=row["evidence_content_title"],
+        published_at=row["evidence_content_published_at"],
+        raw_ref=row["evidence_content_raw_ref"],
+        created_at=row["evidence_content_created_at"],
+    )
+
+
+def _joined_comment(row: sqlite3.Row) -> CommentRecord:
+    return CommentRecord(
+        id=row["evidence_comment_id"],
+        workspace_id=row["evidence_comment_workspace_id"],
+        content_item_id=row["evidence_comment_content_item_id"],
+        platform=row["evidence_comment_platform"],
+        platform_comment_id=row["evidence_comment_platform_comment_id"],
+        author_id=row["evidence_comment_author_id"],
+        author_label=row["evidence_comment_author_label"],
+        text=row["evidence_comment_text"],
+        published_at=row["evidence_comment_published_at"],
+        canonical_hash=row["evidence_comment_canonical_hash"],
+        raw_ref=row["evidence_comment_raw_ref"],
+        created_at=row["evidence_comment_created_at"],
     )
 
 
@@ -229,6 +264,7 @@ class CollectionJobRepository:
             "leads_created": 0,
             "records_seen": 0,
             "works_accepted": 0,
+            "works_duplicate": 0,
         }
         with self.database.transaction() as conn:
             conn.execute(
@@ -683,6 +719,136 @@ class EvidenceRepository:
         if row is None:
             raise KeyError(comment_id)
         return _comment(row)
+
+    def list_job_content_items(
+        self,
+        workspace_id: str,
+        collection_job_id: str,
+        *,
+        limit: int,
+        offset: int = 0,
+    ) -> tuple[list[ContentItemRecord], int | None]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT content_items.*
+                FROM collection_job_content_items
+                JOIN content_items
+                  ON content_items.workspace_id = collection_job_content_items.workspace_id
+                 AND content_items.id = collection_job_content_items.content_item_id
+                WHERE collection_job_content_items.workspace_id = ?
+                  AND collection_job_content_items.collection_job_id = ?
+                ORDER BY collection_job_content_items.created_at, content_items.id
+                LIMIT ? OFFSET ?
+                """,
+                (workspace_id, collection_job_id, limit + 1, offset),
+            ).fetchall()
+        has_more = len(rows) > limit
+        items = [_content_item(row) for row in rows[:limit]]
+        return items, offset + limit if has_more else None
+
+    def list_job_comments(
+        self,
+        workspace_id: str,
+        collection_job_id: str,
+        *,
+        limit: int,
+        offset: int = 0,
+    ) -> tuple[list[tuple[CommentRecord, ContentItemRecord]], int | None]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                  comments.*,
+                  content_items.id AS evidence_content_id,
+                  content_items.workspace_id AS evidence_content_workspace_id,
+                  content_items.platform AS evidence_content_platform,
+                  content_items.platform_item_id AS evidence_content_platform_item_id,
+                  content_items.url AS evidence_content_url,
+                  content_items.author_id AS evidence_content_author_id,
+                  content_items.author_label AS evidence_content_author_label,
+                  content_items.title AS evidence_content_title,
+                  content_items.published_at AS evidence_content_published_at,
+                  content_items.raw_ref AS evidence_content_raw_ref,
+                  content_items.created_at AS evidence_content_created_at
+                FROM collection_job_comments
+                JOIN comments ON comments.id = collection_job_comments.comment_id
+                JOIN content_items
+                  ON content_items.workspace_id = comments.workspace_id
+                 AND content_items.id = comments.content_item_id
+                WHERE collection_job_comments.workspace_id = ?
+                  AND collection_job_comments.collection_job_id = ?
+                ORDER BY collection_job_comments.created_at, comments.id
+                LIMIT ? OFFSET ?
+                """,
+                (workspace_id, collection_job_id, limit + 1, offset),
+            ).fetchall()
+        has_more = len(rows) > limit
+        items = [(_comment(row), _joined_content_item(row)) for row in rows[:limit]]
+        return items, offset + limit if has_more else None
+
+    def list_job_leads(
+        self,
+        workspace_id: str,
+        collection_job_id: str,
+        *,
+        limit: int,
+        offset: int = 0,
+    ) -> tuple[
+        list[tuple[LeadRecord, CommentRecord, ContentItemRecord]], int | None
+    ]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                  leads.*,
+                  comments.id AS evidence_comment_id,
+                  comments.workspace_id AS evidence_comment_workspace_id,
+                  comments.content_item_id AS evidence_comment_content_item_id,
+                  comments.platform AS evidence_comment_platform,
+                  comments.platform_comment_id AS evidence_comment_platform_comment_id,
+                  comments.author_id AS evidence_comment_author_id,
+                  comments.author_label AS evidence_comment_author_label,
+                  comments.text AS evidence_comment_text,
+                  comments.published_at AS evidence_comment_published_at,
+                  comments.canonical_hash AS evidence_comment_canonical_hash,
+                  comments.raw_ref AS evidence_comment_raw_ref,
+                  comments.created_at AS evidence_comment_created_at,
+                  content_items.id AS evidence_content_id,
+                  content_items.workspace_id AS evidence_content_workspace_id,
+                  content_items.platform AS evidence_content_platform,
+                  content_items.platform_item_id AS evidence_content_platform_item_id,
+                  content_items.url AS evidence_content_url,
+                  content_items.author_id AS evidence_content_author_id,
+                  content_items.author_label AS evidence_content_author_label,
+                  content_items.title AS evidence_content_title,
+                  content_items.published_at AS evidence_content_published_at,
+                  content_items.raw_ref AS evidence_content_raw_ref,
+                  content_items.created_at AS evidence_content_created_at
+                FROM collection_job_comments
+                JOIN leads
+                  ON leads.workspace_id = collection_job_comments.workspace_id
+                 AND leads.source_kind = 'comment'
+                 AND leads.source_id = collection_job_comments.comment_id
+                JOIN comments
+                  ON comments.workspace_id = collection_job_comments.workspace_id
+                 AND comments.id = collection_job_comments.comment_id
+                JOIN content_items
+                  ON content_items.workspace_id = comments.workspace_id
+                 AND content_items.id = comments.content_item_id
+                WHERE collection_job_comments.workspace_id = ?
+                  AND collection_job_comments.collection_job_id = ?
+                ORDER BY leads.intent_score DESC, leads.created_at DESC, leads.id
+                LIMIT ? OFFSET ?
+                """,
+                (workspace_id, collection_job_id, limit + 1, offset),
+            ).fetchall()
+        has_more = len(rows) > limit
+        items = [
+            (_lead(row), _joined_comment(row), _joined_content_item(row))
+            for row in rows[:limit]
+        ]
+        return items, offset + limit if has_more else None
 
     def list_unscored_comments(
         self, workspace_id: str, *, limit: int

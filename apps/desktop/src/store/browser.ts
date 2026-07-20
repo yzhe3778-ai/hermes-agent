@@ -11,9 +11,16 @@ import { setPaneOpen } from './panes'
 import { $activeSessionId, $selectedStoredSessionId } from './session'
 
 export interface BrowserSessionState {
+  partitionScope: BrowserPartitionScope
   title?: string
   updatedAt: number
   url: string
+}
+
+export type BrowserPartitionScope = 'gmail' | 'profile'
+
+type StoredBrowserSessionState = Omit<BrowserSessionState, 'partitionScope'> & {
+  partitionScope?: BrowserPartitionScope
 }
 
 export type BrowserDriveAction = 'act' | 'goBack' | 'goForward' | 'navigate' | 'open' | 'reload' | 'snapshot' | 'watch'
@@ -288,6 +295,7 @@ export function parseBrowserDomAction(value: unknown): BrowserDomActionPayload |
     }
 
     action.reply = reply
+
     if (!action.actionId || action.actionId !== reply.actionId) {
       return null
     }
@@ -373,7 +381,7 @@ export function parseBrowserDrivePayload(value: unknown): BrowserDrivePayload | 
   return payload
 }
 
-function isBrowserSessionState(value: unknown): value is BrowserSessionState {
+function isBrowserSessionState(value: unknown): value is StoredBrowserSessionState {
   if (!value || typeof value !== 'object') {
     return false
   }
@@ -385,11 +393,30 @@ function isBrowserSessionState(value: unknown): value is BrowserSessionState {
     r.url.length > 0 &&
     typeof r.updatedAt === 'number' &&
     Number.isFinite(r.updatedAt) &&
+    (r.partitionScope === undefined || r.partitionScope === 'gmail' || r.partitionScope === 'profile') &&
     (r.title === undefined || typeof r.title === 'string')
   )
 }
 
-function sanitizeRegistry(value: unknown): BrowserSessionRegistry {
+function browserPartitionScopeForUrl(url: string, currentScope: BrowserPartitionScope): BrowserPartitionScope {
+  try {
+    const host = new URL(normalizeBrowserUrl(url)).hostname.toLowerCase()
+
+    if (host === 'mail.google.com') {
+      return 'gmail'
+    }
+
+    if (host === 'accounts.google.com') {
+      return currentScope
+    }
+  } catch {
+    return 'profile'
+  }
+
+  return 'profile'
+}
+
+export function sanitizeBrowserSessionRegistry(value: unknown): BrowserSessionRegistry {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return {}
   }
@@ -398,7 +425,13 @@ function sanitizeRegistry(value: unknown): BrowserSessionRegistry {
 
   for (const [sessionId, state] of Object.entries(value as Record<string, unknown>)) {
     if (sessionId && isBrowserSessionState(state)) {
+      const partitionScope = browserPartitionScopeForUrl(
+        state.url,
+        state.partitionScope === 'gmail' ? 'gmail' : 'profile'
+      )
+
       out[sessionId] = {
+        partitionScope,
         title: state.title,
         updatedAt: state.updatedAt,
         url: state.url
@@ -412,7 +445,7 @@ function sanitizeRegistry(value: unknown): BrowserSessionRegistry {
 export const $browserSessionRegistry = persistentAtom<BrowserSessionRegistry>(
   STORAGE_KEY,
   {},
-  Codecs.json(sanitizeRegistry)
+  Codecs.json(sanitizeBrowserSessionRegistry)
 )
 
 export const $browserSessionId = computed(
@@ -422,7 +455,7 @@ export const $browserSessionId = computed(
 
 export const $browserCurrentState = computed(
   [$browserSessionRegistry, $browserSessionId],
-  (registry, sessionId) => registry[sessionId] ?? { updatedAt: 0, url: DEFAULT_BROWSER_URL }
+  (registry, sessionId) => registry[sessionId] ?? { partitionScope: 'profile', updatedAt: 0, url: DEFAULT_BROWSER_URL }
 )
 
 export const $browserCurrentSessionHasBrowser = computed(
@@ -487,7 +520,7 @@ export function ensureBrowserSessionState(sessionId: string | null | undefined):
     return existing
   }
 
-  const next: BrowserSessionState = { updatedAt: Date.now(), url: DEFAULT_BROWSER_URL }
+  const next: BrowserSessionState = { partitionScope: 'profile', updatedAt: Date.now(), url: DEFAULT_BROWSER_URL }
   $browserSessionRegistry.set({ ...current, [key]: next })
 
   return next
@@ -495,15 +528,21 @@ export function ensureBrowserSessionState(sessionId: string | null | undefined):
 
 export function setBrowserSessionState(
   sessionId: string | null | undefined,
-  next: Partial<Pick<BrowserSessionState, 'title' | 'url'>>
+  next: Partial<Pick<BrowserSessionState, 'partitionScope' | 'title' | 'url'>>
 ): BrowserSessionState {
   const key = browserSessionKey(sessionId)
   const current = $browserSessionRegistry.get()
-  const previous = current[key] ?? { updatedAt: 0, url: DEFAULT_BROWSER_URL }
+  const previous = current[key] ?? { partitionScope: 'profile' as const, updatedAt: 0, url: DEFAULT_BROWSER_URL }
   const url = next.url !== undefined ? normalizeBrowserUrl(next.url) : previous.url
   const title = next.title !== undefined ? next.title : previous.title
 
+  const partitionScope =
+    next.url !== undefined
+      ? browserPartitionScopeForUrl(url, next.partitionScope ?? previous.partitionScope)
+      : next.partitionScope ?? previous.partitionScope
+
   const nextState = {
+    partitionScope,
     title,
     updatedAt: Date.now(),
     url
@@ -517,7 +556,9 @@ export function setBrowserSessionState(
   return nextState
 }
 
-export function setCurrentBrowserState(next: Partial<Pick<BrowserSessionState, 'title' | 'url'>>) {
+export function setCurrentBrowserState(
+  next: Partial<Pick<BrowserSessionState, 'partitionScope' | 'title' | 'url'>>
+) {
   setBrowserSessionState($browserSessionId.get(), next)
 }
 

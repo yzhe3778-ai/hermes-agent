@@ -9,6 +9,7 @@ export interface LeadBrief {
   offer_name: string
   offer_price_cny: number
   original_prompt: string
+  sendable_target_count?: number
   target_count: number
 }
 
@@ -21,6 +22,13 @@ export interface LeadArtifact {
 export interface LeadJob {
   approved: boolean
   approved_company_names: string[]
+  approval_scope?: {
+    approved_count: number
+    mode: 'complete' | 'partial'
+    quality_passed: boolean
+    remaining_gap: number
+    sendable_target_count: number
+  }
   artifact: LeadArtifact | null
   created_at: string
   data_quality?: {
@@ -30,7 +38,9 @@ export interface LeadJob {
     passed: boolean
     public_business_email_count: number
     queue_ready_count: number
+    required_queue_ready_count?: number
     rows: number
+    strict_ready_count?: number
     target_count: number
   }
   dataset_path: string
@@ -54,6 +64,15 @@ export interface LeadJob {
   research?: {
     last_event?: string
     last_message?: string
+    retrospective?: {
+      candidate_actual: number
+      candidate_target: number
+      failure_codes: string[]
+      passed: boolean
+      sendable_actual: number
+      sendable_target: number
+      strict_ready_actual: number
+    }
   }
   reply_cron?: {
     cron_job_id: string

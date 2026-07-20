@@ -1,0 +1,71 @@
+diff --git a/api/services/crawler_manager.py b/api/services/crawler_manager.py
+index 9af954b..ef76fbf 100644
+--- a/api/services/crawler_manager.py
++++ b/api/services/crawler_manager.py
+@@ -34,6 +34,7 @@ class CrawlerManager:
+         self._lock = asyncio.Lock()
+         self.process: Optional[subprocess.Popen] = None
+         self.status = "idle"
++        self.error_message: Optional[str] = None
+         self.started_at: Optional[datetime] = None
+         self.current_config: Optional[CrawlerStartRequest] = None
+         self._log_id = 0
+@@ -99,6 +100,7 @@ class CrawlerManager:
+             # Clear old logs
+             self._logs = []
+             self._log_id = 0
++            self.error_message = None
+ 
+             # Clear pending queue (don't replace object to avoid WebSocket broadcast coroutine holding old queue reference)
+             if self._log_queue is None:
+@@ -146,6 +148,7 @@ class CrawlerManager:
+                 return True
+             except Exception as e:
+                 self.status = "error"
++                self.error_message = "Crawler failed to start"
+                 entry = self._create_log_entry(f"Failed to start crawler: {str(e)}", "error")
+                 await self._push_log(entry)
+                 return False
+@@ -183,6 +186,7 @@ class CrawlerManager:
+                 await self._push_log(entry)
+ 
+             self.status = "idle"
++            self.error_message = None
+             self.current_config = None
+ 
+             # Cancel log reading task
+@@ -199,7 +203,7 @@ class CrawlerManager:
+             "platform": self.current_config.platform.value if self.current_config else None,
+             "crawler_type": self.current_config.crawler_type.value if self.current_config else None,
+             "started_at": self.started_at.isoformat() if self.started_at else None,
+-            "error_message": None
++            "error_message": self.error_message
+         }
+ 
+     def _build_command(self, config: CrawlerStartRequest) -> list:
+@@ -270,18 +274,24 @@ class CrawlerManager:
+             # Process ended
+             if self.status == "running":
+                 exit_code = self.process.returncode if self.process else -1
++                # HERMES_CRAWLER_STATUS_PATCH_V1
+                 if exit_code == 0:
+                     entry = self._create_log_entry("Crawler completed successfully", "success")
++                    self.status = "idle"
++                    self.error_message = None
+                 else:
+                     entry = self._create_log_entry(f"Crawler exited with code: {exit_code}", "warning")
++                    self.status = "error"
++                    self.error_message = f"Crawler exited with code: {exit_code}"
+                 await self._push_log(entry)
+-                self.status = "idle"
+ 
+         except asyncio.CancelledError:
+             pass
+         except Exception as e:
+             entry = self._create_log_entry(f"Error reading output: {str(e)}", "error")
+             await self._push_log(entry)
++            self.status = "error"
++            self.error_message = "Crawler output reader failed"
+ 
+ 
+ # Global singleton

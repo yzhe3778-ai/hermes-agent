@@ -109,10 +109,15 @@ git -C "$MEDIACRAWLER_CHECKOUT" apply --check \
   /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-poc-cap-v1.patch
 git -C "$MEDIACRAWLER_CHECKOUT" apply \
   /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-poc-cap-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply --check \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-process-status-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-process-status-v1.patch
 ```
 
 适配器会验证补丁标记与关键截断逻辑；缺失时返回
 `COLLECTOR_VERSION_MISMATCH` 并拒绝启动。即使上游未来异常返回更多数据，导入层仍会再次限制为任务声明的作品数和每作品评论数。
+进程状态补丁会保留非零退出码的 `error` 状态；Hermes 适配器同时兼容尚未升级的 Sidecar 日志，避免再次把失败任务显示为完成。
 
 在“抖音获客”工作台创建任务时固定使用：
 

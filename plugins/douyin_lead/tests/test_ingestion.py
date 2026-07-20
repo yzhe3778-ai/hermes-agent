@@ -107,6 +107,13 @@ def test_fixture_ingestion_is_idempotent_and_updates_progress_atomically(
         records=records,
         cursor="records:6",
     )
+    duplicate_job_id = _running_job(database)
+    duplicate_job = ingestion.ingest(
+        job_id=duplicate_job_id,
+        workspace_id=WORKSPACE_ID,
+        records=records,
+        cursor="records:3",
+    )
 
     assert first.works_accepted == 1
     assert first.comments_accepted == 2
@@ -115,10 +122,42 @@ def test_fixture_ingestion_is_idempotent_and_updates_progress_atomically(
     assert second.works_duplicate == 1
     assert second.comments_accepted == 0
     assert second.comments_duplicate == 2
+    assert duplicate_job.works_accepted == 0
+    assert duplicate_job.works_duplicate == 1
+    assert duplicate_job.comments_accepted == 0
+    assert duplicate_job.comments_duplicate == 2
 
     with database.connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM content_items").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM comments").fetchone()[0] == 2
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM collection_job_content_items WHERE collection_job_id = ?",
+                (job_id,),
+            ).fetchone()[0]
+            == 1
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM collection_job_comments WHERE collection_job_id = ?",
+                (job_id,),
+            ).fetchone()[0]
+            == 2
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM collection_job_content_items WHERE collection_job_id = ?",
+                (duplicate_job_id,),
+            ).fetchone()[0]
+            == 1
+        )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM collection_job_comments WHERE collection_job_id = ?",
+                (duplicate_job_id,),
+            ).fetchone()[0]
+            == 2
+        )
         raw_refs = [row[0] for row in conn.execute("SELECT raw_ref FROM comments ORDER BY id")]
 
     job = CollectionJobRepository(database).get(job_id)
@@ -130,7 +169,9 @@ def test_fixture_ingestion_is_idempotent_and_updates_progress_atomically(
         "leads_created": 0,
         "records_seen": 6,
         "works_accepted": 1,
+        "works_duplicate": 1,
     }
+    assert CollectionJobRepository(database).get(duplicate_job_id).counts["works_duplicate"] == 1
     assert all(ref and ref.startswith(f"{job_id}/records.jsonl@") for ref in raw_refs)
 
     raw_file = tmp_path / "raw" / job_id / "records.jsonl"

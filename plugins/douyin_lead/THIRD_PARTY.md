@@ -15,6 +15,11 @@ the non-commercial 3 × 20 POC only, Hermes ships a small reviewed source patch
 at [`patches/mediacrawler-poc-cap-v1.patch`](./patches/mediacrawler-poc-cap-v1.patch).
 The upstream Douyin search implementation otherwise raises every limit below
 10 to a full search page and can persist more works than the requested POC.
+Hermes also ships
+[`patches/mediacrawler-process-status-v1.patch`](./patches/mediacrawler-process-status-v1.patch)
+so a non-zero crawler exit remains `error` instead of being collapsed to `idle`.
+The adapter additionally recognizes the reviewed legacy exit log, so failures
+remain fail-closed while an older sidecar is being upgraded.
 
 Hermes may start the separately installed WebUI with its checkout-local Python
 environment and bind it to the configured loopback port. Process ownership is
@@ -66,6 +71,10 @@ Used endpoints:
    least 10. An unlicensed Hermes adapter therefore refuses to start unless the
    reviewed POC cap patch is present. The adapter independently truncates
    imported works and comments as a second boundary.
+8. The reviewed upstream process manager resets every finished child to `idle`,
+   including exit code 1. Apply the reviewed process-status patch so non-zero
+   exits return `error`; the Hermes adapter also detects the terminal exit log
+   for compatibility with an unpatched local sidecar.
 
 ### Commercial gate
 

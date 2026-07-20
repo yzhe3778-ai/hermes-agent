@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Callable, Literal
 
 from plugins.douyin_lead.adapters.collector import CollectionSpec, CollectorAdapter
@@ -163,7 +164,7 @@ class CollectionRunner:
                 return self._fail(
                     current,
                     "COLLECTOR_UNAVAILABLE",
-                    "MediaCrawler 报告采集失败。",
+                    self._safe_collector_failure_message(external_status.error_message),
                 )
             if external_status.state == "stopped":
                 return self._fail(
@@ -257,6 +258,14 @@ class CollectionRunner:
         )
         return failed
 
+    @staticmethod
+    def _safe_collector_failure_message(message: str | None) -> str:
+        if message and re.fullmatch(
+            r"MediaCrawler 采集进程异常退出（代码 -?\d+）。", message
+        ):
+            return message
+        return "MediaCrawler 报告采集失败。"
+
     def _event(
         self,
         job: CollectionJobRecord,
@@ -275,9 +284,16 @@ class CollectionRunner:
     @staticmethod
     def _spec(job: CollectionJobRecord) -> CollectionSpec:
         query = job.query
+        detail_mode = job.kind == "video_comments"
         return CollectionSpec(
-            keywords=tuple(str(keyword) for keyword in query.get("keywords", [])),
+            keywords=(
+                ()
+                if detail_mode
+                else tuple(str(keyword) for keyword in query.get("keywords", []))
+            ),
             works_limit=int(query.get("works_limit", 0)),
             comments_per_work=int(query.get("comments_per_work", 0)),
             poc=bool(query.get("poc")),
+            mode="detail" if detail_mode else "search",
+            specified_ids=(str(query.get("video_url", "")),) if detail_mode else (),
         )

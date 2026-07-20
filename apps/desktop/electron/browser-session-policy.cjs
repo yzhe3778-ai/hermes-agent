@@ -1,4 +1,31 @@
-const { hardenWebviewAttachment, isAllowedGuestNavigationUrl } = require('./hardening.cjs')
+const { hardenWebviewAttachment, isAllowedGuestNavigationUrl, isHermesBrowserPartition } = require('./hardening.cjs')
+
+const GMAIL_SHARED_PARTITION = 'persist:hermes-browser-gmail'
+const GMAIL_SHARED_HOSTS = new Set(['accounts.google.com', 'mail.google.com'])
+
+function browserPartitionBoundaryTarget(partition, url) {
+  if (!isHermesBrowserPartition(partition) || typeof url !== 'string') {
+    return null
+  }
+
+  let parsed
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null
+  }
+
+  const host = parsed.hostname.toLowerCase()
+  if (partition === GMAIL_SHARED_PARTITION) {
+    return GMAIL_SHARED_HOSTS.has(host) ? null : parsed.href
+  }
+
+  return host === 'mail.google.com' ? parsed.href : null
+}
 
 function isAudioCapturePermission(permission, details) {
   if (permission === 'audioCapture') {
@@ -79,9 +106,22 @@ function hardenAttachedGuestWebContents(guest, partition) {
   configuredGuests.add(guest)
   guest.setWindowOpenHandler?.(() => ({ action: 'deny' }))
 
-  const guardNavigation = (event, url) => {
-    if (!isAllowedGuestNavigationUrl(url, partition)) {
+  const guardNavigation = (event, url, _isInPlace, isMainFrame) => {
+    const targetUrl = event?.url || url
+
+    if (!isAllowedGuestNavigationUrl(targetUrl, partition)) {
       event?.preventDefault?.()
+      return
+    }
+
+    if ((event?.isMainFrame ?? isMainFrame) === false) {
+      return
+    }
+
+    const boundaryTarget = browserPartitionBoundaryTarget(partition, targetUrl)
+    if (boundaryTarget) {
+      event?.preventDefault?.()
+      guest.hostWebContents?.send?.('hermes:browser:drive', { action: 'navigate', url: boundaryTarget })
     }
   }
 

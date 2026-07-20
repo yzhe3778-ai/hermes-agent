@@ -63,6 +63,45 @@ describe('TaskBuilder', () => {
     expect(onCreate).not.toHaveBeenCalled()
   })
 
+  it('creates a specified-video comment job with the POC comment cap', async () => {
+    const onCreate = vi.fn().mockResolvedValue(undefined)
+
+    render(<TaskBuilder config={pocConfig} onCreate={onCreate} pending={false} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '指定视频' }))
+    fireEvent.change(screen.getByLabelText('抖音视频链接'), {
+      target: { value: 'https://www.douyin.com/video/7646665973897973043' }
+    })
+    fireEvent.change(screen.getByLabelText('评论上限'), { target: { value: '200' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建采集任务' }))
+
+    await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1))
+    expect(onCreate).toHaveBeenCalledWith({
+      kind: 'video_comments',
+      query: expect.objectContaining({
+        commentsPerWork: 20,
+        poc: true,
+        videoUrl: 'https://www.douyin.com/video/7646665973897973043',
+        worksLimit: 1
+      })
+    })
+  })
+
+  it('rejects a non-Douyin URL in specified-video mode', async () => {
+    const onCreate = vi.fn().mockResolvedValue(undefined)
+
+    render(<TaskBuilder config={pocConfig} onCreate={onCreate} pending={false} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '指定视频' }))
+    fireEvent.change(screen.getByLabelText('抖音视频链接'), {
+      target: { value: 'https://example.com/video/7646665973897973043' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '创建采集任务' }))
+
+    expect(await screen.findByText('请输入有效的抖音视频链接。')).toBeTruthy()
+    expect(onCreate).not.toHaveBeenCalled()
+  })
+
   it('disables double-submit while creation is pending', () => {
     render(<TaskBuilder config={pocConfig} onCreate={vi.fn()} pending />)
 

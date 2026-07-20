@@ -9,9 +9,13 @@ export type JobCommand = 'cancel' | 'pause' | 'start'
 
 interface JobsTableProps {
   busyJobId: string | null
+  exportingJobId: string | null
   jobs: CollectionJob[]
   loading: boolean
   onCommand: (job: CollectionJob, command: JobCommand) => void
+  onExport: (job: CollectionJob) => void
+  onViewResults: (job: CollectionJob) => void
+  selectedJobId: string | null
 }
 
 function jobState(job: CollectionJob): { label: string; variant: 'default' | 'destructive' | 'muted' | 'warn' } {
@@ -34,6 +38,16 @@ function jobState(job: CollectionJob): { label: string; variant: 'default' | 'de
     label: labels[job.status],
     variant: job.status === 'failed' ? 'destructive' : job.status === 'draft' ? 'muted' : 'warn'
   }
+}
+
+export function collectionJobLabel(job: CollectionJob): string {
+  if ('videoUrl' in job.query) {
+    const videoId = job.query.videoUrl.split('/').filter(Boolean).at(-1)
+
+    return `指定视频 · ${videoId || job.query.videoUrl}`
+  }
+
+  return job.query.keywords.join('、')
 }
 
 function JobActions({
@@ -75,7 +89,16 @@ function JobActions({
   )
 }
 
-export function JobsTable({ busyJobId, jobs, loading, onCommand }: JobsTableProps) {
+export function JobsTable({
+  busyJobId,
+  exportingJobId,
+  jobs,
+  loading,
+  onCommand,
+  onExport,
+  onViewResults,
+  selectedJobId
+}: JobsTableProps) {
   return (
     <section className="overflow-hidden rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-card-background)">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-(--ui-stroke-tertiary) px-4 py-3">
@@ -106,6 +129,8 @@ export function JobsTable({ busyJobId, jobs, loading, onCommand }: JobsTableProp
           {jobs.map(job => {
             const state = jobState(job)
             const maximumComments = job.query.worksLimit * job.query.commentsPerWork
+            const collectedWorks = job.counts.worksAccepted + job.counts.worksDuplicate
+            const collectedComments = job.counts.commentsAccepted + job.counts.commentsDuplicate
 
             return (
               <article
@@ -114,21 +139,36 @@ export function JobsTable({ busyJobId, jobs, loading, onCommand }: JobsTableProp
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <p className="truncate text-sm font-medium text-(--ui-text-primary)">
-                      {job.query.keywords.join('、')}
-                    </p>
+                    <p className="truncate text-sm font-medium text-(--ui-text-primary)">{collectionJobLabel(job)}</p>
                     <Badge variant={state.variant}>{state.label}</Badge>
                   </div>
                   <p className="mt-1 text-xs text-(--ui-text-tertiary)">
-                    作品 {job.counts.worksAccepted}/{job.query.worksLimit}，评论 {job.counts.commentsAccepted}/
-                    {maximumComments}，候选线索 {job.counts.leadsCreated}
+                    作品 {collectedWorks}/{job.query.worksLimit}，评论 {collectedComments}/{maximumComments}，候选线索{' '}
+                    {job.counts.leadsCreated}
                   </p>
                   {job.errorMessage && <p className="mt-1 text-xs text-destructive">{job.errorMessage}</p>}
                 </div>
                 <span className="font-mono text-[0.68rem] text-(--ui-text-tertiary)">
                   {job.updatedAt.replace('T', ' ').slice(0, 16)}
                 </span>
-                <JobActions busy={busyJobId === job.id} job={job} onCommand={onCommand} />
+                <div className="flex flex-wrap items-center justify-end gap-1">
+                  {job.status === 'completed' && (
+                    <>
+                      <Button onClick={() => onViewResults(job)} size="xs" variant="secondary">
+                        <Codicon name="table" />
+                        {selectedJobId === job.id ? '收起结果' : '查看结果'}
+                      </Button>
+                      <Button disabled={exportingJobId !== null} onClick={() => onExport(job)} size="xs" variant="text">
+                        <Codicon
+                          name={exportingJobId === job.id ? 'loading' : 'file-excel'}
+                          spinning={exportingJobId === job.id}
+                        />
+                        导出 Excel
+                      </Button>
+                    </>
+                  )}
+                  <JobActions busy={busyJobId === job.id} job={job} onCommand={onCommand} />
+                </div>
               </article>
             )
           })}

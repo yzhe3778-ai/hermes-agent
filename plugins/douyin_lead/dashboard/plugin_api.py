@@ -6,12 +6,14 @@ The dashboard plugin loader mounts this router at
 
 from __future__ import annotations
 
+import base64
 import re
 from typing import Any, Literal
+from urllib.parse import urlparse, urlunparse
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from plugins.douyin_lead.adapters.desktop_browser import (
     DesktopBrowserLiveAdapter,
@@ -39,6 +41,7 @@ from plugins.douyin_lead.domain.sidecar_runtime import (
     SidecarRuntimeError,
     get_sidecar_runtime,
 )
+from plugins.douyin_lead.domain.xlsx_export import XLSX_MIME_TYPE
 
 
 router = APIRouter()
@@ -76,9 +79,65 @@ class KeywordCollectionQuery(ApiModel):
         return normalized
 
 
+def canonical_douyin_video_url(value: str) -> str:
+    raw = value.strip()
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme != "https"
+        or parsed.username
+        or parsed.password
+        or host
+        not in {
+            "douyin.com",
+            "www.douyin.com",
+            "v.douyin.com",
+            "iesdouyin.com",
+            "www.iesdouyin.com",
+        }
+    ):
+        raise ValueError("videoUrl must be an HTTPS Douyin video URL")
+
+    if host == "v.douyin.com":
+        if not parsed.path.strip("/"):
+            raise ValueError("videoUrl must include a Douyin short-link token")
+        return urlunparse(parsed._replace(fragment=""))
+
+    match = re.fullmatch(r"/(?:share/)?video/(\d+)/?", parsed.path)
+    if not match:
+        raise ValueError("videoUrl must point to a Douyin video")
+    return f"https://www.douyin.com/video/{match.group(1)}"
+
+
+class VideoCommentCollectionQuery(ApiModel):
+    video_url: str = Field(min_length=1, max_length=2_000)
+    works_limit: Literal[1] = 1
+    comments_per_work: int = Field(ge=1, le=1_000)
+    target_audience: str = Field(default="", max_length=500)
+    language: str = Field(default="zh-CN", min_length=2, max_length=20)
+    reply_tone: str = Field(default="helpful", min_length=1, max_length=80)
+    poc: bool = False
+
+    @field_validator("video_url")
+    @classmethod
+    def normalize_video_url(cls, value: str) -> str:
+        return canonical_douyin_video_url(value)
+
+
 class CreateJobRequest(ApiModel):
-    kind: Literal["keyword_search"]
-    query: KeywordCollectionQuery
+    kind: Literal["keyword_search", "video_comments"]
+    query: KeywordCollectionQuery | VideoCommentCollectionQuery
+
+    @model_validator(mode="after")
+    def validate_query_matches_kind(self) -> "CreateJobRequest":
+        expected = (
+            VideoCommentCollectionQuery
+            if self.kind == "video_comments"
+            else KeywordCollectionQuery
+        )
+        if not isinstance(self.query, expected):
+            raise ValueError("query does not match collection job kind")
+        return self
 
 
 class UpdateConfigRequest(ApiModel):
@@ -152,6 +211,73 @@ def _resolve_desktop_browser_callback(operator_session_id: str):
         return None
 
 
+def _operator_browser_check(operator_session_id: str | None) -> dict[str, str]:
+    if not operator_session_id:
+        return {
+            "code": "OPERATOR_BROWSER_UNAVAILABLE",
+            "message": "请先打开抖音获客 Agent，并保持该 Desktop 会话处于活动状态。",
+            "state": "degraded",
+        }
+
+    callback = _resolve_desktop_browser_callback(operator_session_id)
+    if callback is None:
+        return {
+            "code": "OPERATOR_BROWSER_UNAVAILABLE",
+            "message": "等待 Hermes 内置浏览器附加 douyin-operator 登录态。",
+            "state": "degraded",
+        }
+
+    try:
+        snapshot = callback("browser_snapshot", {})
+    except Exception:
+        snapshot = None
+
+    if not isinstance(snapshot, dict) or snapshot.get("success") is not True:
+        return {
+            "code": "OPERATOR_BROWSER_UNAVAILABLE",
+            "message": "内置浏览器暂未响应登录状态检查，请保持抖音获客 Agent 会话和浏览器打开。",
+            "state": "degraded",
+        }
+
+    url = str(snapshot.get("url") or "")
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        host = ""
+
+    if not (host == "douyin.com" or host.endswith(".douyin.com")):
+        return {
+            "code": "OPERATOR_BROWSER_NOT_DOUYIN",
+            "message": "内置浏览器已连接，但当前页面不是抖音。",
+            "state": "degraded",
+        }
+
+    snapshot_text = str(snapshot.get("snapshot") or "")
+    if re.search(
+        r'(?im)(?:^@e\d+\s+[^\n]{0,300}(?:"登录"|text="登录")|扫码登录|登录后(?:才能|可).{0,12}(?:评论|互动|回复))',
+        snapshot_text,
+    ):
+        return {
+            "code": "OPERATOR_BROWSER_LOGIN_REQUIRED",
+            "message": "抖音已打开，正在等待你手动完成登录。",
+            "state": "degraded",
+        }
+
+    if not snapshot_text.strip() and not str(snapshot.get("title") or "").strip():
+        return {
+            "code": "OPERATOR_BROWSER_CHECK_INCOMPLETE",
+            "message": "抖音页面已连接，但登录状态尚未加载完成。",
+            "state": "degraded",
+        }
+
+    return {
+        "code": "OPERATOR_BROWSER_READY",
+        "message": "Hermes 内置浏览器已连接抖音，且未检测到登录提示。",
+        "state": "ready",
+    }
+
+
 def _workspace_id(request: Request) -> str:
     scoped = getattr(request.state, "workspace_id", None)
     return scoped if isinstance(scoped, str) and scoped else "local-default"
@@ -175,7 +301,7 @@ def _sidecar():
 
 
 def _ensure_collector_ready() -> None:
-    _sidecar().ensure_running()
+    _sidecar().ensure_collection_ready()
 
 
 def _reply_action_to_dict(action) -> dict[str, Any]:
@@ -253,8 +379,14 @@ def _stop_external(job_id: str, workspace_id: str) -> None:
 
 
 @router.get("/health")
-def get_health() -> dict[str, Any]:
-    return _service().health()
+def get_health(
+    operator_session_id: str | None = Query(
+        default=None, alias="operatorSessionId", max_length=500
+    ),
+) -> dict[str, Any]:
+    return _service().health(
+        operator_browser_check=_operator_browser_check(operator_session_id)
+    )
 
 
 @router.get("/config")
@@ -361,6 +493,44 @@ def get_job_events(
         return _problem(exc)
     next_cursor = str(items[-1]["sequence"]) if items else cursor
     return {"items": items, "nextCursor": next_cursor}
+
+
+@router.get("/jobs/{job_id}/results", response_model=None)
+def get_job_results(
+    job_id: str,
+    request: Request,
+    kind: Literal["works", "comments", "leads"] = Query(default="works"),
+    cursor: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict[str, Any] | JSONResponse:
+    try:
+        items, next_cursor = _service().list_job_results(
+            _workspace_id(request),
+            job_id,
+            kind=kind,
+            cursor=cursor,
+            limit=limit,
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return {"items": items, "nextCursor": next_cursor}
+
+
+@router.post("/jobs/{job_id}/exports/xlsx", response_model=None)
+def export_job_results_xlsx(
+    job_id: str, request: Request
+) -> dict[str, str] | JSONResponse:
+    try:
+        filename, workbook = _service().export_job_results_xlsx(
+            _workspace_id(request), job_id
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return {
+        "base64": base64.b64encode(workbook).decode("ascii"),
+        "filename": filename,
+        "mimeType": XLSX_MIME_TYPE,
+    }
 
 
 @router.post("/jobs/{job_id}/start", response_model=None)

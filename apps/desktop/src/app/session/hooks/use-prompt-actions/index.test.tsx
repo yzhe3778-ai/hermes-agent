@@ -51,7 +51,10 @@ interface HarnessHandle {
 }
 
 function Harness({
+  activeSessionId,
+  activeSessionIdRef: providedActiveSessionIdRef,
   busyRef,
+  createBackendSessionForSend,
   onReady,
   onSeedState,
   refreshSessions,
@@ -60,7 +63,10 @@ function Harness({
   seedMessages,
   storedSessionId
 }: {
+  activeSessionId?: null | string
+  activeSessionIdRef?: MutableRefObject<string | null>
   busyRef?: MutableRefObject<boolean>
+  createBackendSessionForSend?: (preview?: string | null) => Promise<string | null>
   onReady: (handle: HarnessHandle) => void
   onSeedState?: (state: Record<string, unknown>) => void
   refreshSessions: () => Promise<void>
@@ -69,7 +75,7 @@ function Harness({
   seedMessages?: unknown[]
   storedSessionId?: null | string
 }) {
-  const activeSessionIdRef: MutableRefObject<string | null> = { current: RUNTIME_SESSION_ID }
+  const activeSessionIdRef = providedActiveSessionIdRef ?? { current: RUNTIME_SESSION_ID }
 
   const selectedStoredSessionIdRef: MutableRefObject<string | null> = {
     current: storedSessionId === undefined ? RUNTIME_SESSION_ID : storedSessionId
@@ -85,11 +91,11 @@ function Harness({
   } as never)
 
   const actions = usePromptActions({
-    activeSessionId: RUNTIME_SESSION_ID,
+    activeSessionId: activeSessionId === undefined ? RUNTIME_SESSION_ID : activeSessionId,
     activeSessionIdRef,
     branchCurrentSession: async () => true,
     busyRef: localBusyRef,
-    createBackendSessionForSend: async () => RUNTIME_SESSION_ID,
+    createBackendSessionForSend: createBackendSessionForSend ?? (async () => RUNTIME_SESSION_ID),
     handleSkinCommand: () => '',
     refreshSessions,
     requestGateway,
@@ -373,6 +379,41 @@ describe('usePromptActions submit / queue drain semantics', () => {
         text: 'hello after a stop'
       },
       1_800_000
+    )
+  })
+
+  it('creates a new session when the live ref was reset after this submit callback rendered', async () => {
+    const activeSessionIdRef = { current: null }
+    const createBackendSessionForSend = vi.fn(async () => 'rt-new-session')
+    const requestGateway = vi.fn(async () => ({}) as never)
+
+    let handle: HarnessHandle | null = null
+    render(
+      <Harness
+        activeSessionId={RUNTIME_SESSION_ID}
+        activeSessionIdRef={activeSessionIdRef}
+        createBackendSessionForSend={createBackendSessionForSend}
+        onReady={h => (handle = h)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+        storedSessionId={null}
+      />
+    )
+
+    expect(await handle!.submitText('start the next lead job')).toBe(true)
+    expect(createBackendSessionForSend).toHaveBeenCalledWith('start the next lead job')
+    expect(requestGateway).toHaveBeenCalledWith(
+      'prompt.submit',
+      {
+        session_id: 'rt-new-session',
+        text: 'start the next lead job'
+      },
+      1_800_000
+    )
+    expect(requestGateway).not.toHaveBeenCalledWith(
+      'prompt.submit',
+      expect.objectContaining({ session_id: RUNTIME_SESSION_ID }),
+      expect.anything()
     )
   })
 

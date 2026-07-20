@@ -25,6 +25,7 @@ import { cn } from '@/lib/utils'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
 import { douyinLeadClient } from './client'
+import { CollectionResults, downloadCollectionExport } from './collection-results'
 import { type JobCommand, JobsTable } from './jobs-table'
 import { LeadTable } from './lead-table'
 import { LiveMonitor } from './live-monitor'
@@ -43,6 +44,8 @@ export type DouyinLeadWorkspaceClient = Pick<
   | 'getHealth'
   | 'getLead'
   | 'getReplyAction'
+  | 'exportJobResults'
+  | 'listJobResults'
   | 'listJobs'
   | 'listLeads'
   | 'listLiveEvents'
@@ -180,6 +183,17 @@ function collectorLoginLabel(status: CollectorServiceStatus | null): string {
   return '尚未打开'
 }
 
+function collectorStateVariant(
+  status: CollectorServiceStatus | null,
+  collectorIdle: boolean
+): 'default' | 'destructive' | 'warn' {
+  if (status?.serviceState === 'error') {
+    return 'destructive'
+  }
+
+  return collectorIdle ? 'default' : 'warn'
+}
+
 function ModeOverview({
   collectorBusy,
   collectorConfigured,
@@ -224,7 +238,7 @@ function ModeOverview({
             </div>
           </div>
           <div className="flex flex-wrap gap-1.5">
-            <Badge variant={collectorStatus?.serviceState === 'error' ? 'destructive' : collectorIdle ? 'default' : 'warn'}>
+            <Badge variant={collectorStateVariant(collectorStatus, collectorIdle)}>
               {collectorStateLabel(collectorStatus)}
             </Badge>
             {collectorStatus?.ownership === 'external' && <Badge variant="muted">外部运行</Badge>}
@@ -297,6 +311,18 @@ function ModeOverview({
   )
 }
 
+export function resolveHealthRefetchInterval(health: DouyinLeadHealth | undefined): number | false {
+  if (['starting', 'running', 'stopping'].includes(health?.collectorService.crawlerState ?? '')) {
+    return 1_000
+  }
+
+  if (health?.checks.operatorBrowser.state !== 'ready') {
+    return 2_000
+  }
+
+  return false
+}
+
 export function DouyinLeadAgentView({
   className,
   client = douyinLeadClient,
@@ -309,6 +335,7 @@ export function DouyinLeadAgentView({
   const queryClient = useQueryClient()
   const [launching, setLaunching] = useState<null | 'agent' | 'operator'>(null)
   const [actionError, setActionError] = useState('')
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
 
   const profileQuery = useQuery({
     queryFn: () => ensureProfile(),
@@ -322,10 +349,7 @@ export function DouyinLeadAgentView({
     enabled: workspaceReady,
     queryFn: () => client.getHealth(),
     queryKey: QUERY_KEYS.health,
-    refetchInterval: query =>
-      ['starting', 'running', 'stopping'].includes(query.state.data?.collectorService.serviceState ?? '')
-        ? 2_000
-        : false
+    refetchInterval: query => resolveHealthRefetchInterval(query.state.data)
   })
 
   const configQuery = useQuery({
@@ -419,6 +443,13 @@ export function DouyinLeadAgentView({
     onError: error => setActionError(errorMessage(error)),
     onMutate: () => setActionError(''),
     onSuccess: invalidateWorkspace
+  })
+
+  const exportJobMutation = useMutation({
+    mutationFn: (jobId: string) => client.exportJobResults(jobId),
+    onError: error => setActionError(errorMessage(error)),
+    onMutate: () => setActionError(''),
+    onSuccess: downloadCollectionExport
   })
 
   const draftReviewMutation = useMutation({
@@ -540,6 +571,7 @@ export function DouyinLeadAgentView({
     replyActionsQuery.isFetching
 
   const jobs = jobsQuery.data?.items ?? []
+  const selectedJob = jobs.find(job => job.id === selectedJobId) ?? null
   const leads = leadsQuery.data ?? []
   const replyActions = replyActionsQuery.data ?? []
 
@@ -673,6 +705,7 @@ export function DouyinLeadAgentView({
 
           <JobsTable
             busyJobId={jobCommandMutation.isPending ? (jobCommandMutation.variables?.jobId ?? null) : null}
+            exportingJobId={exportJobMutation.isPending ? (exportJobMutation.variables ?? null) : null}
             jobs={jobs}
             loading={jobsQuery.isPending}
             onCommand={(job, command) => {
@@ -680,7 +713,18 @@ export function DouyinLeadAgentView({
                 jobCommandMutation.mutate({ command, jobId: job.id })
               }
             }}
+            onExport={job => {
+              if (!exportJobMutation.isPending) {
+                exportJobMutation.mutate(job.id)
+              }
+            }}
+            onViewResults={job => setSelectedJobId(current => (current === job.id ? null : job.id))}
+            selectedJobId={selectedJobId}
           />
+
+          {selectedJob && (
+            <CollectionResults client={client} job={selectedJob} onClose={() => setSelectedJobId(null)} />
+          )}
 
           <LeadTable leads={leads} loading={leadsQuery.isPending} />
 

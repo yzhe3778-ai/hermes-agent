@@ -9,7 +9,7 @@ import type {
   CursorPage,
   CursorPagination
 } from '@hermes/shared'
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
@@ -17,6 +17,8 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+
+import { collectionJobLabel } from './jobs-table'
 
 type ResultTab = CollectionJobResultKind
 type ResultItem = CollectionJobResultByKind[ResultTab]
@@ -150,18 +152,24 @@ function LeadRows({ items }: { items: CollectionJobLeadResult[] }) {
 export function CollectionResults({ className, client, job, onClose }: CollectionResultsProps) {
   const [tab, setTab] = useState<ResultTab>('comments')
 
-  const resultQuery = useQuery<CursorPage<ResultItem>>({
-    queryFn: () => client.listJobResults(job.id, tab, { limit: 500 }),
+  const resultQuery = useInfiniteQuery({
+    getNextPageParam: (lastPage: CursorPage<ResultItem>) => lastPage.nextCursor,
+    initialPageParam: null as null | string,
+    queryFn: ({ pageParam }) =>
+      client.listJobResults(job.id, tab, {
+        ...(pageParam ? { cursor: pageParam } : {}),
+        limit: 500
+      }),
     queryKey: ['douyin-lead', 'job-results', job.id, tab]
   })
 
-  const loadedCount = resultQuery.data
-    ? `${resultQuery.data.items.length}${resultQuery.data.nextCursor ? '+' : ''}`
-    : null
+  const resultItems = resultQuery.data?.pages.flatMap(page => page.items) ?? []
+
+  const loadedCount = resultQuery.data ? `${resultItems.length}${resultQuery.hasNextPage ? '+' : ''}` : null
 
   const tabs: Array<{ count: number | string; id: ResultTab; label: string }> = [
-    { count: job.counts.commentsAccepted, id: 'comments', label: '评论' },
-    { count: job.counts.worksAccepted, id: 'works', label: '作品' },
+    { count: job.counts.commentsAccepted + job.counts.commentsDuplicate, id: 'comments', label: '评论' },
+    { count: job.counts.worksAccepted + job.counts.worksDuplicate, id: 'works', label: '作品' },
     { count: job.counts.leadsCreated, id: 'leads', label: '需求线索' }
   ]
 
@@ -183,7 +191,7 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
             <Codicon className="text-(--ui-text-tertiary)" name="table" />
             采集结果
           </h2>
-          <p className="mt-1 text-xs text-(--ui-text-tertiary)">{job.query.keywords.join('、')}</p>
+          <p className="mt-1 text-xs text-(--ui-text-tertiary)">{collectionJobLabel(job)}</p>
         </div>
         <Button aria-label="关闭采集结果" onClick={onClose} size="xs" variant="text">
           <Codicon name="close" />
@@ -219,13 +227,20 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
         </div>
       ) : (
         <>
-          {tab === 'works' && <WorkRows items={resultQuery.data?.items as ContentItemEvidence[]} />}
-          {tab === 'comments' && <CommentRows items={resultQuery.data?.items as CommentEvidence[]} />}
-          {tab === 'leads' && <LeadRows items={resultQuery.data?.items as CollectionJobLeadResult[]} />}
-          {resultQuery.data?.nextCursor && (
-            <p className="border-t border-(--ui-stroke-tertiary) px-4 py-2 text-xs text-(--ui-text-tertiary)">
-              页面仅展示前 500 条，Excel 导出包含该任务的全部结果。
-            </p>
+          {tab === 'works' && <WorkRows items={resultItems as ContentItemEvidence[]} />}
+          {tab === 'comments' && <CommentRows items={resultItems as CommentEvidence[]} />}
+          {tab === 'leads' && <LeadRows items={resultItems as CollectionJobLeadResult[]} />}
+          {resultQuery.hasNextPage && (
+            <div className="border-t border-(--ui-stroke-tertiary) px-4 py-2 text-center">
+              <Button
+                disabled={resultQuery.isFetchingNextPage}
+                onClick={() => void resultQuery.fetchNextPage()}
+                size="xs"
+                variant="textStrong"
+              >
+                {resultQuery.isFetchingNextPage ? '正在加载…' : '加载更多'}
+              </Button>
+            </div>
           )}
         </>
       )}

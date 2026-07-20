@@ -1,0 +1,86 @@
+<h2>推荐：混合搜索与执行架构</h2>
+<p class="subtitle">不要让一个工具包办所有事情。批量搜索、实时监听、AI 判断、真实回复分别交给最合适的一层。</p>
+
+<div class="mockup">
+  <div class="mockup-header">Hermes「抖音获客」工作台</div>
+  <div class="mockup-body" style="padding:16px">
+    <div style="display:grid;grid-template-columns:1fr 40px 1.15fr 40px 1fr;gap:8px;align-items:stretch">
+      <div style="border:1px solid #64748b;border-radius:10px;padding:12px">
+        <div class="label">01 任务入口</div>
+        <h3 style="margin-top:6px">筛选条件</h3>
+        <p>关键词、时间、地区、互动量、包含／排除词、目标评论数、客户意图。</p>
+        <div class="placeholder" style="height:38px">例如：宠物用品 + 想加盟</div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:center;font-size:24px">→</div>
+      <div style="border:2px solid #3b82f6;border-radius:10px;padding:12px;background:rgba(59,130,246,.06)">
+        <div class="label">02 发现与采集</div>
+        <h3 style="margin-top:6px">两个入口，不抢同一浏览器</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div class="placeholder" style="height:94px"><strong>MediaCrawler Adapter</strong><br>批量搜作品与历史评论<br>使用独立采集 Chrome Profile</div>
+          <div class="placeholder" style="height:94px"><strong>Hermes 浏览器适配器</strong><br>搜索直播间、监听实时评论<br>使用持久抖音登录 Profile</div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:center;font-size:24px">→</div>
+      <div style="border:1px solid #64748b;border-radius:10px;padding:12px">
+        <div class="label">03 统一线索库</div>
+        <h3 style="margin-top:6px">标准化、去重、留证据</h3>
+        <p>作品、评论、作者、直播间、来源 URL、时间、状态统一成同一种线索记录。</p>
+        <div class="placeholder" style="height:38px">Raw → Normalized Lead</div>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:center;font-size:24px;padding:8px 0">↓</div>
+
+    <div style="display:grid;grid-template-columns:1fr 40px 1.2fr 40px 1fr;gap:8px;align-items:stretch">
+      <div style="border:1px solid #64748b;border-radius:10px;padding:12px">
+        <div class="label">04 Hermes Agent</div>
+        <h3 style="margin-top:6px">判断是否值得回复</h3>
+        <p>意图识别、线索评分、查知识库、生成针对性草稿、敏感与重复检查。</p>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:center;font-size:24px">→</div>
+      <div style="border:2px solid #22c55e;border-radius:10px;padding:12px;background:rgba(34,197,94,.06)">
+        <div class="label">05 审核与策略</div>
+        <h3 style="margin-top:6px">回复队列</h3>
+        <p>初期人工确认；以后只对白名单意图自动放行。每个评论生成唯一 actionId，限速并防重复。</p>
+        <div style="display:flex;gap:7px"><button class="mock-button">批准一次</button><button class="mock-button">编辑</button><button class="mock-button">忽略</button></div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:center;font-size:24px">→</div>
+      <div style="border:1px solid #64748b;border-radius:10px;padding:12px">
+        <div class="label">06 真实执行</div>
+        <h3 style="margin-top:6px">Hermes 内置浏览器</h3>
+        <p>打开准确目标 → 再核对评论与作者 → 发送一次 → 验证已出现 → 写审计台账。</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="section" style="margin-top:20px">
+  <h3>Chrome DevTools MCP 放在哪里？</h3>
+  <div style="border:1px dashed #f59e0b;border-radius:10px;padding:12px;background:rgba(245,158,11,.06)">
+    <strong>旁路工具，不在主流水线上。</strong>
+    <span>用于检查 DOM、网络请求、登录问题、修复选择器，以及当 Electron 内置浏览器确实不兼容时，临时接管一个独立的外部 Chrome。它不负责大批量评论采集，也不和 MediaCrawler 同时控制同一个 Chrome Profile。</span>
+  </div>
+</div>
+
+<div class="cards" style="margin-top:18px">
+  <div class="card">
+    <div class="card-body">
+      <h3>只用 Chrome DevTools MCP</h3>
+      <p>页面控制很强，但每一步都要走 Agent 工具调用；批量搜索慢、成本高，也缺少持久任务和去重机制。</p>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-body">
+      <h3>只用 MediaCrawler</h3>
+      <p>历史作品和评论采集强，但不等于实时直播监听与安全回复执行；开源版也不能直接用于商业获客。</p>
+    </div>
+  </div>
+  <div class="card" style="border-color:#22c55e">
+    <div class="card-body">
+      <h3>混合架构（推荐）</h3>
+      <p>MediaCrawler 做批量发现，Hermes 做判断和任务管理，内置浏览器做登录、直播监听与最终回复。</p>
+    </div>
+  </div>
+</div>
+
+<p class="subtitle" style="margin-top:18px">生产前必须解决 MediaCrawler 商业授权；在此之前，只把它作为隔离的内部验证采集器。</p>

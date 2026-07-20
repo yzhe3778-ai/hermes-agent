@@ -1,6 +1,9 @@
 import type {
   CollectionJob,
   CollectionJobEvent,
+  CollectionJobExport,
+  CollectionJobResultByKind,
+  CollectionJobResultKind,
   CollectorLoginResult,
   CollectorServiceStatus,
   CreateCollectionJobInput,
@@ -41,6 +44,11 @@ export interface DouyinLeadClient {
   getReplyAction(actionId: string): Promise<ReplyActionResult>
   listJobs(input: ListJobsInput): Promise<CursorPage<CollectionJob>>
   listJobEvents(jobId: string, input: CursorPagination): Promise<CursorPage<CollectionJobEvent>>
+  listJobResults<Kind extends CollectionJobResultKind>(
+    jobId: string,
+    kind: Kind,
+    input: CursorPagination
+  ): Promise<CursorPage<CollectionJobResultByKind[Kind]>>
   listLeads(input: ListLeadsInput): Promise<CursorPage<Lead>>
   listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<LiveEventPage>
   listReplyActions(input: ListReplyActionsInput): Promise<CursorPage<ReplyAction>>
@@ -55,6 +63,7 @@ export interface DouyinLeadClient {
   stopCollectorService(): Promise<CollectorServiceStatus>
   stopLiveSession(liveSessionId: string): Promise<LiveSession>
   updateConfig(input: UpdateDouyinLeadConfigInput): Promise<DouyinLeadConfig>
+  exportJobResults(jobId: string): Promise<CollectionJobExport>
   restartCollectorService(): Promise<CollectorServiceStatus>
   verifyReplyAction(actionId: string): Promise<ReplyActionResult>
 }

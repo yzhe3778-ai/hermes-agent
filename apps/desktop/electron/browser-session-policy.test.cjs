@@ -4,6 +4,7 @@ const test = require('node:test')
 
 const {
   createSessionPermissionPolicyInstaller,
+  hardenAttachedGuestWebContents,
   installHermesGuestHardening,
   installSessionPermissionPolicy
 } = require('./browser-session-policy.cjs')
@@ -202,4 +203,84 @@ test('guest hardening configures approved partitions and denies popups external 
     assert.equal(selectionPrevented, true, eventName)
     assert.equal(selection, emptyValue, eventName)
   }
+})
+
+test('Gmail guests reroute cross-partition navigations before the request leaves the shared session', () => {
+  const guest = new EventEmitter()
+  const sent = []
+
+  guest.hostWebContents = {
+    send(channel, payload) {
+      sent.push({ channel, payload })
+    }
+  }
+
+  hardenAttachedGuestWebContents(guest, 'persist:hermes-browser-gmail')
+
+  let iframePrevented = false
+  guest.emit(
+    'will-redirect',
+    {
+      isMainFrame: false,
+      preventDefault: () => (iframePrevented = true),
+      url: 'https://example.com/embedded'
+    },
+    'https://example.com/embedded',
+    false,
+    false
+  )
+
+  assert.equal(iframePrevented, false)
+  assert.equal(sent.length, 0)
+
+  let externalPrevented = false
+  guest.emit('will-navigate', { preventDefault: () => (externalPrevented = true) }, 'https://example.com/path')
+
+  assert.equal(externalPrevented, true)
+  assert.deepEqual(sent, [
+    {
+      channel: 'hermes:browser:drive',
+      payload: { action: 'navigate', url: 'https://example.com/path' }
+    }
+  ])
+
+  let loginRedirectPrevented = false
+  guest.emit(
+    'will-redirect',
+    { preventDefault: () => (loginRedirectPrevented = true) },
+    'https://accounts.google.com/v3/signin'
+  )
+
+  assert.equal(loginRedirectPrevented, false)
+  assert.equal(sent.length, 1)
+})
+
+test('ordinary guests hand Gmail entry to the shared session without hijacking unrelated Google OAuth', () => {
+  const guest = new EventEmitter()
+  const sent = []
+
+  guest.hostWebContents = {
+    send(channel, payload) {
+      sent.push({ channel, payload })
+    }
+  }
+
+  hardenAttachedGuestWebContents(guest, 'persist:hermes-browser-profile')
+
+  let oauthPrevented = false
+  guest.emit('will-navigate', { preventDefault: () => (oauthPrevented = true) }, 'https://accounts.google.com/o/oauth2/v2/auth')
+
+  assert.equal(oauthPrevented, false)
+  assert.equal(sent.length, 0)
+
+  let gmailPrevented = false
+  guest.emit('will-redirect', { preventDefault: () => (gmailPrevented = true) }, 'https://mail.google.com/mail/u/0/')
+
+  assert.equal(gmailPrevented, true)
+  assert.deepEqual(sent, [
+    {
+      channel: 'hermes:browser:drive',
+      payload: { action: 'navigate', url: 'https://mail.google.com/mail/u/0/' }
+    }
+  ])
 })

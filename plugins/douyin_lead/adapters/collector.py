@@ -15,10 +15,19 @@ class CollectionSpec:
     works_limit: int
     comments_per_work: int
     poc: bool
+    mode: Literal["search", "detail"] = "search"
+    specified_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.keywords or any(not keyword.strip() for keyword in self.keywords):
-            raise ValueError("at least one non-empty keyword is required")
+        if self.mode == "search" and (
+            not self.keywords or any(not keyword.strip() for keyword in self.keywords)
+        ):
+            raise ValueError("search mode requires at least one non-empty keyword")
+        if self.mode == "detail" and (
+            not self.specified_ids
+            or any(not specified_id.strip() for specified_id in self.specified_ids)
+        ):
+            raise ValueError("detail mode requires at least one non-empty specified id")
         if self.works_limit < 1 or self.comments_per_work < 1:
             raise ValueError("collection limits must be positive")
 

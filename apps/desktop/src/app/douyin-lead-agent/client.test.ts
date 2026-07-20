@@ -44,6 +44,10 @@ describe('DesktopDouyinLeadClient', () => {
     await client.listJobs({ cursor: 'job cursor', limit: 20, status: 'running' })
     await client.getJob('job/a?')
     await client.listJobEvents('job/a?', { cursor: '2', limit: 100 })
+    await client.listJobResults('job/a?', 'works', { cursor: 'work cursor', limit: 40 })
+    await client.listJobResults('job/a?', 'comments', { cursor: 'comment cursor', limit: 50 })
+    await client.listJobResults('job/a?', 'leads', { cursor: 'lead result cursor', limit: 60 })
+    await client.exportJobResults('job/a?')
     await client.startJob('job/a?')
     await client.pauseJob('job/a?')
     await client.cancelJob('job/a?')
@@ -67,7 +71,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.executeReplyAction('action/a?')
     await client.verifyReplyAction('action/a?')
 
-    expect(api).toHaveBeenCalledTimes(30)
+    expect(api).toHaveBeenCalledTimes(34)
     const requests = api.mock.calls.map(([request]) => request)
 
     for (const request of requests) {
@@ -77,6 +81,10 @@ describe('DesktopDouyinLeadClient', () => {
       expect(request.path).not.toContain('collector.example.com')
     }
 
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/health?operatorSessionId=desktop-session-1',
+      profile: 'douyin-lead-agent'
+    })
     expect(requests).toContainEqual({
       path: '/api/plugins/douyin-lead/collector/service',
       profile: 'douyin-lead-agent'
@@ -103,6 +111,23 @@ describe('DesktopDouyinLeadClient', () => {
     })
     expect(requests).toContainEqual({
       path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F/results?cursor=work+cursor&kind=works&limit=40',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F/results?cursor=comment+cursor&kind=comments&limit=50',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F/results?cursor=lead+result+cursor&kind=leads&limit=60',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F/exports/xlsx',
       profile: 'douyin-lead-agent'
     })
     expect(requests).toContainEqual({

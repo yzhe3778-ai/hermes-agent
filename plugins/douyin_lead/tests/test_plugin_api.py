@@ -1,4 +1,7 @@
+import base64
 import os
+import zipfile
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -7,13 +10,17 @@ from fastapi.testclient import TestClient
 
 from plugins.douyin_lead.dashboard import plugin_api
 from plugins.douyin_lead.dashboard.plugin_api import router
+from plugins.douyin_lead.adapters.collector import RawComment, RawContentItem
 from plugins.douyin_lead.domain.drafts import DraftCandidate, DraftGenerationResult
+from plugins.douyin_lead.domain.ingestion import IngestionService
 from plugins.douyin_lead.domain.knowledge import KnowledgeStore
 from plugins.douyin_lead.domain.service import DouyinLeadService
 from plugins.douyin_lead.domain.sidecar_runtime import SidecarRuntimeError, SidecarStatus
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
+from plugins.douyin_lead.storage.raw_evidence import RawEvidenceStore
 from plugins.douyin_lead.storage.repositories import (
     CollectionEventRepository,
+    CollectionJobRepository,
     EvidenceRepository,
 )
 
@@ -43,6 +50,21 @@ def _job_payload(*, poc: bool = True) -> dict:
     }
 
 
+def _video_job_payload(*, video_url: str = "https://www.douyin.com/video/7646665973897973043") -> dict:
+    return {
+        "kind": "video_comments",
+        "query": {
+            "commentsPerWork": 20,
+            "language": "zh-CN",
+            "poc": True,
+            "replyTone": "helpful",
+            "targetAudience": "对该作品表达明确需求的公开评论用户",
+            "videoUrl": video_url,
+            "worksLimit": 1,
+        },
+    }
+
+
 def test_health_is_safe_and_initializes_isolated_database(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -58,6 +80,103 @@ def test_health_is_safe_and_initializes_isolated_database(
     hermes_home = Path(os.environ["HERMES_HOME"])
     assert (hermes_home / "douyin-lead" / "douyin_lead.db").exists()
     assert not (hermes_home / "state.db").exists()
+
+
+def test_health_reports_attached_douyin_operator_browser_without_leaking_snapshot(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, dict]] = []
+
+    def callback(tool_name: str, args: dict) -> dict:
+        calls.append((tool_name, args))
+        return {
+            "desktop_browser": True,
+            "element_count": 12,
+            "snapshot": "Title: 抖音\nURL: https://www.douyin.com/\nInteractive elements:\n@e0 button 消息",
+            "success": True,
+            "title": "抖音",
+            "url": "https://www.douyin.com/",
+        }
+
+    monkeypatch.setattr(
+        plugin_api,
+        "_resolve_desktop_browser_callback",
+        lambda session_id: callback if session_id == "desktop-session-1" else None,
+    )
+
+    response = client.get(
+        "/api/plugins/douyin-lead/health",
+        params={"operatorSessionId": "desktop-session-1"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["checks"]["operatorBrowser"] == {
+        "code": "OPERATOR_BROWSER_READY",
+        "message": "Hermes 内置浏览器已连接抖音，且未检测到登录提示。",
+        "state": "ready",
+    }
+    assert calls == [("browser_snapshot", {})]
+    assert "desktop-session-1" not in response.text
+    assert "Interactive elements" not in response.text
+
+
+def test_health_keeps_explicit_douyin_login_prompt_degraded(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        plugin_api,
+        "_resolve_desktop_browser_callback",
+        lambda _session_id: lambda _tool_name, _args: {
+            "desktop_browser": True,
+            "element_count": 3,
+            "snapshot": 'Title: 抖音\nURL: https://www.douyin.com/\n@e0 button text="登录"',
+            "success": True,
+            "title": "抖音",
+            "url": "https://www.douyin.com/",
+        },
+    )
+
+    response = client.get(
+        "/api/plugins/douyin-lead/health",
+        params={"operatorSessionId": "desktop-session-1"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["checks"]["operatorBrowser"] == {
+        "code": "OPERATOR_BROWSER_LOGIN_REQUIRED",
+        "message": "抖音已打开，正在等待你手动完成登录。",
+        "state": "degraded",
+    }
+
+
+def test_health_rejects_an_attached_non_douyin_page_as_operator_ready(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        plugin_api,
+        "_resolve_desktop_browser_callback",
+        lambda _session_id: lambda _tool_name, _args: {
+            "desktop_browser": True,
+            "element_count": 20,
+            "snapshot": "Title: Inbox",
+            "success": True,
+            "title": "Inbox",
+            "url": "https://mail.google.com/mail/u/0/#inbox",
+        },
+    )
+
+    response = client.get(
+        "/api/plugins/douyin-lead/health",
+        params={"operatorSessionId": "desktop-session-1"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["checks"]["operatorBrowser"] == {
+        "code": "OPERATOR_BROWSER_NOT_DOUYIN",
+        "message": "内置浏览器已连接，但当前页面不是抖音。",
+        "state": "degraded",
+    }
 
 
 def test_job_create_list_get_start_and_cancel(client: TestClient) -> None:
@@ -87,6 +206,39 @@ def test_job_create_list_get_start_and_cancel(client: TestClient) -> None:
     repeated_cancel = client.post(f"/api/plugins/douyin-lead/jobs/{job_id}/cancel")
     assert repeated_cancel.status_code == 409
     assert repeated_cancel.json()["code"] == "INVALID_STATE_TRANSITION"
+
+
+def test_video_comment_job_accepts_a_douyin_video_url(client: TestClient) -> None:
+    response = client.post(
+        "/api/plugins/douyin-lead/jobs", json=_video_job_payload()
+    )
+
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["kind"] == "video_comments"
+    assert payload["query"]["videoUrl"] == (
+        "https://www.douyin.com/video/7646665973897973043"
+    )
+    assert payload["query"]["worksLimit"] == 1
+
+
+@pytest.mark.parametrize(
+    "video_url",
+    (
+        "https://example.com/video/7646665973897973043",
+        "https://www.douyin.com/user/MS4wLjABAAAA",
+        "javascript:alert(1)",
+    ),
+)
+def test_video_comment_job_rejects_non_video_urls(
+    client: TestClient, video_url: str
+) -> None:
+    response = client.post(
+        "/api/plugins/douyin-lead/jobs",
+        json=_video_job_payload(video_url=video_url),
+    )
+
+    assert response.status_code == 422
 
 
 def test_workspace_scope_cannot_be_supplied_by_body(client: TestClient) -> None:
@@ -320,6 +472,114 @@ def test_job_events_are_append_only_and_cursor_paginated(client: TestClient) -> 
     )
     assert invalid.status_code == 422
     assert invalid.json()["code"] == "INVALID_REQUEST"
+
+
+def test_completed_job_results_are_visible_and_exportable_as_real_xlsx(
+    client: TestClient,
+) -> None:
+    created = client.post("/api/plugins/douyin-lead/jobs", json=_job_payload()).json()
+    hermes_home = Path(os.environ["HERMES_HOME"])
+    database = DouyinLeadDatabase(hermes_home / "douyin-lead" / "douyin_lead.db")
+    jobs = CollectionJobRepository(database)
+    jobs.transition(created["id"], expected="draft", target="queued")
+    jobs.transition(created["id"], expected="queued", target="running")
+
+    ingestion = IngestionService(
+        database,
+        RawEvidenceStore(hermes_home / "douyin-lead" / "raw"),
+    )
+    ingestion.ingest(
+        job_id=created["id"],
+        workspace_id="local-default",
+        records=[
+            RawContentItem(
+                platform_item_id="work-result-1",
+                url="https://www.douyin.com/video/work-result-1",
+                author_id="creator-1",
+                author_label="木门工厂老周",
+                title="全屋木门怎么选",
+                published_at=1752796800,
+                source_keyword="木门 装修",
+            ),
+            RawComment(
+                platform_comment_id="comment-result-1",
+                platform_item_id="work-result-1",
+                author_id="viewer-1",
+                author_label="准备装修的小林",
+                text="最近在装修，想了解木门报价。",
+                published_at=1752796810,
+                parent_comment_id=None,
+            ),
+        ],
+        cursor="records:2",
+    )
+    jobs.transition(created["id"], expected="running", target="completed")
+
+    works = client.get(
+        f"/api/plugins/douyin-lead/jobs/{created['id']}/results",
+        params={"kind": "works", "limit": 50},
+    )
+    comments = client.get(
+        f"/api/plugins/douyin-lead/jobs/{created['id']}/results",
+        params={"kind": "comments", "limit": 50},
+    )
+
+    assert works.status_code == 200
+    assert works.json()["items"] == [
+        {
+            "authorId": "creator-1",
+            "authorLabel": "木门工厂老周",
+            "id": works.json()["items"][0]["id"],
+            "platformItemId": "work-result-1",
+            "publishedAt": "2025-07-18T00:00:00+00:00",
+            "title": "全屋木门怎么选",
+            "url": "https://www.douyin.com/video/work-result-1",
+        }
+    ]
+    assert comments.status_code == 200
+    assert comments.json()["items"][0]["text"] == "最近在装修，想了解木门报价。"
+    assert comments.json()["items"][0]["contentItem"]["platformItemId"] == "work-result-1"
+    assert comments.json()["nextCursor"] is None
+
+    exported = client.post(
+        f"/api/plugins/douyin-lead/jobs/{created['id']}/exports/xlsx"
+    )
+    assert exported.status_code == 200
+    payload = exported.json()
+    assert payload["filename"].endswith(".xlsx")
+    assert payload["mimeType"] == (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    workbook_bytes = base64.b64decode(payload["base64"], validate=True)
+    with zipfile.ZipFile(BytesIO(workbook_bytes)) as workbook:
+        names = set(workbook.namelist())
+        assert "xl/workbook.xml" in names
+        assert "xl/worksheets/sheet1.xml" in names
+        workbook_xml = workbook.read("xl/workbook.xml").decode("utf-8")
+        shared_text = " ".join(
+            workbook.read(name).decode("utf-8")
+            for name in names
+            if name.startswith("xl/worksheets/")
+        )
+    assert "作品" in workbook_xml
+    assert "评论" in workbook_xml
+    assert "需求线索" in workbook_xml
+    assert "全屋木门怎么选" in shared_text
+    assert "最近在装修，想了解木门报价。" in shared_text
+
+
+def test_xlsx_export_requires_a_completed_job(client: TestClient) -> None:
+    created = client.post(
+        "/api/plugins/douyin-lead/jobs",
+        json=_video_job_payload(),
+    ).json()
+
+    exported = client.post(
+        f"/api/plugins/douyin-lead/jobs/{created['id']}/exports/xlsx"
+    )
+
+    assert exported.status_code == 409
+    assert exported.json()["code"] == "INVALID_STATE_TRANSITION"
 
 
 def _seed_lead() -> tuple[DouyinLeadService, str]:

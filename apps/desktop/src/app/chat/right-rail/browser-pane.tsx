@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { SetTitlebarToolGroup, TitlebarTool } from '@/app/shell/titlebar-controls'
 import { Codicon } from '@/components/ui/codicon'
@@ -173,10 +173,20 @@ interface BrowserLoadErrorState {
 
 const TITLEBAR_GROUP_ID = 'browser'
 const BROWSER_PARTITION_PREFIX = 'persist:hermes-browser'
+const DOUYIN_LEAD_PROFILE_ID = 'douyin-lead-agent'
+const DOUYIN_OPERATOR_PARTITION = `${BROWSER_PARTITION_PREFIX}-douyin-operator`
+const GMAIL_SHARED_PARTITION = `${BROWSER_PARTITION_PREFIX}-gmail`
+const GMAIL_URL = 'https://mail.google.com/'
+
 const BROWSER_PARTITION_PROFILE_SEEDS_STORAGE_KEY = 'hermes.desktop.browserPartitionProfileSeeds.v2'
 const LEGACY_BROWSER_PARTITION_SEED = '__legacy_global__'
 
-function browserPartition(profileId: string, sessionId: string): string {
+interface BrowserPartitionResolution {
+  partition: string
+  nextProfileSeeds?: Record<string, string>
+}
+
+function resolveProfileBrowserPartition(profileId: string, sessionId: string): BrowserPartitionResolution {
   const profileKey = normalizeProfileKey(profileId)
   const seeds = storedStringRecord(BROWSER_PARTITION_PROFILE_SEEDS_STORAGE_KEY)
   const existingSeed = seeds[profileKey]
@@ -191,13 +201,13 @@ function browserPartition(profileId: string, sessionId: string): string {
       ? sessionId
       : LEGACY_BROWSER_PARTITION_SEED
 
-  if (!existingSeed || promoteDraftSeed) {
-    persistStringRecord(BROWSER_PARTITION_PROFILE_SEEDS_STORAGE_KEY, { ...seeds, [profileKey]: seed })
+  return {
+    partition:
+      seed === LEGACY_BROWSER_PARTITION_SEED
+        ? BROWSER_PARTITION_PREFIX
+        : `${BROWSER_PARTITION_PREFIX}-${encodeURIComponent(seed)}`,
+    ...(!existingSeed || promoteDraftSeed ? { nextProfileSeeds: { ...seeds, [profileKey]: seed } } : {})
   }
-
-  return seed === LEGACY_BROWSER_PARTITION_SEED
-    ? BROWSER_PARTITION_PREFIX
-    : `${BROWSER_PARTITION_PREFIX}-${encodeURIComponent(seed)}`
 }
 
 function BrowserLoadError({ error, onRetry }: { error: BrowserLoadErrorState; onRetry: () => void }) {
@@ -356,6 +366,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
   const browserState = useStore($browserCurrentState)
   const driveCommand = useStore($browserDriveCommand)
   const webviewRef = useRef<BrowserWebview | null>(null)
+  const webviewPartitionRef = useRef<string | null>(null)
   const webviewDomReadyRef = useRef(false)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const lastHandledDriveCommandIdRef = useRef(0)
@@ -367,6 +378,27 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
   const [devtoolsOpen, setDevtoolsOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<BrowserLoadErrorState | null>(null)
+
+  const profilePartitionResolution = useMemo(
+    () => resolveProfileBrowserPartition(activeGatewayProfile, sessionId),
+    [activeGatewayProfile, sessionId]
+  )
+
+  const partition =
+    browserState.partitionScope === 'gmail'
+      ? GMAIL_SHARED_PARTITION
+      : normalizeProfileKey(activeGatewayProfile) === DOUYIN_LEAD_PROFILE_ID
+        ? DOUYIN_OPERATOR_PARTITION
+        : profilePartitionResolution.partition
+
+  const sharedGmailBrowser = partition === GMAIL_SHARED_PARTITION
+  const nextProfileSeeds = profilePartitionResolution.nextProfileSeeds
+
+  useEffect(() => {
+    if (nextProfileSeeds) {
+      persistStringRecord(BROWSER_PARTITION_PROFILE_SEEDS_STORAGE_KEY, nextProfileSeeds)
+    }
+  }, [nextProfileSeeds])
 
   const publishBrowserState = useCallback(
     (patch: { canGoBack?: boolean; canGoForward?: boolean; loading?: boolean; title?: string; url?: string }) => {
@@ -396,11 +428,21 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
       setAddressValue(url)
       setCurrentUrl(url)
       setLoadError(null)
-      setBrowserSessionState(sessionId, { url })
+      const nextState = setBrowserSessionState(sessionId, { url })
       publishBrowserState({ loading: true, url })
-      navigateWebview(webviewRef.current, url, webviewDomReadyRef.current)
+
+      const targetPartition =
+        nextState.partitionScope === 'gmail'
+          ? GMAIL_SHARED_PARTITION
+          : normalizeProfileKey(activeGatewayProfile) === DOUYIN_LEAD_PROFILE_ID
+            ? DOUYIN_OPERATOR_PARTITION
+            : profilePartitionResolution.partition
+
+      if (webviewPartitionRef.current === targetPartition) {
+        navigateWebview(webviewRef.current, url, webviewDomReadyRef.current)
+      }
     },
-    [publishBrowserState, sessionId]
+    [activeGatewayProfile, profilePartitionResolution.partition, publishBrowserState, sessionId]
   )
 
   const reload = useCallback(() => {
@@ -628,6 +670,10 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     setCurrentUrl(browserState.url)
     setLoadError(null)
 
+    if (webviewPartitionRef.current !== partition) {
+      return
+    }
+
     const webview = webviewRef.current
     const webviewUrl = readWebviewUrl(webview, browserState.url, webviewDomReadyRef.current)
 
@@ -635,7 +681,7 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
       lastRequestedUrlRef.current = browserState.url
       navigateWebview(webview, browserState.url, webviewDomReadyRef.current)
     }
-  }, [browserState.url, sessionId])
+  }, [browserState.url, partition, sessionId])
 
   useEffect(() => {
     const host = hostRef.current
@@ -649,8 +695,9 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
     const initialUrl = $browserCurrentState.get().url
     const webview = document.createElement('webview') as BrowserWebview
     webview.className = 'flex h-full w-full flex-1 bg-white dark:bg-black'
-    webview.setAttribute('partition', browserPartition(activeGatewayProfile, sessionId))
+    webview.setAttribute('partition', partition)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
+    webviewPartitionRef.current = partition
 
     const onNavigate = (event: Event) => {
       const detail = event as Event & { isMainFrame?: boolean; url?: string }
@@ -757,8 +804,9 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
       webview.removeEventListener('page-title-updated', onTitle)
       webview.remove()
       webviewRef.current = null
+      webviewPartitionRef.current = null
     }
-  }, [activeGatewayProfile, publishBrowserState, sessionId, updateNavigationState])
+  }, [partition, publishBrowserState, sessionId, updateNavigationState])
 
   // Listen for drive commands from the store. open/navigate are primarily
   // handled by the persisted URL state; reload/back/forward must touch the
@@ -876,6 +924,28 @@ export function BrowserPane({ setTitlebarToolGroup }: BrowserPaneProps) {
             Agent: {agentActionLabel}
           </div>
         )}
+        {sharedGmailBrowser && (
+          <div
+            aria-label="Shared Gmail browser"
+            className="hidden shrink-0 items-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[0.625rem] font-medium text-emerald-700 sm:flex dark:text-emerald-300"
+          >
+            Gmail 共享
+          </div>
+        )}
+        <Tip label="Open shared Gmail browser">
+          <button
+            aria-label="Open shared Gmail browser"
+            aria-pressed={sharedGmailBrowser}
+            className={cn(
+              'grid size-7 shrink-0 place-items-center rounded-md text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground',
+              sharedGmailBrowser && 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+            )}
+            onClick={() => navigateTo(GMAIL_URL)}
+            type="button"
+          >
+            <Codicon name="mail" size="1rem" />
+          </button>
+        </Tip>
         <Tip label="Open in system browser">
           <button
             aria-label="Open in system browser"

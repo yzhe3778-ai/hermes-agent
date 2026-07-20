@@ -34,6 +34,7 @@ from plugins.douyin_lead.domain.state_machine import (
     InvalidStateTransition,
     require_collection_job_transition,
 )
+from plugins.douyin_lead.domain.xlsx_export import build_collection_results_xlsx
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
     AuditEventRepository,
@@ -96,7 +97,9 @@ class DouyinLeadService:
     def initialize(self) -> None:
         self.database.initialize()
 
-    def health(self) -> dict[str, Any]:
+    def health(
+        self, *, operator_browser_check: dict[str, str] | None = None
+    ) -> dict[str, Any]:
         try:
             self.initialize()
             database_check = self._check(
@@ -143,7 +146,8 @@ class DouyinLeadService:
             "database": database_check,
             "knowledgeBase": knowledge_check,
             "license": license_check,
-            "operatorBrowser": self._check(
+            "operatorBrowser": operator_browser_check
+            or self._check(
                 "OPERATOR_BROWSER_UNAVAILABLE",
                 "等待 Hermes 内置浏览器附加 douyin-operator 登录态。",
                 "degraded",
@@ -305,6 +309,185 @@ class DouyinLeadService:
             }
             for event in events
         ]
+
+    def list_job_results(
+        self,
+        workspace_id: str,
+        job_id: str,
+        *,
+        kind: str,
+        cursor: str | None,
+        limit: int,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        self.get_job(workspace_id, job_id)
+        if kind not in {"works", "comments", "leads"}:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "采集结果类型无效。", status=422
+            )
+        try:
+            offset = int(cursor) if cursor is not None else 0
+        except (TypeError, ValueError) as exc:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "采集结果游标无效。", status=422
+            ) from exc
+        if offset < 0:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "采集结果游标无效。", status=422
+            )
+
+        if kind == "works":
+            records, next_offset = self.evidence.list_job_content_items(
+                workspace_id, job_id, limit=limit, offset=offset
+            )
+            items = [content_item_to_dict(record) for record in records]
+        elif kind == "comments":
+            records, next_offset = self.evidence.list_job_comments(
+                workspace_id, job_id, limit=limit, offset=offset
+            )
+            items = [
+                comment_evidence_to_dict(comment, content)
+                for comment, content in records
+            ]
+        else:
+            records, next_offset = self.evidence.list_job_leads(
+                workspace_id, job_id, limit=limit, offset=offset
+            )
+            items = [
+                {
+                    "evidence": comment_evidence_to_dict(comment, content),
+                    "lead": lead_to_dict(lead),
+                }
+                for lead, comment, content in records
+            ]
+        return items, str(next_offset) if next_offset is not None else None
+
+    def export_job_results_xlsx(
+        self, workspace_id: str, job_id: str
+    ) -> tuple[str, bytes]:
+        job = self.get_job(workspace_id, job_id)
+        if job.status != "completed":
+            raise DouyinLeadServiceError(
+                "INVALID_STATE_TRANSITION",
+                "采集任务完成后才能导出 Excel。",
+                status=409,
+            )
+        works = self._all_job_results(workspace_id, job_id, "works")
+        comments = self._all_job_results(workspace_id, job_id, "comments")
+        leads = self._all_job_results(workspace_id, job_id, "leads")
+        workbook = build_collection_results_xlsx(
+            (
+                (
+                    "作品",
+                    ("作品ID", "平台作品ID", "标题", "作者", "发布时间", "链接"),
+                    (
+                        (
+                            item["id"],
+                            item["platformItemId"],
+                            item["title"],
+                            item["authorLabel"],
+                            item["publishedAt"],
+                            item["url"],
+                        )
+                        for item in works
+                    ),
+                ),
+                (
+                    "评论",
+                    (
+                        "评论ID",
+                        "平台评论ID",
+                        "评论作者",
+                        "评论内容",
+                        "发布时间",
+                        "作品标题",
+                        "作品链接",
+                    ),
+                    (
+                        (
+                            item["id"],
+                            item["platformCommentId"],
+                            item["authorLabel"],
+                            item["text"],
+                            item["publishedAt"],
+                            item["contentItem"]["title"],
+                            item["contentItem"]["url"],
+                        )
+                        for item in comments
+                    ),
+                ),
+                (
+                    "需求线索",
+                    (
+                        "线索ID",
+                        "状态",
+                        "意向分",
+                        "意向标签",
+                        "风险标签",
+                        "评分理由",
+                        "评论作者",
+                        "评论内容",
+                        "作品标题",
+                        "作品链接",
+                    ),
+                    (
+                        (
+                            item["lead"]["id"],
+                            item["lead"]["status"],
+                            item["lead"]["intentScore"],
+                            "、".join(item["lead"]["intentLabels"]),
+                            "、".join(item["lead"]["riskLabels"]),
+                            item["lead"]["rationale"],
+                            item["evidence"]["authorLabel"],
+                            item["evidence"]["text"],
+                            item["evidence"]["contentItem"]["title"],
+                            item["evidence"]["contentItem"]["url"],
+                        )
+                        for item in leads
+                    ),
+                ),
+            )
+        )
+        if job.kind == "video_comments":
+            video_url = str(job.query.get("video_url", ""))
+            video_id = video_url.rstrip("/").rsplit("/", 1)[-1]
+            keyword = f"指定视频-{video_id}"
+        else:
+            keyword = "-".join(
+                str(value) for value in job.query.get("keywords", [])[:2]
+            )
+        safe_keyword = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", keyword).strip("-") or job.id
+        filename = f"抖音采集-{safe_keyword}-{job.updated_at[:10]}.xlsx"
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="current-user",
+            action="collection_job.exported",
+            target=job.id,
+            result="accepted",
+            payload={
+                "comments": len(comments),
+                "format": "xlsx",
+                "leads": len(leads),
+                "works": len(works),
+            },
+        )
+        return filename, workbook
+
+    def _all_job_results(
+        self, workspace_id: str, job_id: str, kind: str
+    ) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        cursor: str | None = None
+        while True:
+            page, cursor = self.list_job_results(
+                workspace_id,
+                job_id,
+                kind=kind,
+                cursor=cursor,
+                limit=500,
+            )
+            items.extend(page)
+            if cursor is None:
+                return items
 
     def start_job(self, workspace_id: str, job_id: str) -> CollectionJobRecord:
         job = self.get_job(workspace_id, job_id)

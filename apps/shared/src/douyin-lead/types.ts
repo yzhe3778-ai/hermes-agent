@@ -1,312 +1,373 @@
-export type IsoDateTime = string
+export type IsoDateTime = string;
 
-export type CollectionJobKind = 'keyword_search' | 'live_room'
+export type CollectionJobKind =
+  | "keyword_search"
+  | "video_comments"
+  | "live_room";
 
 export type CollectionJobStatus =
-  | 'draft'
-  | 'queued'
-  | 'running'
-  | 'paused'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
+  | "draft"
+  | "queued"
+  | "running"
+  | "paused"
+  | "completed"
+  | "failed"
+  | "cancelled";
 
-export type ReplyDraftStatus = 'generated' | 'needs_review' | 'approved' | 'rejected' | 'superseded'
+export type ReplyDraftStatus =
+  | "generated"
+  | "needs_review"
+  | "approved"
+  | "rejected"
+  | "superseded";
 
 export type ReplyActionStatus =
-  | 'pending_approval'
-  | 'approved'
-  | 'target_verified'
-  | 'dispatched'
-  | 'verified'
-  | 'verification_failed'
-  | 'unknown'
+  | "pending_approval"
+  | "approved"
+  | "target_verified"
+  | "dispatched"
+  | "verified"
+  | "verification_failed"
+  | "unknown";
 
-export type LiveSessionStatus = 'created' | 'watching' | 'stopped' | 'failed'
+export type LiveSessionStatus = "created" | "watching" | "stopped" | "failed";
 
-export type ReadinessState = 'blocked' | 'degraded' | 'ready'
+export type ReadinessState = "blocked" | "degraded" | "ready";
 
-export type CollectorServiceState = 'stopped' | 'starting' | 'ready' | 'running' | 'stopping' | 'error'
+export type CollectorServiceState =
+  | "stopped"
+  | "starting"
+  | "ready"
+  | "running"
+  | "stopping"
+  | "error";
 
-export type CollectorCrawlerState = 'idle' | 'running' | 'stopping' | 'error' | 'unknown'
+export type CollectorCrawlerState =
+  | "idle"
+  | "running"
+  | "stopping"
+  | "error"
+  | "unknown";
 
-export type CollectorServiceOwnership = 'none' | 'owned' | 'external'
+export type CollectorServiceOwnership = "none" | "owned" | "external";
 
-export type CollectorLoginState = 'not_opened' | 'awaiting_user' | 'verified_by_run' | 'error'
+export type CollectorLoginState =
+  | "not_opened"
+  | "awaiting_user"
+  | "verified_by_run"
+  | "error";
 
 export interface CollectorServiceStatus {
-  crawlerState: CollectorCrawlerState
-  loginState: CollectorLoginState
-  message: string
-  origin: null | string
-  ownership: CollectorServiceOwnership
-  pid: null | number
-  serviceState: CollectorServiceState
+  crawlerState: CollectorCrawlerState;
+  loginState: CollectorLoginState;
+  message: string;
+  origin: null | string;
+  ownership: CollectorServiceOwnership;
+  pid: null | number;
+  serviceState: CollectorServiceState;
 }
 
 export interface CollectorLoginResult {
-  loginState: CollectorLoginState
-  message: string
+  loginState: CollectorLoginState;
+  message: string;
 }
 
 export interface CursorPage<T> {
-  items: T[]
-  nextCursor: null | string
+  items: T[];
+  nextCursor: null | string;
 }
 
 export interface CursorPagination {
-  cursor?: string
-  limit: number
+  cursor?: string;
+  limit: number;
 }
 
 export interface ReadinessCheck {
-  code: string
-  message: string
-  state: ReadinessState
+  code: string;
+  message: string;
+  state: ReadinessState;
 }
 
 export interface DouyinLeadHealth {
   checks: {
-    agentProfile: ReadinessCheck
-    collector: ReadinessCheck
-    database: ReadinessCheck
-    knowledgeBase: ReadinessCheck
-    license: ReadinessCheck
-    operatorBrowser: ReadinessCheck
-    runner: ReadinessCheck
-  }
-  collectorService: CollectorServiceStatus
-  overall: ReadinessState
-  version: string
+    agentProfile: ReadinessCheck;
+    collector: ReadinessCheck;
+    database: ReadinessCheck;
+    knowledgeBase: ReadinessCheck;
+    license: ReadinessCheck;
+    operatorBrowser: ReadinessCheck;
+    runner: ReadinessCheck;
+  };
+  collectorService: CollectorServiceStatus;
+  overall: ReadinessState;
+  version: string;
 }
 
 export interface DouyinLeadConfig {
-  agentProfileId: string
-  collectorConfigured: boolean
-  collectorOrigin: null | string
-  commercialAuthorizationRef: null | string
-  commercialUseAuthorized: boolean
-  operatorProfileId: string
+  agentProfileId: string;
+  collectorConfigured: boolean;
+  collectorOrigin: null | string;
+  commercialAuthorizationRef: null | string;
+  commercialUseAuthorized: boolean;
+  operatorProfileId: string;
   pocLimits: {
-    commentsPerWork: number
-    works: number
-  }
+    commentsPerWork: number;
+    works: number;
+  };
 }
 
 export interface UpdateDouyinLeadConfigInput {
-  collectorBaseUrl?: null | string
-  collectorCheckout?: null | string
-  collectorDataDir?: null | string
-  commercialAuthorizationRef?: null | string
-  commercialUseAuthorized?: boolean
+  collectorBaseUrl?: null | string;
+  collectorCheckout?: null | string;
+  collectorDataDir?: null | string;
+  commercialAuthorizationRef?: null | string;
+  commercialUseAuthorized?: boolean;
 }
 
 export interface KeywordCollectionSpec {
-  commentsPerWork: number
-  excludedKeywords: string[]
-  keywords: string[]
-  language: string
-  poc: boolean
-  replyTone: string
-  targetAudience: string
-  worksLimit: number
+  commentsPerWork: number;
+  excludedKeywords: string[];
+  keywords: string[];
+  language: string;
+  poc: boolean;
+  replyTone: string;
+  targetAudience: string;
+  worksLimit: number;
 }
 
-export interface CreateCollectionJobInput {
-  kind: 'keyword_search'
-  query: KeywordCollectionSpec
+export interface VideoCommentCollectionSpec {
+  commentsPerWork: number;
+  language: string;
+  poc: boolean;
+  replyTone: string;
+  targetAudience: string;
+  videoUrl: string;
+  worksLimit: 1;
 }
+
+export type CollectionQuery =
+  | KeywordCollectionSpec
+  | VideoCommentCollectionSpec;
+
+export type CreateCollectionJobInput =
+  | { kind: "keyword_search"; query: KeywordCollectionSpec }
+  | { kind: "video_comments"; query: VideoCommentCollectionSpec };
 
 export interface CollectionJobCounts {
-  commentsAccepted: number
-  commentsDuplicate: number
-  commentsRejected: number
-  leadsCreated: number
-  recordsSeen: number
-  worksAccepted: number
+  commentsAccepted: number;
+  commentsDuplicate: number;
+  commentsRejected: number;
+  leadsCreated: number;
+  recordsSeen: number;
+  worksAccepted: number;
+  worksDuplicate: number;
 }
 
 export interface CollectionJob {
-  counts: CollectionJobCounts
-  createdAt: IsoDateTime
-  cursor: null | string
-  errorCode: null | string
-  errorMessage: null | string
-  externalRunId: null | string
-  id: string
-  kind: CollectionJobKind
-  query: KeywordCollectionSpec
-  status: CollectionJobStatus
-  updatedAt: IsoDateTime
-  workspaceId: string
+  counts: CollectionJobCounts;
+  createdAt: IsoDateTime;
+  cursor: null | string;
+  errorCode: null | string;
+  errorMessage: null | string;
+  externalRunId: null | string;
+  id: string;
+  kind: CollectionJobKind;
+  query: CollectionQuery;
+  status: CollectionJobStatus;
+  updatedAt: IsoDateTime;
+  workspaceId: string;
 }
 
 export interface CollectionJobEvent {
-  createdAt: IsoDateTime
-  eventType: string
-  id: string
-  payload: Record<string, unknown>
-  sequence: number
+  createdAt: IsoDateTime;
+  eventType: string;
+  id: string;
+  payload: Record<string, unknown>;
+  sequence: number;
+}
+
+export interface CollectionJobExport {
+  base64: string;
+  filename: string;
+  mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 }
 
 export interface ContentItemEvidence {
-  authorId: null | string
-  authorLabel: null | string
-  id: string
-  platformItemId: null | string
-  publishedAt: null | IsoDateTime
-  title: null | string
-  url: string
+  authorId: null | string;
+  authorLabel: null | string;
+  id: string;
+  platformItemId: null | string;
+  publishedAt: null | IsoDateTime;
+  title: null | string;
+  url: string;
 }
 
 export interface CommentEvidence {
-  authorId: null | string
-  authorLabel: null | string
-  contentItem: ContentItemEvidence
-  id: string
-  platformCommentId: null | string
-  publishedAt: null | IsoDateTime
-  text: string
+  authorId: null | string;
+  authorLabel: null | string;
+  contentItem: ContentItemEvidence;
+  id: string;
+  platformCommentId: null | string;
+  publishedAt: null | IsoDateTime;
+  text: string;
 }
 
 export interface Lead {
-  createdAt: IsoDateTime
-  id: string
-  intentLabels: string[]
-  intentScore: number
-  rationale: string
-  riskLabels: string[]
-  sourceId: string
-  sourceKind: 'comment' | 'live_event'
-  status: 'candidate' | 'qualified' | 'dismissed'
-  updatedAt: IsoDateTime
-  workspaceId: string
+  createdAt: IsoDateTime;
+  id: string;
+  intentLabels: string[];
+  intentScore: number;
+  rationale: string;
+  riskLabels: string[];
+  sourceId: string;
+  sourceKind: "comment" | "live_event";
+  status: "candidate" | "qualified" | "dismissed";
+  updatedAt: IsoDateTime;
+  workspaceId: string;
 }
 
 export interface KnowledgeReference {
-  id: string
-  label: string
-  version: string
+  id: string;
+  label: string;
+  version: string;
 }
 
 export interface ReplyDraft {
-  createdAt: IsoDateTime
-  id: string
-  knowledgeRefs: KnowledgeReference[]
-  leadId: string
-  modelRef: string
-  policyFindings: string[]
-  status: ReplyDraftStatus
-  text: string
-  textSha256: string
-  updatedAt: IsoDateTime
+  createdAt: IsoDateTime;
+  id: string;
+  knowledgeRefs: KnowledgeReference[];
+  leadId: string;
+  modelRef: string;
+  policyFindings: string[];
+  status: ReplyDraftStatus;
+  text: string;
+  textSha256: string;
+  updatedAt: IsoDateTime;
 }
 
 export interface LeadDetail {
-  drafts: ReplyDraft[]
-  evidence: CommentEvidence | LiveEvent
-  lead: Lead
+  drafts: ReplyDraft[];
+  evidence: CommentEvidence | LiveEvent;
+  lead: Lead;
 }
 
+export interface CollectionJobLeadResult {
+  evidence: CommentEvidence;
+  lead: Lead;
+}
+
+export interface CollectionJobResultByKind {
+  comments: CommentEvidence;
+  leads: CollectionJobLeadResult;
+  works: ContentItemEvidence;
+}
+
+export type CollectionJobResultKind = keyof CollectionJobResultByKind;
+
 export interface LiveEvent {
-  authorId: null | string
-  authorLabel: null | string
-  eventKey: string
-  eventType: 'comment' | 'enter' | 'follow' | 'gift' | 'system' | 'unknown'
-  id: string
-  liveSessionId: string
-  matchedKeywords: string[]
-  observedAt: IsoDateTime
-  replyable: boolean
-  text: null | string
+  authorId: null | string;
+  authorLabel: null | string;
+  eventKey: string;
+  eventType: "comment" | "enter" | "follow" | "gift" | "system" | "unknown";
+  id: string;
+  liveSessionId: string;
+  matchedKeywords: string[];
+  observedAt: IsoDateTime;
+  replyable: boolean;
+  text: null | string;
 }
 
 export interface LiveSession {
-  createdAt: IsoDateTime
-  duplicateEventsDropped: number
-  endedAt: null | IsoDateTime
-  eventsAccepted: number
-  id: string
-  keywords: string[]
-  lastEventAt: null | IsoDateTime
-  matchedKeywords: string[]
-  roomUrl: string
-  startedAt: null | IsoDateTime
-  status: LiveSessionStatus
-  stopReason: null | 'browser_unavailable' | 'operator_stop' | 'page_changed' | string
-  workspaceId: string
+  createdAt: IsoDateTime;
+  duplicateEventsDropped: number;
+  endedAt: null | IsoDateTime;
+  eventsAccepted: number;
+  id: string;
+  keywords: string[];
+  lastEventAt: null | IsoDateTime;
+  matchedKeywords: string[];
+  roomUrl: string;
+  startedAt: null | IsoDateTime;
+  status: LiveSessionStatus;
+  stopReason:
+    | null
+    | "browser_unavailable"
+    | "operator_stop"
+    | "page_changed"
+    | string;
+  workspaceId: string;
 }
 
 export interface LiveEventPage extends CursorPage<LiveEvent> {
-  session: LiveSession
+  session: LiveSession;
 }
 
 export interface ReplyAction {
-  actionId: string
-  approvalExpiresAt: null | IsoDateTime
-  approvalId: null | string
-  createdAt: IsoDateTime
-  draftId: string
-  idempotencyKey: string
-  replySha256: string
-  runId: string
-  snapshotVersion: null | string
-  status: ReplyActionStatus
-  targetCommentId: null | string
-  targetFingerprint: string
-  targetUrl: string
-  taskId: string
-  updatedAt: IsoDateTime
-  verification: null | Record<string, unknown>
+  actionId: string;
+  approvalExpiresAt: null | IsoDateTime;
+  approvalId: null | string;
+  createdAt: IsoDateTime;
+  draftId: string;
+  idempotencyKey: string;
+  replySha256: string;
+  runId: string;
+  snapshotVersion: null | string;
+  status: ReplyActionStatus;
+  targetCommentId: null | string;
+  targetFingerprint: string;
+  targetUrl: string;
+  taskId: string;
+  updatedAt: IsoDateTime;
+  verification: null | Record<string, unknown>;
 }
 
 export interface AuditEvent {
-  action: string
-  actor: string
-  createdAt: IsoDateTime
-  id: string
-  result: string
-  target: string
+  action: string;
+  actor: string;
+  createdAt: IsoDateTime;
+  id: string;
+  result: string;
+  target: string;
 }
 
 export interface ListJobsInput extends CursorPagination {
-  status?: CollectionJobStatus
+  status?: CollectionJobStatus;
 }
 
 export interface ListLeadsInput extends CursorPagination {
-  minIntentScore?: number
-  riskLabel?: string
-  status?: Lead['status']
+  minIntentScore?: number;
+  riskLabel?: string;
+  status?: Lead["status"];
 }
 
 export interface ListLiveEventsInput extends CursorPagination {
-  eventType?: LiveEvent['eventType']
+  eventType?: LiveEvent["eventType"];
 }
 
 export interface ListReplyActionsInput extends CursorPagination {
-  status?: ReplyActionStatus
+  status?: ReplyActionStatus;
 }
 
 export interface GenerateDraftInput {
-  knowledgeBaseIds: string[]
-  language: string
-  tone: string
+  knowledgeBaseIds: string[];
+  language: string;
+  tone: string;
 }
 
 export interface ReviseDraftInput {
-  text: string
+  text: string;
 }
 
 export interface CreateLiveSessionInput {
-  keywords?: string[]
-  roomUrl: string
+  keywords?: string[];
+  roomUrl: string;
 }
 
 export interface RequestReplyApprovalInput {
-  expiresInSeconds: number
+  expiresInSeconds: number;
 }
 
 export interface ReplyActionResult {
-  action: ReplyAction
-  auditEvents: AuditEvent[]
+  action: ReplyAction;
+  auditEvents: AuditEvent[];
 }

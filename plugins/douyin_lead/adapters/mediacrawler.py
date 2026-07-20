@@ -311,15 +311,14 @@ class MediaCrawlerAdapter:
                 raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler is already running")
 
         upstream_status = self._request_json("GET", "/api/crawler/status")
-        if upstream_status.get("status") != "idle":
+        if upstream_status.get("status") not in {"idle", "error"}:
             raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler singleton is not idle")
 
         baseline = {item.path: item.record_count for item in self._list_data_files()}
-        payload = {
+        payload: dict[str, object] = {
             "platform": "dy",
             "login_type": "qrcode",
-            "crawler_type": "search",
-            "keywords": ",".join(spec.keywords),
+            "crawler_type": spec.mode,
             "start_page": 1,
             "enable_comments": True,
             "enable_sub_comments": False,
@@ -328,6 +327,10 @@ class MediaCrawlerAdapter:
             "max_notes_count": spec.works_limit,
             "max_comments_count": spec.comments_per_work,
         }
+        if spec.mode == "detail":
+            payload["specified_ids"] = ",".join(spec.specified_ids)
+        else:
+            payload["keywords"] = ",".join(spec.keywords)
         started = self._request_json("POST", "/api/crawler/start", json=payload)
         if started.get("status") != "ok":
             raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler did not accept the run")
@@ -350,9 +353,14 @@ class MediaCrawlerAdapter:
             return self._status_record(run)
         payload = self._request_json("GET", "/api/crawler/status")
         upstream_state = payload.get("status")
-        if upstream_state == "error":
+        terminal_failure = (
+            self._terminal_failure_message(run, payload)
+            if upstream_state in {"error", "idle"}
+            else None
+        )
+        if upstream_state == "error" or terminal_failure is not None:
             run.state = "failed"
-            run.error_message = "MediaCrawler reported an error"
+            run.error_message = terminal_failure or "MediaCrawler 报告采集失败。"
             run.ended_at = _now()
             self._active_run_id = None
         elif upstream_state == "idle":
@@ -419,6 +427,7 @@ class MediaCrawlerAdapter:
         run = self._run(external_run_id)
         if self.status(run.id).state != "completed":
             raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler run is not complete")
+        detail_work_ids = self._detail_work_ids(run) if run.spec.mode == "detail" else set()
         allowed_work_ids: set[str] = set()
         seen_comment_ids: set[str] = set()
         comments_per_work: dict[str, int] = defaultdict(int)
@@ -428,8 +437,15 @@ class MediaCrawlerAdapter:
             key=lambda item: (0 if "_contents_" in item.name else 1, item.path),
         )
         for data_file in ordered:
+            if not data_file.name.startswith(f"{run.spec.mode}_"):
+                continue
             baseline = run.baseline_counts.get(data_file.path, 0)
-            if data_file.record_count <= baseline:
+            # Detail storage is upserted by aweme/comment ID. Re-collecting the
+            # same video can therefore leave record counts unchanged. When the
+            # requested aweme ID is known, read the bounded file and filter by
+            # that ID instead of relying on append-only slicing.
+            start_index = 0 if detail_work_ids else baseline
+            if data_file.record_count <= start_index:
                 continue
             path = self._safe_data_path(data_file.path)
             if data_file.record_count > MAX_UPSTREAM_RECORDS:
@@ -447,7 +463,7 @@ class MediaCrawlerAdapter:
                     "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler data preview is incomplete"
                 )
             record_type = "content" if "_contents_" in data_file.name else "comment"
-            for raw in records[baseline : data_file.record_count]:
+            for raw in records[start_index : data_file.record_count]:
                 if not isinstance(raw, Mapping):
                     raise MediaCrawlerAdapterError(
                         "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler emitted a non-object record"
@@ -461,6 +477,8 @@ class MediaCrawlerAdapter:
                         "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler emitted an invalid Douyin record"
                     ) from exc
                 if record_type == "content":
+                    if detail_work_ids and record.platform_item_id not in detail_work_ids:
+                        continue
                     if record.platform_item_id in allowed_work_ids:
                         continue
                     if len(allowed_work_ids) >= run.spec.works_limit:
@@ -480,6 +498,25 @@ class MediaCrawlerAdapter:
                 comments_per_work[comment.platform_item_id] += 1
                 yield comment
 
+        if run.spec.mode == "detail" and not allowed_work_ids:
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_UNAVAILABLE",
+                "MediaCrawler did not return the requested Douyin video",
+            )
+
+    @staticmethod
+    def _detail_work_ids(run: _MediaCrawlerRun) -> set[str]:
+        work_ids: set[str] = set()
+        for value in run.spec.specified_ids:
+            match = re.search(r"(?:/video/|^)(\d{5,})(?:$|[/?#])", value)
+            if match:
+                work_ids.add(match.group(1))
+        for entry in run.cached_logs.values():
+            match = re.search(r"Parsed aweme ID:\s*(\d{5,})", entry.message)
+            if match:
+                work_ids.add(match.group(1))
+        return work_ids
+
     def _list_data_files(self) -> list[_DataFile]:
         payload = self._request_json(
             "GET",
@@ -497,7 +534,7 @@ class MediaCrawlerAdapter:
                 continue
             name = str(raw.get("name") or "")
             path = str(raw.get("path") or "")
-            if not name.startswith("search_") or not name.endswith(".json"):
+            if not name.startswith(("search_", "detail_")) or not name.endswith(".json"):
                 continue
             if "_contents_" not in name and "_comments_" not in name:
                 continue
@@ -575,6 +612,19 @@ class MediaCrawlerAdapter:
             ended_at=run.ended_at,
             error_message=run.error_message,
         )
+
+    def _terminal_failure_message(
+        self, run: _MediaCrawlerRun, status_payload: Mapping[str, Any]
+    ) -> str | None:
+        if not run.cached_logs:
+            self.logs(run.id, cursor=None)
+        messages = [str(status_payload.get("error_message") or "")]
+        messages.extend(entry.message for entry in run.cached_logs.values())
+        for message in messages:
+            match = re.search(r"Crawler exited with code:\s*(-?\d+)", message, flags=re.IGNORECASE)
+            if match and int(match.group(1)) != 0:
+                return f"MediaCrawler 采集进程异常退出（代码 {match.group(1)}）。"
+        return None
 
     @staticmethod
     def _log_level(

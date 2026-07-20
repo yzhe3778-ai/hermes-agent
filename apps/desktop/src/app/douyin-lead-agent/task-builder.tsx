@@ -1,5 +1,5 @@
 import type { CreateCollectionJobInput, DouyinLeadConfig } from '@hermes/shared'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -12,6 +12,8 @@ interface TaskBuilderProps {
   onCreate: (input: CreateCollectionJobInput) => Promise<unknown> | unknown
   pending: boolean
 }
+
+type CollectionMode = 'keyword_search' | 'video_comments'
 
 function normalizedList(value: string): string[] {
   return value
@@ -54,12 +56,36 @@ function boundedInput(value: string, max: number): string {
   return String(boundedNumber(value, max))
 }
 
+function isDouyinVideoUrl(value: string): boolean {
+  try {
+    const url = new URL(value.trim())
+    const host = url.hostname.toLocaleLowerCase('en-US')
+
+    if (url.protocol !== 'https:' || url.username || url.password) {
+      return false
+    }
+
+    if (host === 'v.douyin.com') {
+      return Boolean(url.pathname.replaceAll('/', ''))
+    }
+
+    return (
+      ['douyin.com', 'www.douyin.com', 'iesdouyin.com', 'www.iesdouyin.com'].includes(host) &&
+      /^\/(?:share\/)?video\/\d+\/?$/.test(url.pathname)
+    )
+  } catch {
+    return false
+  }
+}
+
 export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
   const poc = !config.commercialUseAuthorized
   const maxWorks = poc ? config.pocLimits.works : 100
   const maxComments = poc ? config.pocLimits.commentsPerWork : 1_000
+  const [mode, setMode] = useState<CollectionMode>('keyword_search')
   const [keywordsText, setKeywordsText] = useState('')
   const [excludedText, setExcludedText] = useState('')
+  const [videoUrl, setVideoUrl] = useState('')
   const [worksLimit, setWorksLimit] = useState(String(Math.min(3, maxWorks)))
   const [commentsPerWork, setCommentsPerWork] = useState(String(Math.min(20, maxComments)))
   const [targetAudience, setTargetAudience] = useState('')
@@ -72,15 +98,50 @@ export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
     setCommentsPerWork(current => String(boundedNumber(current, maxComments)))
   }, [maxComments, maxWorks])
 
-  const limitNote = useMemo(
-    () =>
-      poc
-        ? `内部 POC 上限：${maxWorks} 个作品，每个作品 ${maxComments} 条评论。`
-        : `商业授权已记录，本次最多 ${maxWorks} 个作品，每个作品 ${maxComments} 条评论。`,
-    [maxComments, maxWorks, poc]
-  )
+  const limitNote = (() => {
+    if (mode === 'video_comments') {
+      return poc
+        ? `指定 1 个公开视频，内部 POC 最多采集 ${maxComments} 条评论。`
+        : `指定 1 个公开视频，本次最多采集 ${maxComments} 条评论。`
+    }
+
+    return poc
+      ? `内部 POC 上限：${maxWorks} 个作品，每个作品 ${maxComments} 条评论。`
+      : `商业授权已记录，本次最多 ${maxWorks} 个作品，每个作品 ${maxComments} 条评论。`
+  })()
 
   const submit = async () => {
+    if (mode === 'video_comments') {
+      const normalizedVideoUrl = videoUrl.trim()
+
+      if (!isDouyinVideoUrl(normalizedVideoUrl)) {
+        setValidationError('请输入有效的抖音视频链接。')
+
+        return
+      }
+
+      setValidationError('')
+
+      try {
+        await onCreate({
+          kind: 'video_comments',
+          query: {
+            commentsPerWork: boundedNumber(commentsPerWork, maxComments),
+            language,
+            poc,
+            replyTone,
+            targetAudience: targetAudience.trim().replace(/\s+/g, ' '),
+            videoUrl: normalizedVideoUrl,
+            worksLimit: 1
+          }
+        })
+      } catch {
+        // The workspace mutation owns transport errors and renders the safe API message.
+      }
+
+      return
+    }
+
     const keywords = normalizedList(keywordsText)
 
     if (keywords.length === 0) {
@@ -128,7 +189,7 @@ export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
         <div>
           <h2 className="flex items-center gap-2 text-sm font-semibold text-(--ui-text-primary)">
             <Codicon className="text-(--ui-text-tertiary)" name="filter" />
-            新建关键词采集任务
+            新建采集任务
           </h2>
           <p className="mt-1 text-xs leading-5 text-(--ui-text-secondary)">{limitNote}</p>
         </div>
@@ -137,54 +198,103 @@ export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
         </span>
       </div>
 
+      <div
+        aria-label="采集方式"
+        className="mt-4 flex w-fit gap-1 rounded-md bg-(--ui-surface-secondary) p-1"
+        role="group"
+      >
+        <Button
+          aria-pressed={mode === 'keyword_search'}
+          onClick={() => {
+            setMode('keyword_search')
+            setValidationError('')
+          }}
+          size="xs"
+          variant={mode === 'keyword_search' ? 'secondary' : 'text'}
+        >
+          关键词搜索
+        </Button>
+        <Button
+          aria-pressed={mode === 'video_comments'}
+          onClick={() => {
+            setMode('video_comments')
+            setValidationError('')
+          }}
+          size="xs"
+          variant={mode === 'video_comments' ? 'secondary' : 'text'}
+        >
+          指定视频
+        </Button>
+      </div>
+
       <div className="mt-4 grid gap-4 lg:grid-cols-12">
-        <div className="grid gap-1.5 lg:col-span-7">
-          <label className="text-xs font-medium text-(--ui-text-secondary)" htmlFor="douyin-lead-keywords">
-            搜索关键词
-          </label>
-          <Textarea
-            aria-invalid={Boolean(validationError)}
-            id="douyin-lead-keywords"
-            onChange={event => setKeywordsText(event.target.value)}
-            placeholder="每行一个，例如：木门 装修"
-            rows={3}
-            value={keywordsText}
-          />
-          <p className="text-[0.68rem] leading-4 text-(--ui-text-tertiary)">支持换行、中文逗号或英文逗号分隔。</p>
-        </div>
+        {mode === 'keyword_search' ? (
+          <>
+            <div className="grid gap-1.5 lg:col-span-7">
+              <label className="text-xs font-medium text-(--ui-text-secondary)" htmlFor="douyin-lead-keywords">
+                搜索关键词
+              </label>
+              <Textarea
+                aria-invalid={Boolean(validationError)}
+                id="douyin-lead-keywords"
+                onChange={event => setKeywordsText(event.target.value)}
+                placeholder="每行一个，例如：木门 装修"
+                rows={3}
+                value={keywordsText}
+              />
+              <p className="text-[0.68rem] leading-4 text-(--ui-text-tertiary)">支持换行、中文逗号或英文逗号分隔。</p>
+            </div>
 
-        <div className="grid gap-1.5 lg:col-span-5">
-          <label className="text-xs font-medium text-(--ui-text-secondary)" htmlFor="douyin-lead-excluded">
-            排除词
-          </label>
-          <Textarea
-            id="douyin-lead-excluded"
-            onChange={event => setExcludedText(event.target.value)}
-            placeholder="例如：招聘、加盟、课程"
-            rows={3}
-            value={excludedText}
-          />
-          <p className="text-[0.68rem] leading-4 text-(--ui-text-tertiary)">用于过滤明显不相关的作品和评论。</p>
-        </div>
+            <div className="grid gap-1.5 lg:col-span-5">
+              <label className="text-xs font-medium text-(--ui-text-secondary)" htmlFor="douyin-lead-excluded">
+                排除词
+              </label>
+              <Textarea
+                id="douyin-lead-excluded"
+                onChange={event => setExcludedText(event.target.value)}
+                placeholder="例如：招聘、加盟、课程"
+                rows={3}
+                value={excludedText}
+              />
+              <p className="text-[0.68rem] leading-4 text-(--ui-text-tertiary)">用于过滤明显不相关的作品和评论。</p>
+            </div>
 
-        <div className="grid gap-1.5 lg:col-span-3">
-          <label className="text-xs font-medium text-(--ui-text-secondary)" htmlFor="douyin-lead-works-limit">
-            作品上限
-          </label>
-          <Input
-            id="douyin-lead-works-limit"
-            inputMode="numeric"
-            max={maxWorks}
-            min={1}
-            onChange={event => setWorksLimit(boundedInput(event.target.value, maxWorks))}
-            type="number"
-            value={worksLimit}
-          />
-        </div>
+            <div className="grid gap-1.5 lg:col-span-3">
+              <label className="text-xs font-medium text-(--ui-text-secondary)" htmlFor="douyin-lead-works-limit">
+                作品上限
+              </label>
+              <Input
+                id="douyin-lead-works-limit"
+                inputMode="numeric"
+                max={maxWorks}
+                min={1}
+                onChange={event => setWorksLimit(boundedInput(event.target.value, maxWorks))}
+                type="number"
+                value={worksLimit}
+              />
+            </div>
+          </>
+        ) : (
+          <div className="grid gap-1.5 lg:col-span-9">
+            <label className="text-xs font-medium text-(--ui-text-secondary)" htmlFor="douyin-lead-video-url">
+              抖音视频链接
+            </label>
+            <Input
+              aria-invalid={Boolean(validationError)}
+              id="douyin-lead-video-url"
+              onChange={event => setVideoUrl(event.target.value)}
+              placeholder="https://www.douyin.com/video/xxxxxxxxxxxxxxxxxxx"
+              value={videoUrl}
+            />
+            <p className="text-[0.68rem] leading-4 text-(--ui-text-tertiary)">
+              支持抖音视频页链接和 v.douyin.com 短链接。
+            </p>
+          </div>
+        )}
 
         <div className="grid gap-1.5 lg:col-span-3">
           <label className="text-xs font-medium text-(--ui-text-secondary)" htmlFor="douyin-lead-comments-limit">
-            每个作品评论上限
+            {mode === 'video_comments' ? '评论上限' : '每个作品评论上限'}
           </label>
           <Input
             id="douyin-lead-comments-limit"

@@ -10,6 +10,7 @@ import {
   normalizeBrowserUrl,
   openBrowserRail,
   resetBrowserRegistryForTests,
+  sanitizeBrowserSessionRegistry,
   setBrowserSessionState
 } from './browser'
 import { RIGHT_RAIL_BROWSER_TAB_ID } from './layout'
@@ -49,6 +50,43 @@ describe('browser rail store', () => {
       title: 'Two',
       url: 'https://nousresearch.com/'
     })
+  })
+
+  it('persists Gmail partition intent without reusing it for unrelated Google OAuth', () => {
+    setBrowserSessionState('gmail-session', { url: 'https://mail.google.com/' })
+    expect($browserSessionRegistry.get()['gmail-session']?.partitionScope).toBe('gmail')
+
+    setBrowserSessionState('gmail-session', { url: 'https://accounts.google.com/v3/signin' })
+    expect($browserSessionRegistry.get()['gmail-session']?.partitionScope).toBe('gmail')
+
+    setBrowserSessionState('gmail-session', { url: 'https://example.com/' })
+    expect($browserSessionRegistry.get()['gmail-session']?.partitionScope).toBe('profile')
+
+    setBrowserSessionState('oauth-session', { url: 'https://accounts.google.com/o/oauth2/v2/auth' })
+    expect($browserSessionRegistry.get()['oauth-session']?.partitionScope).toBe('profile')
+  })
+
+  it('migrates saved browser scope without granting legacy OAuth records Gmail cookies', () => {
+    const restored = sanitizeBrowserSessionRegistry({
+      gmailLogin: {
+        partitionScope: 'gmail',
+        updatedAt: 2,
+        url: 'https://accounts.google.com/v3/signin'
+      },
+      invalidSharedExternal: {
+        partitionScope: 'gmail',
+        updatedAt: 3,
+        url: 'https://example.com/'
+      },
+      legacyOAuth: {
+        updatedAt: 1,
+        url: 'https://accounts.google.com/o/oauth2/v2/auth'
+      }
+    })
+
+    expect(restored.gmailLogin?.partitionScope).toBe('gmail')
+    expect(restored.invalidSharedExternal?.partitionScope).toBe('profile')
+    expect(restored.legacyOAuth?.partitionScope).toBe('profile')
   })
 
   it('opens the browser rail and selects the browser tab', () => {
@@ -120,6 +158,7 @@ describe('browser rail store', () => {
 
   it('accepts only a fully bound Douyin reply operation payload', () => {
     $activeSessionId.set('session-1')
+
     const reply = {
       actionId: 'action-1',
       expectedUrl: 'https://live.douyin.com/123456',
