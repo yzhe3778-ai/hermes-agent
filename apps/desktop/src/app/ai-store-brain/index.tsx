@@ -238,6 +238,7 @@ function ReadyTab({
   client,
   description,
   overview,
+  onPeerDiscovery,
   products,
   sessionBridge
 }: {
@@ -245,6 +246,7 @@ function ReadyTab({
   client: StoreBrainM0Client
   description: string
   overview: null | StoreOverview
+  onPeerDiscovery?: (product: ProductSummary) => Promise<void>
   products: ProductSummary[]
   sessionBridge: StoreBrainSessionBridge
 }) {
@@ -261,7 +263,7 @@ function ReadyTab({
   }
 
   if (activeTab === 'peers') {
-    return <PeerBenchmarkTab client={client} products={products} />
+    return <PeerBenchmarkTab client={client} onDiscover={onPeerDiscovery} products={products} />
   }
 
   if (activeTab === 'optimizer') {
@@ -279,7 +281,9 @@ export function mergeStoreBrainConnection(
   session: StoreBrainConnectionStatus,
   business: StoreBrainConnectionStatus
 ): StoreBrainConnectionStatus {
-  if (session.state !== 'connected' || business.state !== 'connected') {return session}
+  if (session.state !== 'connected' || business.state !== 'connected') {
+    return session
+  }
 
   return {
     ...business,
@@ -331,7 +335,10 @@ export function AiStoreBrainView({
         .then(() => ensureProfile())
         .then(() => Promise.all([sessionBridge.status(), client.getConnection().catch(() => DISCONNECTED_STATUS)]))
         .then(async ([session, business]) => {
-          if (cancelled) {return}
+          if (cancelled) {
+            return
+          }
+
           const merged = mergeStoreBrainConnection(session, business)
           setSessionStatus(merged)
 
@@ -383,40 +390,31 @@ export function AiStoreBrainView({
     }
   }
 
-  const connect = () =>
-    run(
-      'connect',
-      onConnect ?? (async () => setSessionStatus(await sessionBridge.openLogin()))
-    )
+  const connect = () => run('connect', onConnect ?? (async () => setSessionStatus(await sessionBridge.openLogin())))
 
   const importCookies = () =>
-    run(
-      'cookie',
-      onImportCookies ?? (async () => setCookiePreview(await sessionBridge.selectCookieFile()))
-    )
+    run('cookie', onImportCookies ?? (async () => setCookiePreview(await sessionBridge.selectCookieFile())))
 
-  const verify = () =>
-    run(
-      'verify',
-      onVerify ?? (async () => setSessionStatus(await sessionBridge.verify()))
-    )
+  const verify = () => run('verify', onVerify ?? (async () => setSessionStatus(await sessionBridge.verify())))
 
   const disconnect = () =>
-    run(
-      'disconnect',
-      onDisconnect ?? (async () => setSessionStatus(await sessionBridge.disconnect()))
-    )
+    run('disconnect', onDisconnect ?? (async () => setSessionStatus(await sessionBridge.disconnect())))
 
   async function cancelCookiePreview() {
     const importId = cookiePreview?.importId
     setCookiePreview(null)
 
-    if (importId) {await sessionBridge.cancelCookieImport(importId).catch(() => false)}
+    if (importId) {
+      await sessionBridge.cancelCookieImport(importId).catch(() => false)
+    }
   }
 
   const commitCookiePreview = () =>
     run('cookie', async () => {
-      if (!cookiePreview) {return}
+      if (!cookiePreview) {
+        return
+      }
+
       const status = await sessionBridge.commitCookieImport(cookiePreview.importId)
       setCookiePreview(null)
       setSessionStatus(status)
@@ -475,6 +473,20 @@ export function AiStoreBrainView({
         throw new Error('Hermes 未能打开 AI 店脑 Agent 会话。')
       }
     })
+
+  const launchPeerDiscovery = async (product: ProductSummary) => {
+    if (!onLaunchAgent) {
+      throw new Error('Hermes 当前不能打开 AI 店脑 Agent。')
+    }
+
+    const { profileId } = await ensureProfile()
+    const prompt = `请先加载 ai-store-brain-analysis skill，并执行其中“公开同行发现”流程。目标商品 ID：${product.id}；标题：${JSON.stringify(product.content.title)}；当前价格：${product.content.priceFen} 分；门店 ID：${product.storeId}。只用 web_search 查找公开 HTTPS 页面，选择 2—5 个可比样本，通过 hermes ai-store-brain peer-import 导入本地样本库。不要进入抖音来客商家后台，不要使用 Cookie/Token/原始 DOM，不要下载同行图片或复制大段原文，不要执行任何平台写入。完成后报告来源 URL 和导入数量。`
+    const launched = await onLaunchAgent({ cwd, profileId, prompt })
+
+    if (!launched) {
+      throw new Error('Hermes 未能打开同行发现 Agent 会话。')
+    }
+  }
 
   return (
     <section
@@ -535,12 +547,7 @@ export function AiStoreBrainView({
                 登录抖音来客
               </ActionButton>
             )}
-            <ActionButton
-              busy={busy}
-              icon="sparkle"
-              kind="agent"
-              onAction={onLaunchAgent ? launchAgent : undefined}
-            >
+            <ActionButton busy={busy} icon="sparkle" kind="agent" onAction={onLaunchAgent ? launchAgent : undefined}>
               打开 AI 店脑 Agent
             </ActionButton>
           </div>
@@ -574,6 +581,7 @@ export function AiStoreBrainView({
                 activeTab={activeTab}
                 client={client}
                 description={activeDefinition.description}
+                onPeerDiscovery={onLaunchAgent ? launchPeerDiscovery : undefined}
                 overview={overview}
                 products={products}
                 sessionBridge={sessionBridge}
@@ -593,7 +601,9 @@ export function AiStoreBrainView({
 
       <Dialog
         onOpenChange={open => {
-          if (!open) {void cancelCookiePreview()}
+          if (!open) {
+            void cancelCookiePreview()
+          }
         }}
         open={cookiePreview !== null}
       >

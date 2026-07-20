@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     executeApprovedPlan: authorization => ipcRenderer.invoke('hermes:store-brain:adapter:execute', authorization),
     openLogin: () => ipcRenderer.invoke('hermes:store-brain:session:open-login'),
     readSnapshot: () => ipcRenderer.invoke('hermes:store-brain:session:read-snapshot'),
+    scheduleApprovedPlan: input => ipcRenderer.invoke('hermes:store-brain:approval:schedule', input),
     selectCookieFile: () => ipcRenderer.invoke('hermes:store-brain:cookies:select'),
     status: () => ipcRenderer.invoke('hermes:store-brain:session:status'),
     verify: () => ipcRenderer.invoke('hermes:store-brain:session:verify')

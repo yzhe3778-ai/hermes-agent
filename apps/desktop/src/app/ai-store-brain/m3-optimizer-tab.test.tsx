@@ -74,6 +74,7 @@ describe('优化方案页', () => {
         outputAssetIds: [],
         planId: plan.id,
         provider: 'dreamina_cli' as const,
+        referenceAssetIds: ['owned-asset-1'],
         status: 'submitted' as const,
         submitId: 'submit-1'
       })),
@@ -87,8 +88,24 @@ describe('优化方案页', () => {
         outputAssetIds: ['asset-owned-1'],
         planId: plan.id,
         provider: 'dreamina_cli' as const,
+        referenceAssetIds: ['owned-asset-1'],
         status: 'succeeded' as const,
         submitId: 'submit-1'
+      })),
+      listOwnedAssets: vi.fn(async () => ({
+        items: [
+          {
+            byteSize: 1024,
+            createdAt: capturedAt,
+            id: 'owned-asset-1',
+            mimeType: 'image/png' as const,
+            originalName: 'tea.png',
+            reviewStatus: 'approved' as const,
+            reviewedAt: capturedAt,
+            sha256: 'a'.repeat(64)
+          }
+        ],
+        nextCursor: null
       })),
       updateOptimizationPlan: vi.fn(async (_id, input) => ({
         ...plan,
@@ -127,6 +144,8 @@ describe('优化方案页', () => {
       })
     )
 
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选用参考素材 tea.png' }))
+    expect(screen.getByText(/已选 1 张本店参考图/)).toBeTruthy()
     expect(screen.getByRole('button', { name: '确认并生成 1 张' }).hasAttribute('disabled')).toBe(true)
     expect(client.createAssetTask).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('checkbox', { name: /我确认本次将调用即梦 5.0/ }))
@@ -136,7 +155,8 @@ describe('优化方案页', () => {
       expect.objectContaining({
         creditConfirmed: true,
         modelRef: '5.0',
-        planId: plan.id
+        planId: plan.id,
+        referenceAssetIds: ['owned-asset-1']
       })
     )
 

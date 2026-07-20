@@ -85,4 +85,27 @@ describe('同行对标页', () => {
       sampleIds: ['sample-1', 'sample-2']
     })
   })
+
+  it('一键启动专用 Agent 查找公开同行，并支持完成后刷新样本', async () => {
+    const onDiscover = vi.fn(async () => undefined)
+
+    const client = {
+      createPeerSample: vi.fn(),
+      listPeerSamples: vi
+        .fn()
+        .mockResolvedValueOnce({ items: [], nextCursor: null })
+        .mockResolvedValueOnce({ items: samples, nextCursor: null })
+    }
+
+    render(<PeerBenchmarkTab client={client as never} onDiscover={onDiscover} products={[product]} />)
+
+    await waitFor(() => expect(client.listPeerSamples).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole('button', { name: 'AI 搜索公开同行' }))
+    await waitFor(() => expect(onDiscover).toHaveBeenCalledWith(product))
+    expect(await screen.findByText(/Agent 已开始查找 2—5 个公开 HTTPS/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '刷新样本' }))
+    expect(await screen.findByRole('button', { name: /同行门店 1/ })).toBeTruthy()
+    expect(client.listPeerSamples).toHaveBeenCalledTimes(2)
+  })
 })

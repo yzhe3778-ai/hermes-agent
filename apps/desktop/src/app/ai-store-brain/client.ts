@@ -6,12 +6,15 @@ import {
   type EntityId,
   type EvidenceRef,
   type GeneratedAssetTask,
+  type ImportOwnedAssetInput,
   isStoreBrainErrorCode,
   type ListAuditEventsInput,
   type ListPeerSamplesInput,
   type ListProductsInput,
   type ManualExecutionVerificationInput,
   type OptimizationPlan,
+  type OwnedAsset,
+  type PatrolReport,
   type PatrolRun,
   type PatrolSchedule,
   type PeerComparison,
@@ -25,6 +28,7 @@ import {
   type ReviewApprovalInput,
   type ReviewExperimentInput,
   type SavePeerGroupInput,
+  type ScheduledPlanExecution,
   type StartSyncInput,
   StoreBrainApiError,
   type StoreBrainAuditEvent,
@@ -58,7 +62,9 @@ function withQuery(path: string, values: Record<string, QueryValue>): string {
   const query = new URLSearchParams()
 
   for (const [key, value] of Object.entries(values)) {
-    if (value !== undefined && value !== null && value !== '') {query.set(key, String(value))}
+    if (value !== undefined && value !== null && value !== '') {
+      query.set(key, String(value))
+    }
   }
 
   const suffix = query.toString()
@@ -67,10 +73,15 @@ function withQuery(path: string, values: Record<string, QueryValue>): string {
 }
 
 function structuredError(value: unknown): { payload: StoreBrainErrorPayload; status: number } | null {
-  if (!value || typeof value !== 'object') {return null}
+  if (!value || typeof value !== 'object') {
+    return null
+  }
+
   const candidate = value as Record<string, unknown>
 
-  if (!isStoreBrainErrorCode(candidate.code)) {return null}
+  if (!isStoreBrainErrorCode(candidate.code)) {
+    return null
+  }
 
   return {
     payload: {
@@ -87,11 +98,15 @@ function structuredError(value: unknown): { payload: StoreBrainErrorPayload; sta
 }
 
 function normalizeApiError(error: unknown): StoreBrainApiError {
-  if (error instanceof StoreBrainApiError) {return error}
+  if (error instanceof StoreBrainApiError) {
+    return error
+  }
 
   const direct = structuredError(error)
 
-  if (direct) {return new StoreBrainApiError(direct.payload, direct.status)}
+  if (direct) {
+    return new StoreBrainApiError(direct.payload, direct.status)
+  }
 
   const rawMessage = error instanceof Error ? error.message : ''
   const match = rawMessage.match(/^(\d{3}):\s*([\s\S]*)$/)
@@ -101,7 +116,9 @@ function normalizeApiError(error: unknown): StoreBrainApiError {
     try {
       const parsed = structuredError(JSON.parse(match[2]))
 
-      if (parsed) {return new StoreBrainApiError(parsed.payload, status || parsed.status)}
+      if (parsed) {
+        return new StoreBrainApiError(parsed.payload, status || parsed.status)
+      }
     } catch {
       // Do not echo an unstructured upstream body; it could contain page data.
     }
@@ -124,6 +141,7 @@ export type StoreBrainM0Client = Pick<
   | 'getEvidence'
   | 'getHealth'
   | 'getOverview'
+  | 'getPatrolReport'
   | 'getProduct'
   | 'getSyncRun'
   | 'ingestReadSnapshot'
@@ -145,15 +163,19 @@ export type StoreBrainM0Client = Pick<
   | 'generatePeerComparison'
   | 'getAssetTask'
   | 'getOptimizationPlan'
+  | 'importOwnedAsset'
   | 'getApproval'
   | 'getExecution'
   | 'listApprovals'
   | 'listAuditEvents'
   | 'listExperiments'
+  | 'listOwnedAssets'
   | 'listPatrolRuns'
+  | 'listScheduledExecutions'
   | 'approveApproval'
   | 'rejectApproval'
   | 'requestApprovalRevision'
+  | 'reviewOwnedAsset'
   | 'retryExecution'
   | 'requestApproval'
   | 'getPatrolSchedule'
@@ -171,7 +193,9 @@ export class DesktopStoreBrainClient implements StoreBrainM0Client {
   private async request<T>(path: string, method?: string, body?: unknown): Promise<T> {
     const bridge = window.hermesDesktop
 
-    if (!bridge?.api) {throw normalizeApiError(new Error('Hermes Desktop bridge unavailable'))}
+    if (!bridge?.api) {
+      throw normalizeApiError(new Error('Hermes Desktop bridge unavailable'))
+    }
 
     try {
       return await bridge.api<T>({
@@ -304,12 +328,31 @@ export class DesktopStoreBrainClient implements StoreBrainM0Client {
     return this.request(`/assets/dreamina/${resourceId(taskId)}`)
   }
 
+  importOwnedAsset(input: ImportOwnedAssetInput): Promise<OwnedAsset> {
+    return this.request('/assets/owned', 'POST', input)
+  }
+
+  listOwnedAssets(input: { cursor?: string; limit: number }): Promise<StoreBrainCursorPage<OwnedAsset>> {
+    return this.request(withQuery('/assets/owned', { cursor: input.cursor, limit: input.limit }))
+  }
+
+  reviewOwnedAsset(assetId: EntityId, decision: 'approve' | 'reject'): Promise<OwnedAsset> {
+    return this.request(`/assets/owned/${resourceId(assetId)}/decision`, 'POST', { decision })
+  }
+
   requestApproval(planId: EntityId): Promise<Approval> {
     return this.request(`/plans/${resourceId(planId)}/submit`, 'POST')
   }
 
   listApprovals(input: { cursor?: string; limit: number }): Promise<StoreBrainCursorPage<Approval>> {
     return this.request(withQuery('/approvals', { cursor: input.cursor, limit: input.limit }))
+  }
+
+  listScheduledExecutions(input: {
+    cursor?: string
+    limit: number
+  }): Promise<StoreBrainCursorPage<ScheduledPlanExecution>> {
+    return this.request(withQuery('/scheduled-executions', { cursor: input.cursor, limit: input.limit }))
   }
 
   getApproval(approvalId: EntityId): Promise<Approval> {
@@ -351,10 +394,7 @@ export class DesktopStoreBrainClient implements StoreBrainM0Client {
     return this.request(`/executions/${resourceId(executionId)}/retry`, 'POST')
   }
 
-  verifyManualExecution(
-    executionId: EntityId,
-    input: ManualExecutionVerificationInput
-  ): Promise<PlanExecution> {
+  verifyManualExecution(executionId: EntityId, input: ManualExecutionVerificationInput): Promise<PlanExecution> {
     return this.request(`/executions/${resourceId(executionId)}/manual-verify`, 'POST', input)
   }
 
@@ -379,6 +419,10 @@ export class DesktopStoreBrainClient implements StoreBrainM0Client {
     input: { cursor?: string; limit: number }
   ): Promise<StoreBrainCursorPage<PatrolRun>> {
     return this.request(withQuery('/runs', { cursor: input.cursor, limit: input.limit, scheduleId }))
+  }
+
+  getPatrolReport(runId: EntityId): Promise<PatrolReport> {
+    return this.request(`/reports/${resourceId(runId)}`)
   }
 
   startExperiment(planId: EntityId): Promise<StoreExperiment> {

@@ -76,6 +76,7 @@ declare global {
         executeApprovedPlan: StoreBrainSessionBridge['executeApprovedPlan']
         openLogin: () => Promise<StoreBrainConnectionStatus>
         readSnapshot: () => Promise<StoreBrainReadSnapshot>
+        scheduleApprovedPlan: StoreBrainSessionBridge['scheduleApprovedPlan']
         selectCookieFile: () => Promise<CookieImportPreview | null>
         status: () => Promise<StoreBrainConnectionStatus>
         verify: () => Promise<StoreBrainConnectionStatus>

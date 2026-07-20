@@ -131,7 +131,11 @@ const {
   resolveTimeoutMs
 } = require('./hardening.cjs')
 const { installHermesGuestHardening, installSessionPermissionPolicy } = require('./browser-session-policy.cjs')
-const { createAiStoreBrainSessionManager, executeAuthorizedPlan } = require('./ai-store-brain-session.cjs')
+const {
+  createAiStoreBrainSessionManager,
+  executeAuthorizedPlan,
+  runScheduledExecutionOnce
+} = require('./ai-store-brain-session.cjs')
 
 let nodePty = null
 let nodePtyDir = null
@@ -820,6 +824,100 @@ const aiStoreBrainSessionManager = createAiStoreBrainSessionManager({
   installSessionPermissionPolicy,
   session
 })
+const AI_STORE_BRAIN_SCHEDULE_MARKER = path.join(
+  app.getPath('userData'),
+  'ai-store-brain-scheduled-execution.json'
+)
+let aiStoreBrainScheduleTimer = null
+let aiStoreBrainScheduleRunning = false
+
+function aiStoreBrainExecutionCallbacks() {
+  return {
+    authorize: grant =>
+      requestJsonForProfile(
+        'ai-store-brain',
+        `/api/plugins/ai-store-brain/executions/${encodeURIComponent(grant.executionId)}/authorize`,
+        'POST',
+        {
+          approvalId: grant.approvalId,
+          authorizationToken: grant.token,
+          baselineFingerprint: grant.baseline.fingerprint,
+          changes: grant.changes,
+          idempotencyKey: grant.idempotencyKey,
+          platformProductId: grant.platformProductId
+        }
+      ),
+    verify: (grant, result) =>
+      requestJsonForProfile(
+        'ai-store-brain',
+        `/api/plugins/ai-store-brain/executions/${encodeURIComponent(grant.executionId)}/verify`,
+        'POST',
+        { authorizationToken: grant.token, result }
+      )
+  }
+}
+
+function writeAiStoreBrainScheduleMarker() {
+  fs.writeFileSync(
+    AI_STORE_BRAIN_SCHEDULE_MARKER,
+    JSON.stringify({ enabled: true, version: 1 }),
+    { mode: 0o600 }
+  )
+}
+
+function clearAiStoreBrainScheduleMarker() {
+  try {
+    fs.unlinkSync(AI_STORE_BRAIN_SCHEDULE_MARKER)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') rememberLog(`[ai-store-brain] schedule marker cleanup failed: ${error.message}`)
+  }
+}
+
+function scheduleAiStoreBrainPoll(nextDueAt, fallbackDelayMs = 60_000) {
+  if (aiStoreBrainScheduleTimer) clearTimeout(aiStoreBrainScheduleTimer)
+  const dueAt = typeof nextDueAt === 'string' ? Date.parse(nextDueAt) : Number.NaN
+  const requestedDelay = Number.isFinite(dueAt) ? Math.max(250, dueAt - Date.now()) : fallbackDelayMs
+  const delay = Math.min(requestedDelay, 24 * 60 * 60 * 1_000)
+  aiStoreBrainScheduleTimer = setTimeout(() => {
+    aiStoreBrainScheduleTimer = null
+    void pollAiStoreBrainScheduledExecution()
+  }, delay)
+}
+
+async function pollAiStoreBrainScheduledExecution() {
+  if (aiStoreBrainScheduleRunning) return
+  aiStoreBrainScheduleRunning = true
+  try {
+    const executionCallbacks = aiStoreBrainExecutionCallbacks()
+    const result = await runScheduledExecutionOnce(aiStoreBrainSessionManager, {
+      ...executionCallbacks,
+      claim: () =>
+        requestJsonForProfile(
+          'ai-store-brain',
+          '/api/plugins/ai-store-brain/scheduled-executions/claim',
+          'POST',
+          {}
+        ),
+      complete: (scheduledId, payload) =>
+        requestJsonForProfile(
+          'ai-store-brain',
+          `/api/plugins/ai-store-brain/scheduled-executions/${encodeURIComponent(scheduledId)}/complete`,
+          'POST',
+          payload
+        )
+    })
+    if (result.nextDueAt) {
+      scheduleAiStoreBrainPoll(result.nextDueAt)
+    } else {
+      clearAiStoreBrainScheduleMarker()
+    }
+  } catch (error) {
+    rememberLog(`[ai-store-brain] scheduled execution poll failed: ${error.message}`)
+    scheduleAiStoreBrainPoll(null)
+  } finally {
+    aiStoreBrainScheduleRunning = false
+  }
+}
 let hermesProcess = null
 let connectionPromise = null
 // Additional per-profile backends, keyed by profile name. The PRIMARY backend
@@ -7021,29 +7119,26 @@ ipcMain.handle('hermes:store-brain:session:open-login', () => aiStoreBrainSessio
 ipcMain.handle('hermes:store-brain:session:verify', () => aiStoreBrainSessionManager.verify())
 ipcMain.handle('hermes:store-brain:session:read-snapshot', () => aiStoreBrainSessionManager.readSnapshot())
 ipcMain.handle('hermes:store-brain:adapter:execute', async (_event, authorization) => {
-  return executeAuthorizedPlan(aiStoreBrainSessionManager, authorization, {
-    authorize: grant =>
-      requestJsonForProfile(
-        'ai-store-brain',
-        `/api/plugins/ai-store-brain/executions/${encodeURIComponent(grant.executionId)}/authorize`,
-        'POST',
-        {
-          approvalId: grant.approvalId,
-          authorizationToken: grant.token,
-          baselineFingerprint: grant.baseline.fingerprint,
-          changes: grant.changes,
-          idempotencyKey: grant.idempotencyKey,
-          platformProductId: grant.platformProductId
-        }
-      ),
-    verify: (grant, result) =>
-      requestJsonForProfile(
-        'ai-store-brain',
-        `/api/plugins/ai-store-brain/executions/${encodeURIComponent(grant.executionId)}/verify`,
-        'POST',
-        { authorizationToken: grant.token, result }
-      )
-  })
+  return executeAuthorizedPlan(
+    aiStoreBrainSessionManager,
+    authorization,
+    aiStoreBrainExecutionCallbacks()
+  )
+})
+ipcMain.handle('hermes:store-brain:approval:schedule', async (_event, input) => {
+  if (!input || typeof input.approvalId !== 'string' || !input.approvalId) {
+    throw new TypeError('预约审批编号无效。')
+  }
+  const { approvalId, ...payload } = input
+  const scheduled = await requestJsonForProfile(
+    'ai-store-brain',
+    `/api/plugins/ai-store-brain/approvals/${encodeURIComponent(approvalId)}/schedule`,
+    'POST',
+    payload
+  )
+  writeAiStoreBrainScheduleMarker()
+  scheduleAiStoreBrainPoll(scheduled.executeAt)
+  return scheduled
 })
 ipcMain.handle('hermes:store-brain:session:disconnect', () => aiStoreBrainSessionManager.disconnect())
 ipcMain.handle('hermes:store-brain:cookies:select', () => aiStoreBrainSessionManager.selectCookieFile())
@@ -7916,6 +8011,9 @@ app.whenReady().then(() => {
   configureSpellChecker()
   registerPowerResumeListeners()
   createWindow()
+  if (fs.existsSync(AI_STORE_BRAIN_SCHEDULE_MARKER)) {
+    scheduleAiStoreBrainPoll(null, 2_500)
+  }
 
   // Win/Linux cold start: the launching hermes:// URL is in our own argv.
   const _coldStartLink = _extractDeepLink(process.argv)
@@ -7960,6 +8058,11 @@ app.on('before-quit', () => {
   // The always-on-top overlay isn't a "real" app window; close it so a stray
   // pet can't keep the process alive or float over a quit app.
   closePetOverlay()
+
+  if (aiStoreBrainScheduleTimer) {
+    clearTimeout(aiStoreBrainScheduleTimer)
+    aiStoreBrainScheduleTimer = null
+  }
 
   // Quitting mid-install should stop the installer, not orphan it.
   if (bootstrapAbortController) {

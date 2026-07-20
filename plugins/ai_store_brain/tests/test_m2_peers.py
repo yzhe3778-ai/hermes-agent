@@ -1,6 +1,13 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
+
+from plugins.ai_store_brain.cli import _load_peer_import_file
+from plugins.ai_store_brain.domain.service import StoreBrainServiceError
 
 from .test_m0_api import client, create_sync, snapshot_payload
 
@@ -104,3 +111,53 @@ def test_peer_source_rejects_non_public_or_non_https_urls(client: TestClient) ->
     )
     assert response.status_code == 400
     assert response.json()["code"] == "INVALID_REQUEST"
+
+
+def test_agent_peer_import_file_has_strict_public_summary_schema(
+    tmp_path: Path,
+) -> None:
+    file_path = tmp_path / "peers.json"
+    file_path.write_text(
+        json.dumps(
+            [
+                {
+                    "captured_at": "2026-07-20T00:00:00Z",
+                    "city": "杭州",
+                    "distance_meters": 1200,
+                    "price_fen": 8800,
+                    "source_label": "公开商品页",
+                    "source_url": "https://example.com/public",
+                    "store_name": "公开同行",
+                    "summary": "只保留结构化摘要。",
+                    "tags": ["下午茶"],
+                    "title": "双人套餐",
+                }
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    assert _load_peer_import_file(str(file_path))[0]["price_fen"] == 8800
+
+    file_path.write_text(
+        json.dumps(
+            [
+                {
+                    "captured_at": "2026-07-20T00:00:00Z",
+                    "cookie": "secret",
+                    "source_label": "公开商品页",
+                    "source_url": "https://example.com/public",
+                    "store_name": "公开同行",
+                    "summary": "摘要",
+                    "tags": [],
+                    "title": "双人套餐",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(StoreBrainServiceError) as raised:
+        _load_peer_import_file(str(file_path))
+
+    assert raised.value.code == "INVALID_REQUEST"

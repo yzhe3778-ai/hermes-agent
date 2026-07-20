@@ -187,6 +187,7 @@ def test_plan_validation_enforces_claim_and_margin_rules(client: TestClient) -> 
 class FakeDreamina:
     def __init__(self) -> None:
         self.submissions: list[dict] = []
+        self.image_submissions: list[dict] = []
         self.queries: list[str] = []
 
     def health(self) -> str:
@@ -195,6 +196,10 @@ class FakeDreamina:
     def submit_text_to_image(self, **input_value: object) -> dict:
         self.submissions.append(input_value)
         return {"gen_status": "querying", "submit_id": "submit-m3-1"}
+
+    def submit_image_to_image(self, **input_value: object) -> dict:
+        self.image_submissions.append(input_value)
+        return {"gen_status": "querying", "submit_id": "submit-m3-image-1"}
 
     def query_result(self, submit_id: str) -> dict:
         self.queries.append(submit_id)
@@ -254,6 +259,112 @@ def test_dreamina_requires_credit_confirmation_and_tracks_async_result(
     assert completed.json()["status"] == "succeeded"
     assert completed.json()["outputAssetIds"][0].startswith("asset_")
     assert fake.queries == ["submit-m3-1"]
+
+
+def test_owned_asset_must_be_signature_valid_reviewed_and_is_used_by_image_to_image(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    product = seed_product(client)
+    plan = create_plan(client, product["id"])
+    fake = FakeDreamina()
+    service = StoreBrainService(default_database(), dreamina=fake)  # type: ignore[arg-type]
+    monkeypatch.setattr(plugin_api, "_service", lambda: service)
+    png_base64 = (
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+        "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+
+    mismatch = client.post(
+        "/api/plugins/ai-store-brain/assets/owned",
+        json={
+            "contentBase64": png_base64,
+            "mimeType": "image/jpeg",
+            "originalName": "not-jpeg.jpg",
+        },
+    )
+    assert mismatch.status_code == 400
+
+    imported = client.post(
+        "/api/plugins/ai-store-brain/assets/owned",
+        json={
+            "contentBase64": png_base64,
+            "mimeType": "image/png",
+            "originalName": "../本店茶室.png",
+        },
+    )
+    assert imported.status_code == 201
+    assert imported.json()["originalName"] == "本店茶室.png"
+    assert imported.json()["reviewStatus"] == "pending"
+    assert "relative" not in str(imported.json()).lower()
+
+    denied = client.post(
+        "/api/plugins/ai-store-brain/assets/dreamina",
+        json={
+            "aspectRatio": "1:1",
+            "count": 1,
+            "creditConfirmed": True,
+            "modelRef": "5.0",
+            "planId": plan["id"],
+            "prompt": "基于本店茶室实拍优化商品封面",
+            "referenceAssetIds": [imported.json()["id"]],
+        },
+    )
+    assert denied.status_code == 409
+    assert denied.json()["code"] == "CAPABILITY_NOT_ALLOWED"
+
+    reviewed = client.post(
+        f"/api/plugins/ai-store-brain/assets/owned/{imported.json()['id']}/decision",
+        json={"decision": "approve"},
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["reviewStatus"] == "approved"
+    listed = client.get("/api/plugins/ai-store-brain/assets/owned").json()
+    assert listed["items"] == [reviewed.json()]
+
+    created = client.post(
+        "/api/plugins/ai-store-brain/assets/dreamina",
+        json={
+            "aspectRatio": "1:1",
+            "count": 1,
+            "creditConfirmed": True,
+            "modelRef": "5.0",
+            "planId": plan["id"],
+            "prompt": "基于本店茶室实拍优化商品封面",
+            "referenceAssetIds": [imported.json()["id"]],
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["referenceAssetIds"] == [imported.json()["id"]]
+    assert fake.image_submissions[0]["model_ref"] == "5.0"
+    assert len(fake.image_submissions[0]["image_paths"]) == 1
+    assert fake.submissions == []
+
+
+def test_dreamina_image_to_image_is_help_first() -> None:
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str]) -> CommandResult:
+        calls.append(argv)
+        if argv[-2:] == ["image2image", "-h"]:
+            return CommandResult(0, "model_version: 4.7, 5.0, 5.0Pro", "")
+        return CommandResult(
+            0, json.dumps({"gen_status": "querying", "submit_id": "image-1"}), ""
+        )
+
+    adapter = DreaminaCliAdapter(executable="dreamina", runner=runner)
+    result = adapter.submit_image_to_image(
+        image_paths=["/tmp/owned.png"],
+        prompt="安全测试",
+        model_ref="5.0",
+        aspect_ratio="1:1",
+        count=1,
+    )
+
+    assert result["submit_id"] == "image-1"
+    assert calls[0] == ["dreamina", "image2image", "-h"]
+    assert calls[1][1] == "image2image"
+    assert "--images=/tmp/owned.png" in calls[1]
+    assert "--resolution_type=2k" in calls[1]
 
 
 def test_dreamina_adapter_is_help_first_and_rejects_ambiguous_submission() -> None:

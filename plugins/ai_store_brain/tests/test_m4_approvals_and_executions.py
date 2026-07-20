@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
+import pytest
 from fastapi.testclient import TestClient
 
-from plugins.ai_store_brain.domain.service import default_database
+from plugins.ai_store_brain.dashboard import plugin_api
+from plugins.ai_store_brain.domain.service import StoreBrainService, default_database
 
 from .test_m0_api import client, create_sync, snapshot_payload
 
@@ -381,3 +385,100 @@ def test_approval_fails_closed_when_synced_baseline_changed(client: TestClient) 
     )
     assert response.status_code == 409
     assert response.json()["code"] == "BASELINE_CONFLICT"
+
+
+def test_approved_schedule_is_leased_once_and_completes_only_after_verified_write(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    product = seed_product(client)
+    plan = title_plan_ready_for_approval(client, product)
+    approval = client.post(
+        f"/api/plugins/ai-store-brain/plans/{plan['id']}/submit"
+    ).json()
+    clock_value = {"now": datetime.now(UTC)}
+    service = StoreBrainService(
+        default_database(), clock=lambda: clock_value["now"]
+    )
+    monkeypatch.setattr(plugin_api, "_service", lambda: service)
+    execute_at = clock_value["now"] + timedelta(minutes=2)
+
+    scheduled_response = client.post(
+        f"/api/plugins/ai-store-brain/approvals/{approval['id']}/schedule",
+        json={
+            "confirmed": True,
+            "executeAt": execute_at.isoformat(),
+            "expectedPlanFingerprint": plan["baseline"]["fingerprint"],
+            "note": "已核对测试商品，预约单字段标题执行",
+        },
+    )
+    assert scheduled_response.status_code == 201, scheduled_response.text
+    scheduled = scheduled_response.json()
+    assert scheduled["status"] == "pending"
+    assert client.get(
+        f"/api/plugins/ai-store-brain/approvals/{approval['id']}"
+    ).json()["status"] == "approved"
+
+    early = client.post(
+        "/api/plugins/ai-store-brain/scheduled-executions/claim"
+    ).json()
+    assert early["item"] is None
+    assert early["nextDueAt"] == scheduled["executeAt"]
+
+    clock_value["now"] = execute_at + timedelta(seconds=1)
+    repeated = client.post(
+        f"/api/plugins/ai-store-brain/approvals/{approval['id']}/schedule",
+        json={
+            "confirmed": True,
+            "executeAt": execute_at.isoformat(),
+            "expectedPlanFingerprint": plan["baseline"]["fingerprint"],
+        },
+    )
+    assert repeated.status_code == 201
+    assert repeated.json()["id"] == scheduled["id"]
+    claimed = client.post(
+        "/api/plugins/ai-store-brain/scheduled-executions/claim"
+    ).json()
+    assert claimed["item"]["status"] == "executing"
+    execution = claimed["preparedExecution"]
+    authorization = execution["authorization"]
+
+    assert client.post(
+        f"/api/plugins/ai-store-brain/executions/{execution['id']}/authorize",
+        json=authorization_payload(authorization),
+    ).status_code == 200
+    result = {
+        "baselineFingerprint": plan["baseline"]["fingerprint"],
+        "executionId": execution["id"],
+        "fieldResults": [
+            {
+                "errorCode": None,
+                "field": "title",
+                "status": "succeeded",
+                "verifiedAt": clock_value["now"].isoformat(),
+            }
+        ],
+        "idempotencyKey": authorization["idempotencyKey"],
+        "postWriteContent": {
+            **product["content"],
+            "title": "杭州双人功夫茶体验",
+        },
+        "preWriteContent": product["content"],
+    }
+    assert client.post(
+        f"/api/plugins/ai-store-brain/executions/{execution['id']}/verify",
+        json={"authorizationToken": authorization["token"], "result": result},
+    ).json()["status"] == "succeeded"
+    completed = client.post(
+        f"/api/plugins/ai-store-brain/scheduled-executions/{scheduled['id']}/complete",
+        json={
+            "executionId": execution["id"],
+            "succeeded": True,
+        },
+    )
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["item"]["status"] == "succeeded"
+    assert completed.json()["nextDueAt"] is None
+    listed = client.get(
+        "/api/plugins/ai-store-brain/scheduled-executions"
+    ).json()
+    assert listed["items"][0]["status"] == "succeeded"

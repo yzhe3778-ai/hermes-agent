@@ -398,6 +398,46 @@ ALTER TABLE store_experiments
 ADD COLUMN target_direction TEXT NOT NULL DEFAULT 'increase';
 """
 
+MIGRATION_8 = """
+CREATE TABLE owned_assets (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL CHECK(mime_type IN ('image/jpeg', 'image/png', 'image/webp')),
+    byte_size INTEGER NOT NULL CHECK(byte_size > 0),
+    relative_path TEXT NOT NULL,
+    review_status TEXT NOT NULL CHECK(review_status IN ('pending', 'approved', 'rejected')),
+    created_at TEXT NOT NULL,
+    reviewed_at TEXT,
+    UNIQUE(workspace_id, sha256)
+);
+CREATE INDEX owned_assets_workspace_created_idx
+ON owned_assets(workspace_id, created_at DESC);
+
+ALTER TABLE generated_asset_tasks
+ADD COLUMN reference_asset_ids_json TEXT NOT NULL DEFAULT '[]';
+"""
+
+MIGRATION_9 = """
+CREATE TABLE scheduled_executions (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    approval_id TEXT NOT NULL REFERENCES approvals(id) ON DELETE RESTRICT,
+    plan_id TEXT NOT NULL REFERENCES optimization_plans(id) ON DELETE RESTRICT,
+    execute_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending', 'executing', 'succeeded', 'failed', 'cancelled')),
+    lease_expires_at TEXT,
+    execution_id TEXT REFERENCES plan_executions(id) ON DELETE RESTRICT,
+    error_code TEXT,
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    UNIQUE(workspace_id, approval_id)
+);
+CREATE INDEX scheduled_executions_due_idx
+ON scheduled_executions(workspace_id, status, execute_at);
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -406,6 +446,8 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (5, MIGRATION_5),
     (6, MIGRATION_6),
     (7, MIGRATION_7),
+    (8, MIGRATION_8),
+    (9, MIGRATION_9),
 )
 
 

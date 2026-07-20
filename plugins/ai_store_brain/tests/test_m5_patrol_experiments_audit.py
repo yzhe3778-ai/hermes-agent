@@ -127,6 +127,21 @@ def test_patrol_maps_to_hermes_cron_is_idempotent_and_never_writes_platform(
     assert run.status_code == 201
     assert run.json()["status"] == "succeeded"
     assert run.json()["diagnosesCreated"] > 0
+    report = client.get(
+        f"/api/plugins/ai-store-brain/reports/{run.json()['id']}"
+    )
+    assert report.status_code == 200
+    assert report.json()["runId"] == run.json()["id"]
+    assert report.json()["dataAsOf"] == "2026-07-20T00:00:00Z"
+    assert report.json()["metricCompleteness"] == {
+        "authorizedProductCount": 0,
+        "totalProductCount": 1,
+    }
+    assert report.json()["range"] is None
+    assert 0 < len(report.json()["priorities"]) <= 3
+    assert "cookie" not in str(report.json()).lower()
+    assert "token" not in str(report.json()).lower()
+    assert "dom" not in str(report.json()).lower()
 
     with default_database().transaction() as conn:
         conn.execute(
@@ -142,6 +157,10 @@ def test_patrol_maps_to_hermes_cron_is_idempotent_and_never_writes_platform(
     )
     assert repeated.status_code == 201
     assert repeated.json()["id"] == "patrol_run_active"
+    incomplete_report = client.get(
+        "/api/plugins/ai-store-brain/reports/patrol_run_active"
+    )
+    assert incomplete_report.status_code == 409
     cursor_page = client.get(
         "/api/plugins/ai-store-brain/runs",
         params={

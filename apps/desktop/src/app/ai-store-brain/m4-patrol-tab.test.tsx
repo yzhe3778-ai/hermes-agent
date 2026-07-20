@@ -92,7 +92,9 @@ describe('巡店与审批页', () => {
     const platformResult = {
       baselineFingerprint: plan.baseline.fingerprint,
       executionId: 'execution-1',
-      fieldResults: [{ errorCode: null, field: 'title' as const, status: 'succeeded' as const, verifiedAt: capturedAt }],
+      fieldResults: [
+        { errorCode: null, field: 'title' as const, status: 'succeeded' as const, verifiedAt: capturedAt }
+      ],
       idempotencyKey: authorization.idempotencyKey,
       postWriteContent: { ...content, title: '杭州双人功夫茶体验' },
       preWriteContent: content
@@ -122,13 +124,7 @@ describe('巡店与审批页', () => {
 
     const sessionBridge = { executeApprovedPlan: vi.fn(async () => platformResult) }
 
-    render(
-      <PatrolApprovalTab
-        client={client as never}
-        products={[product]}
-        sessionBridge={sessionBridge as never}
-      />
-    )
+    render(<PatrolApprovalTab client={client as never} products={[product]} sessionBridge={sessionBridge as never} />)
 
     await screen.findByText('双人下午茶')
     const approveButton = screen.getByRole('button', { name: '批准并执行' })
@@ -147,5 +143,51 @@ describe('巡店与审批页', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '创建回滚审批' }))
     await waitFor(() => expect(client.createRollback).toHaveBeenCalledWith('execution-1'))
+  })
+
+  it('人工确认后可预约执行，并展示到点失败不自动重试的说明', async () => {
+    const scheduled = {
+      approvalId: approval.id,
+      completedAt: null,
+      createdAt: capturedAt,
+      errorCode: null,
+      executeAt: '2026-07-20T10:00:00Z',
+      executionId: null,
+      id: 'scheduled-1',
+      planId: plan.id,
+      status: 'pending' as const
+    }
+
+    const client = {
+      getOptimizationPlan: vi.fn(async () => plan),
+      getPatrolSchedule: vi.fn(async () => null),
+      listApprovals: vi.fn(async () => ({ items: [approval], nextCursor: null })),
+      listAuditEvents: vi.fn(async () => ({ items: [], nextCursor: null })),
+      listExperiments: vi.fn(async () => ({ items: [], nextCursor: null })),
+      listScheduledExecutions: vi.fn(async () => ({ items: [], nextCursor: null }))
+    }
+
+    const sessionBridge = {
+      scheduleApprovedPlan: vi.fn(async () => scheduled)
+    }
+
+    render(<PatrolApprovalTab client={client as never} products={[product]} sessionBridge={sessionBridge as never} />)
+
+    await screen.findByText('双人下午茶')
+    fireEvent.click(screen.getByRole('checkbox', { name: /我已核对字段 Diff/ }))
+    fireEvent.change(screen.getByLabelText(`预约执行时间 ${approval.id}`), {
+      target: { value: '2026-07-20T18:00' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '批准并预约' }))
+
+    expect(await screen.findByTestId('scheduled-executions')).toBeTruthy()
+    expect(screen.getByText(/失败即停止/)).toBeTruthy()
+    expect(sessionBridge.scheduleApprovedPlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        approvalId: approval.id,
+        confirmed: true,
+        expectedPlanFingerprint: plan.baseline.fingerprint
+      })
+    )
   })
 })

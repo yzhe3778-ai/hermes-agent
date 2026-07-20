@@ -102,8 +102,16 @@ describe('DesktopStoreBrainClient', () => {
       referenceAssetIds: []
     })
     await client.getAssetTask('asset/a?')
+    await client.importOwnedAsset({
+      contentBase64: 'aGVsbG8=',
+      mimeType: 'image/png',
+      originalName: '本店素材.png'
+    })
+    await client.listOwnedAssets({ limit: 20 })
+    await client.reviewOwnedAsset('owned/a?', 'approve')
     await client.requestApproval('plan/a?')
     await client.listApprovals({ limit: 20 })
+    await client.listScheduledExecutions({ limit: 20 })
     await client.getApproval('approval/a?')
     await client.approveApproval('approval/a?', {
       confirmed: true,
@@ -145,6 +153,7 @@ describe('DesktopStoreBrainClient', () => {
     await client.deletePatrolSchedule('store/b?')
     await client.startPatrol('store/a?')
     await client.listPatrolRuns('schedule/a?', { limit: 20 })
+    await client.getPatrolReport('run/a?')
     await client.startExperiment('plan/a?')
     await client.completeExperiment('experiment/a?', { decision: 'keep', note: '继续观察' })
     await client.listExperiments('product/a?', { limit: 20 })
@@ -152,7 +161,7 @@ describe('DesktopStoreBrainClient', () => {
     await client.getOverview('store-1', range)
 
     const requests = api.mock.calls.map(([request]) => request)
-    expect(requests).toHaveLength(45)
+    expect(requests).toHaveLength(50)
 
     for (const request of requests) {
       expect(request.path.startsWith('/api/plugins/ai-store-brain/')).toBe(true)

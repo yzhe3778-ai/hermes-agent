@@ -1,10 +1,12 @@
 import type {
   Approval,
   OptimizationPlan,
+  PatrolReport,
   PatrolRun,
   PatrolSchedule,
   PlanExecution,
   ProductSummary,
+  ScheduledPlanExecution,
   StoreBrainAuditEvent,
   StoreBrainSessionBridge,
   StoreExperiment
@@ -20,11 +22,62 @@ import { Input } from '@/components/ui/input'
 import type { StoreBrainM0Client } from './client'
 
 function renderValue(value: unknown): string {
-  if (Array.isArray(value)) {return value.join('、') || '空'}
+  if (Array.isArray(value)) {
+    return value.join('、') || '空'
+  }
 
-  if (value === null || value === undefined) {return '未设置'}
+  if (value === null || value === undefined) {
+    return '未设置'
+  }
 
   return String(value)
+}
+
+function formatFen(value: null | number): string {
+  return value === null ? '未授权' : `¥${(value / 100).toFixed(2)}`
+}
+
+function defaultScheduledLocalValue(): string {
+  const value = new Date(Date.now() + 15 * 60 * 1_000)
+  value.setSeconds(0, 0)
+
+  return new Date(value.getTime() - value.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
+
+export function patrolReportMarkdown(report: PatrolReport): string {
+  const range = report.range
+    ? `${report.range.from} 至 ${report.range.to}（${report.range.timezone}）`
+    : '经营指标未授权'
+
+  const priorities =
+    report.priorities.length > 0
+      ? report.priorities
+          .map(
+            (item, index) =>
+              `${index + 1}. ${item.productTitle} / ${item.dimension}（${item.opportunityScore} 分）：${item.recommendation}`
+          )
+          .join('\n')
+      : '暂无可执行优先建议'
+
+  return [
+    '# AI 店脑巡店报告',
+    '',
+    `- 报告 ID：${report.id}`,
+    `- 数据截止：${report.dataAsOf}`,
+    `- 指标区间：${range}`,
+    `- 指标覆盖：${report.metricCompleteness.authorizedProductCount}/${report.metricCompleteness.totalProductCount} 个商品`,
+    `- 在售商品：${report.summary.activeProducts}/${report.summary.totalProducts}`,
+    `- 营业额：${formatFen(report.summary.grossMerchandiseValueFen)}`,
+    `- 订单：${report.summary.orders ?? '未授权'}`,
+    `- 客单价：${formatFen(report.summary.unitPriceFen)}`,
+    `- 转化率：${report.summary.conversionRate === null ? '未授权' : `${(report.summary.conversionRate * 100).toFixed(2)}%`}`,
+    '',
+    '## 本轮优先事项',
+    '',
+    priorities,
+    '',
+    '> 指标为授权后台聚合值；建议仅用于人工决策，不代表因果提升。'
+  ].join('\n')
 }
 
 export function PatrolApprovalTab({
@@ -43,11 +96,14 @@ export function PatrolApprovalTab({
   const [executions, setExecutions] = useState<Record<string, PlanExecution>>({})
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [plans, setPlans] = useState<Record<string, OptimizationPlan>>({})
+  const [report, setReport] = useState<null | PatrolReport>(null)
   const [auditEvents, setAuditEvents] = useState<StoreBrainAuditEvent[]>([])
   const [cronExpression, setCronExpression] = useState('0 9 * * *')
   const [experiments, setExperiments] = useState<StoreExperiment[]>([])
   const [runs, setRuns] = useState<PatrolRun[]>([])
   const [schedule, setSchedule] = useState<null | PatrolSchedule>(null)
+  const [scheduledExecutions, setScheduledExecutions] = useState<ScheduledPlanExecution[]>([])
+  const [scheduledTimes, setScheduledTimes] = useState<Record<string, string>>({})
   const storeId = products[0]?.storeId ?? ''
 
   const loadApprovals = useCallback(async () => {
@@ -62,12 +118,16 @@ export function PatrolApprovalTab({
   }, [client])
 
   const loadOperations = useCallback(async () => {
-    if (!storeId) {return}
+    if (!storeId) {
+      return
+    }
+
     const nextSchedule = await client.getPatrolSchedule(storeId)
 
-    const [auditPage, experimentPages] = await Promise.all([
+    const [auditPage, experimentPages, scheduledPage] = await Promise.all([
       client.listAuditEvents({ limit: 100 }),
-      Promise.all(products.map(product => client.listExperiments(product.id, { limit: 20 })))
+      Promise.all(products.map(product => client.listExperiments(product.id, { limit: 20 }))),
+      client.listScheduledExecutions({ limit: 100 })
     ])
 
     setSchedule(nextSchedule)
@@ -80,15 +140,20 @@ export function PatrolApprovalTab({
 
     setAuditEvents(auditPage.items)
     setExperiments(experimentPages.flatMap(page => page.items))
+    setScheduledExecutions(scheduledPage.items)
   }, [client, products, storeId])
 
   useEffect(() => {
     let cancelled = false
     void loadApprovals().catch(caught => {
-      if (!cancelled) {setError(caught instanceof Error ? caught.message : '审批队列加载失败。')}
+      if (!cancelled) {
+        setError(caught instanceof Error ? caught.message : '审批队列加载失败。')
+      }
     })
     void loadOperations().catch(caught => {
-      if (!cancelled) {setError(caught instanceof Error ? caught.message : '运行记录加载失败。')}
+      if (!cancelled) {
+        setError(caught instanceof Error ? caught.message : '运行记录加载失败。')
+      }
     })
 
     return () => {
@@ -97,7 +162,10 @@ export function PatrolApprovalTab({
   }, [loadApprovals, loadOperations])
 
   async function saveSchedule() {
-    if (!storeId || busyId) {return}
+    if (!storeId || busyId) {
+      return
+    }
+
     setBusyId('schedule')
     setError(null)
 
@@ -117,13 +185,17 @@ export function PatrolApprovalTab({
   }
 
   async function toggleSchedule() {
-    if (!storeId || busyId) {return}
+    if (!storeId || busyId) {
+      return
+    }
+
     setBusyId('schedule')
     setError(null)
 
     try {
       const saved = await client.updatePatrolSchedule(storeId, {
-        cronExpression: schedule?.cronExpression === 'manual' ? cronExpression : schedule?.cronExpression ?? cronExpression,
+        cronExpression:
+          schedule?.cronExpression === 'manual' ? cronExpression : (schedule?.cronExpression ?? cronExpression),
         enabled: !(schedule?.enabled ?? false),
         timezone: schedule?.timezone ?? 'Asia/Shanghai'
       })
@@ -137,12 +209,7 @@ export function PatrolApprovalTab({
   }
 
   async function deleteSchedule() {
-    if (
-      !storeId ||
-      !schedule ||
-      busyId ||
-      !window.confirm('删除 Hermes Cron 巡店计划？历史运行和审计会保留。')
-    ) {
+    if (!storeId || !schedule || busyId || !window.confirm('删除 Hermes Cron 巡店计划？历史运行和审计会保留。')) {
       return
     }
 
@@ -161,17 +228,26 @@ export function PatrolApprovalTab({
   }
 
   async function startPatrol() {
-    if (!storeId || busyId) {return}
+    if (!storeId || busyId) {
+      return
+    }
+
     setBusyId('patrol')
     setError(null)
 
     try {
       const status = await sessionBridge.verify()
 
-      if (status.state !== 'connected') {throw new Error(status.statusMessage)}
+      if (status.state !== 'connected') {
+        throw new Error(status.statusMessage)
+      }
+
       const snapshot = await sessionBridge.readSnapshot()
 
-      if (snapshot.selectedStoreId !== storeId) {throw new Error('当前登录门店与 AI 店脑工作区不一致。')}
+      if (snapshot.selectedStoreId !== storeId) {
+        throw new Error('当前登录门店与 AI 店脑工作区不一致。')
+      }
+
       const to = new Date()
       const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1_000)
 
@@ -192,8 +268,54 @@ export function PatrolApprovalTab({
     }
   }
 
+  async function viewReport(run: PatrolRun) {
+    if (busyId) {
+      return
+    }
+
+    setBusyId(run.id)
+    setError(null)
+
+    try {
+      setReport(await client.getPatrolReport(run.id))
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '巡店报告加载失败。')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  async function copyReport() {
+    if (!report) {
+      return
+    }
+
+    try {
+      await navigator.clipboard.writeText(patrolReportMarkdown(report))
+    } catch {
+      setError('复制失败，请使用导出报告。')
+    }
+  }
+
+  function exportReport() {
+    if (!report) {
+      return
+    }
+
+    const payload = patrolReportMarkdown(report)
+    const url = URL.createObjectURL(new Blob([payload], { type: 'text/markdown;charset=utf-8' }))
+    const anchor = document.createElement('a')
+    anchor.download = `${report.id}.md`
+    anchor.href = url
+    anchor.click()
+    URL.revokeObjectURL(url)
+  }
+
   async function startExperiment(execution: PlanExecution) {
-    if (busyId) {return}
+    if (busyId) {
+      return
+    }
+
     setBusyId(execution.id)
     setError(null)
 
@@ -207,13 +329,13 @@ export function PatrolApprovalTab({
     }
   }
 
-  async function reviewExperiment(
-    experiment: StoreExperiment,
-    decision: 'keep' | 'rerun' | 'rollback'
-  ) {
+  async function reviewExperiment(experiment: StoreExperiment, decision: 'keep' | 'rerun' | 'rollback') {
     const note = notes[experiment.id]?.trim()
 
-    if (!note || busyId) {return}
+    if (!note || busyId) {
+      return
+    }
+
     setBusyId(experiment.id)
     setError(null)
 
@@ -221,7 +343,10 @@ export function PatrolApprovalTab({
       const completed = await client.completeExperiment(experiment.id, { decision, note })
       setExperiments(current => current.map(item => (item.id === experiment.id ? completed : item)))
 
-      if (decision === 'rollback') {await loadApprovals()}
+      if (decision === 'rollback') {
+        await loadApprovals()
+      }
+
       await loadOperations()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : '实验复盘失败。')
@@ -243,7 +368,10 @@ export function PatrolApprovalTab({
   async function approveAndExecute(approval: Approval) {
     const plan = plans[approval.planId]
 
-    if (!plan || !confirmed[approval.id] || busyId) {return}
+    if (!plan || !confirmed[approval.id] || busyId) {
+      return
+    }
+
     setBusyId(approval.id)
     setError(null)
 
@@ -269,11 +397,54 @@ export function PatrolApprovalTab({
     }
   }
 
+  async function approveAndSchedule(approval: Approval) {
+    const plan = plans[approval.planId]
+    const localValue = scheduledTimes[approval.id]
+
+    if (!plan || !confirmed[approval.id] || !localValue || busyId) {
+      return
+    }
+
+    setBusyId(approval.id)
+    setError(null)
+
+    try {
+      const executeAt = new Date(localValue)
+
+      if (Number.isNaN(executeAt.getTime())) {
+        throw new Error('请选择有效的预约执行时间。')
+      }
+
+      const scheduled = await sessionBridge.scheduleApprovedPlan({
+        approvalId: approval.id,
+        confirmed: true,
+        executeAt: executeAt.toISOString(),
+        expectedPlanFingerprint: plan.baseline.fingerprint,
+        ...(notes[approval.id]?.trim() ? { note: notes[approval.id].trim() } : {})
+      })
+
+      setScheduledExecutions(current => [scheduled, ...current.filter(item => item.id !== scheduled.id)])
+      setApprovals(current =>
+        current.map(item =>
+          item.id === approval.id ? { ...item, approvedAt: new Date().toISOString(), status: 'approved' } : item
+        )
+      )
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '批准并预约未完成。')
+      await loadApprovals().catch(() => undefined)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   async function reject(approval: Approval) {
     const plan = plans[approval.planId]
     const note = notes[approval.id]?.trim()
 
-    if (!plan || !note || busyId) {return}
+    if (!plan || !note || busyId) {
+      return
+    }
+
     setBusyId(approval.id)
     setError(null)
 
@@ -295,7 +466,10 @@ export function PatrolApprovalTab({
     const plan = plans[approval.planId]
     const note = notes[approval.id]?.trim()
 
-    if (!plan || !note || busyId) {return}
+    if (!plan || !note || busyId) {
+      return
+    }
+
     setBusyId(approval.id)
     setError(null)
 
@@ -314,7 +488,10 @@ export function PatrolApprovalTab({
   }
 
   async function rollback(execution: PlanExecution) {
-    if (busyId) {return}
+    if (busyId) {
+      return
+    }
+
     setBusyId(execution.id)
     setError(null)
 
@@ -329,7 +506,10 @@ export function PatrolApprovalTab({
   }
 
   async function retryFailed(execution: PlanExecution) {
-    if (busyId) {return}
+    if (busyId) {
+      return
+    }
+
     setBusyId(execution.id)
     setError(null)
 
@@ -347,21 +527,27 @@ export function PatrolApprovalTab({
     const plan = plans[execution.planId]
     const product = products.find(item => item.id === plan?.productId)
 
-    if (!plan || !product || busyId) {return}
+    if (!plan || !product || busyId) {
+      return
+    }
+
     setBusyId(execution.id)
     setError(null)
 
     try {
       const status = await sessionBridge.verify()
 
-      if (status.state !== 'connected') {throw new Error(status.statusMessage)}
+      if (status.state !== 'connected') {
+        throw new Error(status.statusMessage)
+      }
+
       const snapshot = await sessionBridge.readSnapshot()
 
-      const platformProduct = snapshot.products.find(
-        item => item.platformProductId === product.platformProductId
-      )
+      const platformProduct = snapshot.products.find(item => item.platformProductId === product.platformProductId)
 
-      if (!platformProduct) {throw new Error('当前门店重读结果中没有找到该商品。')}
+      if (!platformProduct) {
+        throw new Error('当前门店重读结果中没有找到该商品。')
+      }
 
       const verified = await client.verifyManualExecution(execution.id, {
         content: platformProduct.content,
@@ -393,29 +579,152 @@ export function PatrolApprovalTab({
           <div>
             <h2 className="text-sm font-semibold">巡店计划</h2>
             <p className="mt-1 text-xs text-(--ui-text-tertiary)">
-              映射 Hermes Cron {schedule?.cronJobId ? `· Job ${schedule.cronJobId}` : '· 尚未创建'}；到期任务只允许同步后分析、生成草稿和提醒。
+              映射 Hermes Cron {schedule?.cronJobId ? `· Job ${schedule.cronJobId}` : '· 尚未创建'}
+              ；到期任务只允许同步后分析、生成草稿和提醒。
             </p>
           </div>
           <div className="flex gap-2">
-            <Button disabled={busyId !== null} onClick={() => void startPatrol()} size="sm"><Codicon name="run" />立即巡店</Button>
-            {schedule && <Button disabled={busyId !== null} onClick={() => void toggleSchedule()} size="sm" variant="outline">{schedule.enabled ? '暂停计划' : '恢复计划'}</Button>}
-            {schedule && <Button disabled={busyId !== null} onClick={() => void deleteSchedule()} size="sm" variant="outline">删除计划</Button>}
+            <Button disabled={busyId !== null} onClick={() => void startPatrol()} size="sm">
+              <Codicon name="run" />
+              立即巡店
+            </Button>
+            {schedule && (
+              <Button disabled={busyId !== null} onClick={() => void toggleSchedule()} size="sm" variant="outline">
+                {schedule.enabled ? '暂停计划' : '恢复计划'}
+              </Button>
+            )}
+            {schedule && (
+              <Button disabled={busyId !== null} onClick={() => void deleteSchedule()} size="sm" variant="outline">
+                删除计划
+              </Button>
+            )}
           </div>
         </div>
         <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_auto]">
-          <Input aria-label="巡店 Cron 表达式" onChange={event => setCronExpression(event.target.value)} placeholder="0 9 * * *" value={cronExpression} />
-          <Button disabled={!cronExpression.trim() || busyId !== null} onClick={() => void saveSchedule()} size="sm" variant="outline"><Codicon name="save" />保存巡店计划</Button>
+          <Input
+            aria-label="巡店 Cron 表达式"
+            onChange={event => setCronExpression(event.target.value)}
+            placeholder="0 9 * * *"
+            value={cronExpression}
+          />
+          <Button
+            disabled={!cronExpression.trim() || busyId !== null}
+            onClick={() => void saveSchedule()}
+            size="sm"
+            variant="outline"
+          >
+            <Codicon name="save" />
+            保存巡店计划
+          </Button>
         </div>
-        <p className="mt-2 text-xs text-(--ui-text-tertiary)">时区：Asia/Shanghai · 自动动作：验证新鲜度、诊断、草稿、提醒；禁止自动批准或写平台。</p>
-        {schedule && <p className="mt-2 text-xs text-(--ui-text-tertiary)">下次运行：{schedule.nextRunAt ? new Date(schedule.nextRunAt).toLocaleString('zh-CN') : '已暂停'} · 上次运行：{schedule.lastRunAt ? new Date(schedule.lastRunAt).toLocaleString('zh-CN') : '尚未运行'}</p>}
+        <p className="mt-2 text-xs text-(--ui-text-tertiary)">
+          时区：Asia/Shanghai · 自动动作：验证新鲜度、诊断、草稿、提醒；禁止自动批准或写平台。
+        </p>
+        {schedule && (
+          <p className="mt-2 text-xs text-(--ui-text-tertiary)">
+            下次运行：{schedule.nextRunAt ? new Date(schedule.nextRunAt).toLocaleString('zh-CN') : '已暂停'} ·
+            上次运行：{schedule.lastRunAt ? new Date(schedule.lastRunAt).toLocaleString('zh-CN') : '尚未运行'}
+          </p>
+        )}
       </section>
 
       {runs.length > 0 && (
         <section className="rounded-xl border bg-background p-5">
           <h2 className="text-sm font-semibold">巡店运行记录</h2>
           <div className="mt-3 grid gap-2">
-            {runs.map(run => <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm" key={run.id}><span>{run.id}</span><span className="text-(--ui-text-tertiary)">{run.status} · 诊断 {run.diagnosesCreated} 条</span></div>)}
+            {runs.map(run => (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm"
+                key={run.id}
+              >
+                <span>{run.id}</span>
+                <div className="flex items-center gap-2">
+                  <span className="text-(--ui-text-tertiary)">
+                    {run.status} · 诊断 {run.diagnosesCreated} 条
+                  </span>
+                  <Button
+                    disabled={busyId !== null || ['queued', 'running'].includes(run.status)}
+                    onClick={() => void viewReport(run)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    查看报告
+                  </Button>
+                </div>
+              </div>
+            ))}
           </div>
+        </section>
+      )}
+
+      {report && (
+        <section className="rounded-xl border bg-background p-5" data-testid="patrol-report">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold">巡店报告</h2>
+              <p className="mt-1 text-xs text-(--ui-text-tertiary)">
+                数据截止 {new Date(report.dataAsOf).toLocaleString('zh-CN')} · 指标覆盖{' '}
+                {report.metricCompleteness.authorizedProductCount}/{report.metricCompleteness.totalProductCount} 个商品
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <Button onClick={() => void copyReport()} size="sm" variant="outline">
+                <Codicon name="copy" />
+                复制报告
+              </Button>
+              <Button onClick={exportReport} size="sm" variant="outline">
+                <Codicon name="export" />
+                导出报告
+              </Button>
+            </div>
+          </div>
+          <div className="mt-4 grid gap-2 sm:grid-cols-4">
+            <div className="rounded-lg bg-muted/35 p-3">
+              <p className="text-xs text-(--ui-text-tertiary)">营业额</p>
+              <p className="mt-1 text-sm font-semibold">{formatFen(report.summary.grossMerchandiseValueFen)}</p>
+            </div>
+            <div className="rounded-lg bg-muted/35 p-3">
+              <p className="text-xs text-(--ui-text-tertiary)">订单</p>
+              <p className="mt-1 text-sm font-semibold">{report.summary.orders ?? '未授权'}</p>
+            </div>
+            <div className="rounded-lg bg-muted/35 p-3">
+              <p className="text-xs text-(--ui-text-tertiary)">客单价</p>
+              <p className="mt-1 text-sm font-semibold">{formatFen(report.summary.unitPriceFen)}</p>
+            </div>
+            <div className="rounded-lg bg-muted/35 p-3">
+              <p className="text-xs text-(--ui-text-tertiary)">转化率</p>
+              <p className="mt-1 text-sm font-semibold">
+                {report.summary.conversionRate === null
+                  ? '未授权'
+                  : `${(report.summary.conversionRate * 100).toFixed(2)}%`}
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 grid gap-2">
+            <h3 className="text-xs font-semibold">本轮最多先做 3 件事</h3>
+            {report.priorities.map((priority, index) => (
+              <div className="rounded-lg border p-3 text-sm" key={`${priority.productId}-${priority.dimension}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium">
+                    {index + 1}. {priority.productTitle} · {priority.dimension}
+                  </span>
+                  <Badge variant="outline">{priority.opportunityScore} 分</Badge>
+                </div>
+                <p className="mt-1 text-xs text-(--ui-text-secondary)">{priority.recommendation}</p>
+                <p className="mt-1 text-xs text-(--ui-text-tertiary)">
+                  证据 {priority.evidenceIds.length} 条 · {priority.severity}
+                </p>
+              </div>
+            ))}
+            {report.priorities.length === 0 && <p className="text-sm text-(--ui-text-tertiary)">暂无可执行优先建议</p>}
+          </div>
+          <p className="mt-4 text-xs text-(--ui-text-tertiary)">
+            指标区间：
+            {report.range
+              ? `${new Date(report.range.from).toLocaleDateString('zh-CN')} 至 ${new Date(report.range.to).toLocaleDateString('zh-CN')}（${report.range.timezone}）`
+              : '经营指标未授权'}
+            。建议用于人工决策，不宣称因果提升。
+          </p>
         </section>
       )}
 
@@ -429,28 +738,40 @@ export function PatrolApprovalTab({
             const plan = plans[approval.planId]
             const product = products.find(item => item.id === plan?.productId)
 
-            if (!plan) {return null}
+            if (!plan) {
+              return null
+            }
 
             return (
               <article className="rounded-xl border p-4" key={approval.id}>
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <p className="text-sm font-semibold">{product?.content.title ?? plan.productId}</p>
-                    <p className="mt-1 text-xs text-(--ui-text-tertiary)">审批 {approval.id} · 到期 {new Date(approval.expiresAt).toLocaleString('zh-CN')}</p>
+                    <p className="mt-1 text-xs text-(--ui-text-tertiary)">
+                      审批 {approval.id} · 到期 {new Date(approval.expiresAt).toLocaleString('zh-CN')}
+                    </p>
                   </div>
                   <Badge>低风险单字段</Badge>
                 </div>
                 <div className="mt-3 grid gap-2">
                   {plan.changes.map(change => (
-                    <div className="grid gap-1 rounded-lg bg-muted/35 p-3 text-sm sm:grid-cols-[6rem_1fr]" key={change.field}>
+                    <div
+                      className="grid gap-1 rounded-lg bg-muted/35 p-3 text-sm sm:grid-cols-[6rem_1fr]"
+                      key={change.field}
+                    >
                       <span className="text-(--ui-text-tertiary)">{change.field}</span>
-                      <span>{renderValue(plan.baseline.content[change.field === 'title' ? 'title' : 'description'])} → {renderValue(change.proposedValue)}</span>
+                      <span>
+                        {renderValue(plan.baseline.content[change.field === 'title' ? 'title' : 'description'])} →{' '}
+                        {renderValue(change.proposedValue)}
+                      </span>
                     </div>
                   ))}
                 </div>
                 <div className="mt-3 rounded-lg border border-dashed p-3 text-xs text-(--ui-text-secondary)">
-                  目标：{plan.strategy.targetMetric}（{plan.strategy.expectedDirection}） · 建议实验 {plan.strategy.suggestedExperimentDays} 天<br />
-                  停止条件：{plan.strategy.stopCondition}<br />
+                  目标：{plan.strategy.targetMetric}（{plan.strategy.expectedDirection}） · 建议实验{' '}
+                  {plan.strategy.suggestedExperimentDays} 天<br />
+                  停止条件：{plan.strategy.stopCondition}
+                  <br />
                   回滚点：{plan.strategy.rollbackPoint}
                 </div>
                 <Input
@@ -466,19 +787,90 @@ export function PatrolApprovalTab({
                     onChange={event => setConfirmed(current => ({ ...current, [approval.id]: event.target.checked }))}
                     type="checkbox"
                   />
-                  我已核对字段 Diff、线上基线和风险，并确认批准后立即执行。
+                  我已核对字段 Diff、线上基线和风险，并确认批准后立即执行或按所选时间预约。
                 </label>
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <Button disabled={!confirmed[approval.id] || busyId !== null} onClick={() => void approveAndExecute(approval)} size="sm"><Codicon name="run-all" />批准并执行</Button>
-                  <Button disabled={!notes[approval.id]?.trim() || busyId !== null} onClick={() => void reject(approval)} size="sm" variant="outline"><Codicon name="close" />驳回</Button>
-                  <Button disabled={!notes[approval.id]?.trim() || busyId !== null} onClick={() => void requestRevision(approval)} size="sm" variant="outline"><Codicon name="edit" />请求修改</Button>
+                  <Button
+                    disabled={!confirmed[approval.id] || busyId !== null}
+                    onClick={() => void approveAndExecute(approval)}
+                    size="sm"
+                  >
+                    <Codicon name="run-all" />
+                    批准并执行
+                  </Button>
+                  <Input
+                    aria-label={`预约执行时间 ${approval.id}`}
+                    className="h-8 w-auto"
+                    min={defaultScheduledLocalValue()}
+                    onChange={event =>
+                      setScheduledTimes(current => ({ ...current, [approval.id]: event.target.value }))
+                    }
+                    type="datetime-local"
+                    value={scheduledTimes[approval.id] ?? ''}
+                  />
+                  <Button
+                    disabled={!confirmed[approval.id] || !scheduledTimes[approval.id] || busyId !== null}
+                    onClick={() => void approveAndSchedule(approval)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <Codicon name="clock" />
+                    批准并预约
+                  </Button>
+                  <Button
+                    disabled={!notes[approval.id]?.trim() || busyId !== null}
+                    onClick={() => void reject(approval)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <Codicon name="close" />
+                    驳回
+                  </Button>
+                  <Button
+                    disabled={!notes[approval.id]?.trim() || busyId !== null}
+                    onClick={() => void requestRevision(approval)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <Codicon name="edit" />
+                    请求修改
+                  </Button>
                 </div>
               </article>
             )
           })}
-          {pending.length === 0 && <div className="grid min-h-36 place-items-center rounded-xl border border-dashed text-sm text-(--ui-text-tertiary)">当前没有待审批方案</div>}
+          {pending.length === 0 && (
+            <div className="grid min-h-36 place-items-center rounded-xl border border-dashed text-sm text-(--ui-text-tertiary)">
+              当前没有待审批方案
+            </div>
+          )}
         </div>
       </section>
+
+      {scheduledExecutions.length > 0 && (
+        <section className="rounded-xl border bg-background p-5" data-testid="scheduled-executions">
+          <h2 className="text-sm font-semibold">预约执行</h2>
+          <p className="mt-1 text-xs text-(--ui-text-tertiary)">
+            到点由 Hermes Desktop 领取一次性授权；桌面端关闭时会在下次启动后处理。失败即停止，不自动反复写平台。
+          </p>
+          <div className="mt-3 grid gap-2">
+            {scheduledExecutions.map(item => (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm"
+                key={item.id}
+              >
+                <span>
+                  {new Date(item.executeAt).toLocaleString('zh-CN')} · {item.planId}
+                </span>
+                <span className="text-(--ui-text-tertiary)">
+                  {item.status}
+                  {item.errorCode ? ` · ${item.errorCode}` : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {Object.values(executions).length > 0 && (
         <section className="rounded-xl border bg-background p-5">
@@ -486,12 +878,61 @@ export function PatrolApprovalTab({
           <div className="mt-3 grid gap-3">
             {Object.values(executions).map(execution => (
               <article className="rounded-lg border p-3" key={execution.id}>
-                <div className="flex items-center justify-between gap-2"><span className="text-sm font-medium">{execution.id}</span><Badge variant="outline">{execution.status}</Badge></div>
-                <p className="mt-2 text-xs text-(--ui-text-tertiary)">{execution.fieldResults.map(item => `${item.field}: ${item.status}`).join(' · ')}</p>
-                {['succeeded', 'partial'].includes(execution.status) && <Button className="mt-3" disabled={busyId !== null} onClick={() => void rollback(execution)} size="sm" variant="outline"><Codicon name="discard" />创建回滚审批</Button>}
-                {['failed', 'partial', 'verification_unknown'].includes(execution.status) && <Button className="mt-3" disabled={busyId !== null} onClick={() => void retryFailed(execution)} size="sm" variant="outline"><Codicon name="debug-rerun" />重试失败字段</Button>}
-                {['failed', 'partial', 'verification_unknown'].includes(execution.status) && <Button className="ml-2 mt-3" disabled={busyId !== null} onClick={() => void verifyManualHandling(execution)} size="sm" variant="outline"><Codicon name="verified" />人工处理后重读</Button>}
-                {execution.status === 'succeeded' && <Button className="ml-2 mt-3" disabled={busyId !== null} onClick={() => void startExperiment(execution)} size="sm" variant="outline"><Codicon name="beaker" />开始效果实验</Button>}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium">{execution.id}</span>
+                  <Badge variant="outline">{execution.status}</Badge>
+                </div>
+                <p className="mt-2 text-xs text-(--ui-text-tertiary)">
+                  {execution.fieldResults.map(item => `${item.field}: ${item.status}`).join(' · ')}
+                </p>
+                {['succeeded', 'partial'].includes(execution.status) && (
+                  <Button
+                    className="mt-3"
+                    disabled={busyId !== null}
+                    onClick={() => void rollback(execution)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <Codicon name="discard" />
+                    创建回滚审批
+                  </Button>
+                )}
+                {['failed', 'partial', 'verification_unknown'].includes(execution.status) && (
+                  <Button
+                    className="mt-3"
+                    disabled={busyId !== null}
+                    onClick={() => void retryFailed(execution)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <Codicon name="debug-rerun" />
+                    重试失败字段
+                  </Button>
+                )}
+                {['failed', 'partial', 'verification_unknown'].includes(execution.status) && (
+                  <Button
+                    className="ml-2 mt-3"
+                    disabled={busyId !== null}
+                    onClick={() => void verifyManualHandling(execution)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <Codicon name="verified" />
+                    人工处理后重读
+                  </Button>
+                )}
+                {execution.status === 'succeeded' && (
+                  <Button
+                    className="ml-2 mt-3"
+                    disabled={busyId !== null}
+                    onClick={() => void startExperiment(execution)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <Codicon name="beaker" />
+                    开始效果实验
+                  </Button>
+                )}
               </article>
             ))}
           </div>
@@ -504,17 +945,54 @@ export function PatrolApprovalTab({
           <div className="mt-3 grid gap-2">
             {experiments.map(experiment => (
               <div className="rounded-lg border px-3 py-3 text-sm" key={experiment.id}>
-                <div className="flex flex-wrap items-center justify-between gap-2"><span>{experiment.metric} · {experiment.planId}</span><Badge variant="outline">{experiment.status}</Badge></div>
-                <p className="mt-2 text-xs text-(--ui-text-tertiary)">变量：{experiment.strategy.variables.join('、')} · 周期 {experiment.strategy.durationDays} 天 · 利润线 {(experiment.strategy.profitGuardRate * 100).toFixed(0)}%</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {experiment.metric} · {experiment.planId}
+                  </span>
+                  <Badge variant="outline">{experiment.status}</Badge>
+                </div>
+                <p className="mt-2 text-xs text-(--ui-text-tertiary)">
+                  变量：{experiment.strategy.variables.join('、')} · 周期 {experiment.strategy.durationDays} 天 · 利润线{' '}
+                  {(experiment.strategy.profitGuardRate * 100).toFixed(0)}%
+                </p>
                 <p className="mt-1 text-xs text-(--ui-text-tertiary)">停止条件：{experiment.strategy.stopCondition}</p>
-                {experiment.result && <p className="mt-2 text-xs text-(--ui-text-secondary)">{experiment.result.interpretation}</p>}
+                {experiment.result && (
+                  <p className="mt-2 text-xs text-(--ui-text-secondary)">{experiment.result.interpretation}</p>
+                )}
                 {experiment.status === 'running' && (
                   <>
-                    <Input aria-label={`实验复盘说明 ${experiment.id}`} className="mt-3" onChange={event => setNotes(current => ({ ...current, [experiment.id]: event.target.value }))} placeholder="填写观察结果和复盘说明" value={notes[experiment.id] ?? ''} />
+                    <Input
+                      aria-label={`实验复盘说明 ${experiment.id}`}
+                      className="mt-3"
+                      onChange={event => setNotes(current => ({ ...current, [experiment.id]: event.target.value }))}
+                      placeholder="填写观察结果和复盘说明"
+                      value={notes[experiment.id] ?? ''}
+                    />
                     <div className="mt-2 flex flex-wrap gap-2">
-                      <Button disabled={!notes[experiment.id]?.trim() || busyId !== null} onClick={() => void reviewExperiment(experiment, 'keep')} size="sm" variant="outline">保留方案</Button>
-                      <Button disabled={!notes[experiment.id]?.trim() || busyId !== null} onClick={() => void reviewExperiment(experiment, 'rerun')} size="sm" variant="outline">再实验</Button>
-                      <Button disabled={!notes[experiment.id]?.trim() || busyId !== null} onClick={() => void reviewExperiment(experiment, 'rollback')} size="sm" variant="outline">转回滚审批</Button>
+                      <Button
+                        disabled={!notes[experiment.id]?.trim() || busyId !== null}
+                        onClick={() => void reviewExperiment(experiment, 'keep')}
+                        size="sm"
+                        variant="outline"
+                      >
+                        保留方案
+                      </Button>
+                      <Button
+                        disabled={!notes[experiment.id]?.trim() || busyId !== null}
+                        onClick={() => void reviewExperiment(experiment, 'rerun')}
+                        size="sm"
+                        variant="outline"
+                      >
+                        再实验
+                      </Button>
+                      <Button
+                        disabled={!notes[experiment.id]?.trim() || busyId !== null}
+                        onClick={() => void reviewExperiment(experiment, 'rollback')}
+                        size="sm"
+                        variant="outline"
+                      >
+                        转回滚审批
+                      </Button>
                     </div>
                   </>
                 )}
@@ -525,9 +1003,24 @@ export function PatrolApprovalTab({
       )}
 
       <section className="rounded-xl border bg-background p-5">
-        <div className="flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">审计中心</h2><Button disabled={auditEvents.length === 0} onClick={exportAudit} size="sm" variant="outline"><Codicon name="export" />导出审计</Button></div>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">审计中心</h2>
+          <Button disabled={auditEvents.length === 0} onClick={exportAudit} size="sm" variant="outline">
+            <Codicon name="export" />
+            导出审计
+          </Button>
+        </div>
         <div className="mt-3 grid gap-2">
-          {auditEvents.slice(0, 20).map(event => <div className="grid gap-1 rounded-lg border px-3 py-2 text-sm sm:grid-cols-[10rem_1fr_auto]" key={event.id}><span className="text-(--ui-text-tertiary)">{event.action}</span><span>{event.summary}</span><Badge variant="outline">{event.outcome}</Badge></div>)}
+          {auditEvents.slice(0, 20).map(event => (
+            <div
+              className="grid gap-1 rounded-lg border px-3 py-2 text-sm sm:grid-cols-[10rem_1fr_auto]"
+              key={event.id}
+            >
+              <span className="text-(--ui-text-tertiary)">{event.action}</span>
+              <span>{event.summary}</span>
+              <Badge variant="outline">{event.outcome}</Badge>
+            </div>
+          ))}
           {auditEvents.length === 0 && <p className="text-sm text-(--ui-text-tertiary)">暂无审计记录</p>}
         </div>
       </section>

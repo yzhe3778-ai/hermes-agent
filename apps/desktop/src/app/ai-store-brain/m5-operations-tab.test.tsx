@@ -2,7 +2,7 @@ import type { ProductSummary, StoreBrainConnectionStatus, StoreBrainReadSnapshot
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { PatrolApprovalTab } from './patrol-tab'
+import { PatrolApprovalTab, patrolReportMarkdown } from './patrol-tab'
 
 afterEach(() => cleanup())
 
@@ -96,6 +96,36 @@ describe('巡店计划、运行与审计', () => {
         return true
       }),
       getPatrolSchedule: vi.fn(async () => storedSchedule),
+      getPatrolReport: vi.fn(async () => ({
+        dataAsOf: capturedAt,
+        generatedAt: capturedAt,
+        id: 'report-patrol-run-1',
+        metricCompleteness: { authorizedProductCount: 0, totalProductCount: 1 },
+        priorities: [
+          {
+            dimension: 'title' as const,
+            evidenceIds: ['evidence-1'],
+            opportunityScore: 88,
+            productId: product.id,
+            productTitle: product.content.title,
+            recommendation: '先明确核心权益，再做单变量标题实验。',
+            severity: 'opportunity' as const
+          }
+        ],
+        range: null,
+        runId: run.id,
+        storeId: product.storeId,
+        summary: {
+          activeProducts: 1,
+          conversionRate: null,
+          diagnosesCreated: 5,
+          grossMerchandiseValueFen: null,
+          orders: null,
+          refunds: null,
+          totalProducts: 1,
+          unitPriceFen: null
+        }
+      })),
       ingestReadSnapshot: vi.fn(async () => ({ completedAt: capturedAt, id: 'sync-1' })),
       listApprovals: vi.fn(async () => ({ items: [], nextCursor: null })),
       listAuditEvents: vi.fn(async () => ({
@@ -116,6 +146,7 @@ describe('巡店计划、运行与审计', () => {
       })),
       listExperiments: vi.fn(async () => ({ items: [], nextCursor: null })),
       listPatrolRuns: vi.fn(async () => ({ items: [run], nextCursor: null })),
+      listScheduledExecutions: vi.fn(async () => ({ items: [], nextCursor: null })),
       startPatrol: vi.fn(async () => run),
       startSync: vi.fn(async () => ({ id: 'sync-1' })),
       updatePatrolSchedule: vi.fn(async (_storeId, input) => {
@@ -144,11 +175,13 @@ describe('巡店计划、运行与审计', () => {
     expect(await screen.findByText(/只读巡店完成/)).toBeTruthy()
     fireEvent.change(screen.getByLabelText('巡店 Cron 表达式'), { target: { value: '30 8 * * *' } })
     fireEvent.click(screen.getByRole('button', { name: '保存巡店计划' }))
-    await waitFor(() => expect(client.updatePatrolSchedule).toHaveBeenCalledWith(product.storeId, {
-      cronExpression: '30 8 * * *',
-      enabled: true,
-      timezone: 'Asia/Shanghai'
-    }))
+    await waitFor(() =>
+      expect(client.updatePatrolSchedule).toHaveBeenCalledWith(product.storeId, {
+        cronExpression: '30 8 * * *',
+        enabled: true,
+        timezone: 'Asia/Shanghai'
+      })
+    )
     expect(await screen.findByText(/Job cron-1/)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: '删除计划' }))
@@ -160,6 +193,11 @@ describe('巡店计划、运行与审计', () => {
     expect(client.startSync).toHaveBeenCalledOnce()
     expect(client.ingestReadSnapshot).toHaveBeenCalledWith('sync-1', snapshot)
     expect(await screen.findByText(/succeeded · 诊断 5 条/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '查看报告' }))
+    expect(await screen.findByTestId('patrol-report')).toBeTruthy()
+    expect(screen.getByText(/先明确核心权益/)).toBeTruthy()
+    expect(screen.getAllByText('未授权').length).toBeGreaterThan(0)
   })
 
   it('展示实验策略，并要求填写复盘说明后才能形成非因果结论', async () => {
@@ -206,7 +244,8 @@ describe('巡店计划、运行与审计', () => {
       getPatrolSchedule: vi.fn(async () => null),
       listApprovals: vi.fn(async () => ({ items: [], nextCursor: null })),
       listAuditEvents: vi.fn(async () => ({ items: [], nextCursor: null })),
-      listExperiments: vi.fn(async () => ({ items: [experiment], nextCursor: null }))
+      listExperiments: vi.fn(async () => ({ items: [experiment], nextCursor: null })),
+      listScheduledExecutions: vi.fn(async () => ({ items: [], nextCursor: null }))
     }
 
     render(<PatrolApprovalTab client={client as never} products={[product]} sessionBridge={{} as never} />)
@@ -221,5 +260,33 @@ describe('巡店计划、运行与审计', () => {
       decision: 'keep',
       note: '继续观察'
     })
+  })
+
+  it('导出的 Markdown 保留数据截止、指标口径和非因果声明', () => {
+    const markdown = patrolReportMarkdown({
+      dataAsOf: capturedAt,
+      generatedAt: capturedAt,
+      id: 'report-1',
+      metricCompleteness: { authorizedProductCount: 1, totalProductCount: 1 },
+      priorities: [],
+      range: { from: '2026-07-13T00:00:00Z', timezone: 'Asia/Shanghai', to: capturedAt },
+      runId: 'run-1',
+      storeId: product.storeId,
+      summary: {
+        activeProducts: 1,
+        conversionRate: 0.1,
+        diagnosesCreated: 2,
+        grossMerchandiseValueFen: 120_000,
+        orders: 12,
+        refunds: 0,
+        totalProducts: 1,
+        unitPriceFen: 10_000
+      }
+    })
+
+    expect(markdown).toContain(`数据截止：${capturedAt}`)
+    expect(markdown).toContain('指标覆盖：1/1 个商品')
+    expect(markdown).toContain('¥1200.00')
+    expect(markdown).toContain('不代表因果提升')
   })
 })

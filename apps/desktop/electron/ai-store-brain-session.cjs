@@ -404,10 +404,7 @@ function parseCookieFile(text, options = {}) {
 
     cookies.push(normalized.cookie)
     domains.add(normalized.domain)
-    if (
-      normalized.expirationDate !== null &&
-      (earliestExpiry === null || normalized.expirationDate < earliestExpiry)
-    ) {
+    if (normalized.expirationDate !== null && (earliestExpiry === null || normalized.expirationDate < earliestExpiry)) {
       earliestExpiry = normalized.expirationDate
     }
   }
@@ -450,7 +447,9 @@ function sanitizeReadSnapshot(value) {
   const capturedAt = typeof value.capturedAt === 'string' ? value.capturedAt : ''
   const selectedStoreId = String(value.selectedStoreId || '')
   const accountId = String(value.account?.id || '')
-  const displayName = String(value.account?.displayName || '').trim().slice(0, 120)
+  const displayName = String(value.account?.displayName || '')
+    .trim()
+    .slice(0, 120)
   if (!capturedAt || !selectedStoreId || !accountId || !displayName) {
     throw storeBrainError('PLATFORM_READ_FAILED', '抖音来客账号或门店信息不完整。')
   }
@@ -458,7 +457,9 @@ function sanitizeReadSnapshot(value) {
   const stores = Array.isArray(value.stores)
     ? value.stores.slice(0, 100).flatMap(store => {
         const id = String(store?.id || '')
-        const name = String(store?.name || '').trim().slice(0, 120)
+        const name = String(store?.name || '')
+          .trim()
+          .slice(0, 120)
         if (!id || !name) return []
         return [
           {
@@ -481,7 +482,9 @@ function sanitizeReadSnapshot(value) {
     ? value.products.slice(0, 100).flatMap(product => {
         const platformProductId = String(product?.platformProductId || '')
         const storeId = String(product?.storeId || '')
-        const title = String(product?.content?.title || '').trim().slice(0, 240)
+        const title = String(product?.content?.title || '')
+          .trim()
+          .slice(0, 240)
         const priceFen = Number(product?.content?.priceFen)
         if (!platformProductId || !storeIds.has(storeId) || !title || !Number.isSafeInteger(priceFen) || priceFen < 0) {
           return []
@@ -851,10 +854,7 @@ function createAiStoreBrainSessionManager(dependencies) {
         } else if (inspected.state !== 'connected') {
           result = failed('SESSION_EXPIRED')
         } else {
-          const written = await win.webContents.executeJavaScript(
-            writeTitleScript(change.proposedValue),
-            false
-          )
+          const written = await win.webContents.executeJavaScript(writeTitleScript(change.proposedValue), false)
           if (!written?.ok || written?.marker !== AI_STORE_BRAIN_WRITE_TITLE_MARKER) {
             result = failed('PLATFORM_PAGE_CHANGED')
           } else {
@@ -879,9 +879,7 @@ function createAiStoreBrainSessionManager(dependencies) {
             result = verifiedProduct
               ? {
                   ...baseResult,
-                  fieldResults: [
-                    { errorCode: null, field: 'title', status: 'succeeded', verifiedAt: verifiedAt() }
-                  ],
+                  fieldResults: [{ errorCode: null, field: 'title', status: 'succeeded', verifiedAt: verifiedAt() }],
                   postWriteContent: verifiedProduct.content
                 }
               : failed('EXECUTION_VERIFICATION_UNKNOWN', 'unknown')
@@ -890,12 +888,7 @@ function createAiStoreBrainSessionManager(dependencies) {
       }
     } catch (error) {
       result = failed(
-        [
-          'BASELINE_CONFLICT',
-          'PLATFORM_PAGE_CHANGED',
-          'RISK_CONTROL_DETECTED',
-          'SESSION_EXPIRED'
-        ].includes(error?.code)
+        ['BASELINE_CONFLICT', 'PLATFORM_PAGE_CHANGED', 'RISK_CONTROL_DETECTED', 'SESSION_EXPIRED'].includes(error?.code)
           ? error.code
           : 'PLATFORM_WRITE_FAILED'
       )
@@ -951,6 +944,65 @@ async function executeAuthorizedPlan(manager, rawAuthorization, callbacks = {}) 
   return result
 }
 
+async function runScheduledExecutionOnce(manager, callbacks = {}) {
+  if (
+    typeof callbacks.claim !== 'function' ||
+    typeof callbacks.complete !== 'function' ||
+    typeof callbacks.authorize !== 'function' ||
+    typeof callbacks.verify !== 'function'
+  ) {
+    throw new TypeError('AI 店脑预约执行回调不完整。')
+  }
+
+  const claim = await callbacks.claim()
+  if (!claim?.item) {
+    return { item: null, nextDueAt: claim?.nextDueAt || null, processed: false }
+  }
+  if (!claim.preparedExecution?.authorization) {
+    return { item: claim.item, nextDueAt: claim.nextDueAt || null, processed: true }
+  }
+
+  const prepared = claim.preparedExecution
+  try {
+    const result = await executeAuthorizedPlan(manager, prepared.authorization, {
+      authorize: callbacks.authorize,
+      verify: callbacks.verify
+    })
+    const succeeded =
+      Array.isArray(result?.fieldResults) &&
+      result.fieldResults.length > 0 &&
+      result.fieldResults.every(field => field.status === 'succeeded')
+    const errorCode = succeeded
+      ? null
+      : result?.fieldResults?.find(field => field.status !== 'succeeded')?.errorCode || 'EXECUTION_VERIFICATION_UNKNOWN'
+    const completion = await callbacks.complete(claim.item.id, {
+      errorCode,
+      executionId: prepared.id,
+      succeeded
+    })
+    return {
+      item: completion?.item || claim.item,
+      nextDueAt: completion?.nextDueAt || null,
+      processed: true
+    }
+  } catch (error) {
+    const errorCode =
+      typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{2,80}$/.test(error.code)
+        ? error.code
+        : 'PLATFORM_WRITE_FAILED'
+    const completion = await callbacks.complete(claim.item.id, {
+      errorCode,
+      executionId: prepared.id,
+      succeeded: false
+    })
+    return {
+      item: completion?.item || claim.item,
+      nextDueAt: completion?.nextDueAt || null,
+      processed: true
+    }
+  }
+}
+
 module.exports = {
   AI_STORE_BRAIN_LOGIN_URL,
   AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER,
@@ -966,6 +1018,7 @@ module.exports = {
   executeAuthorizedPlan,
   isAllowedDouyinNavigation,
   parseCookieFile,
+  runScheduledExecutionOnce,
   sanitizeExecutionAuthorization,
   sanitizeReadSnapshot
 }

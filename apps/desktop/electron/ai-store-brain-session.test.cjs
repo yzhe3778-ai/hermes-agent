@@ -11,7 +11,8 @@ const {
   createAiStoreBrainSessionManager,
   executeAuthorizedPlan,
   isAllowedDouyinNavigation,
-  parseCookieFile
+  parseCookieFile,
+  runScheduledExecutionOnce
 } = require('./ai-store-brain-session.cjs')
 
 test('Cookie parser accepts supported Douyin scopes without returning values in the summary', () => {
@@ -44,7 +45,10 @@ test('Cookie parser rejects expired, malformed and out-of-scope files', () => {
       }),
     error => error?.code === 'COOKIE_SCOPE_INVALID'
   )
-  assert.throws(() => parseCookieFile('{broken json'), error => error?.code === 'COOKIE_FILE_INVALID')
+  assert.throws(
+    () => parseCookieFile('{broken json'),
+    error => error?.code === 'COOKIE_FILE_INVALID'
+  )
 })
 
 test('navigation guard permits only HTTP Douyin-owned destinations', () => {
@@ -92,7 +96,8 @@ function managerFixture(
       targetSession.cleared = options
     },
     cookies: {
-      get: async () => (options.existingCookieCount ? Array.from({ length: options.existingCookieCount }, () => ({})) : []),
+      get: async () =>
+        options.existingCookieCount ? Array.from({ length: options.existingCookieCount }, () => ({})) : [],
       remove: async (url, name) => removedCookies.push({ name, url }),
       set: async cookie => storedCookies.push(cookie)
     }
@@ -319,10 +324,7 @@ test('title execution refuses to click without backend authorization and authori
     token: 'f'.repeat(48)
   }
 
-  await assert.rejects(
-    manager.executeApprovedPlan(authorization),
-    error => error?.code === 'APPROVAL_REQUIRED'
-  )
+  await assert.rejects(manager.executeApprovedPlan(authorization), error => error?.code === 'APPROVAL_REQUIRED')
   assert.deepEqual(events, [])
 
   await manager.executeApprovedPlan(authorization, async () => events.push('authorize'))
@@ -341,20 +343,112 @@ test('title execution fails closed when the registered page action drifts', asyn
   const { manager } = managerFixture(undefined, undefined, {
     openEditorResult: { marker: AI_STORE_BRAIN_OPEN_TITLE_EDITOR_MARKER, ok: false, reason: 'EDIT_ACTION_NOT_UNIQUE' }
   })
-  const result = await manager.executeApprovedPlan({
-    approvalId: 'approval_2',
-    baseline: { content: beforeContent, fingerprint: contentFingerprint(beforeContent), productId: 'product-local-1' },
-    changes: [
-      { field: 'title', proposedValue: '杭州双人茶', rationale: '测试', sourceEvidenceIds: [] }
-    ],
-    executionId: 'execution_2',
-    expiresAt: new Date(1_700_000_000_000 + 5 * 60 * 1000).toISOString(),
-    idempotencyKey: 'c'.repeat(64),
-    platformProductId: 'product-1',
-    token: 'd'.repeat(48)
-  }, async () => undefined)
+  const result = await manager.executeApprovedPlan(
+    {
+      approvalId: 'approval_2',
+      baseline: {
+        content: beforeContent,
+        fingerprint: contentFingerprint(beforeContent),
+        productId: 'product-local-1'
+      },
+      changes: [{ field: 'title', proposedValue: '杭州双人茶', rationale: '测试', sourceEvidenceIds: [] }],
+      executionId: 'execution_2',
+      expiresAt: new Date(1_700_000_000_000 + 5 * 60 * 1000).toISOString(),
+      idempotencyKey: 'c'.repeat(64),
+      platformProductId: 'product-1',
+      token: 'd'.repeat(48)
+    },
+    async () => undefined
+  )
 
   assert.equal(result.fieldResults[0].status, 'failed')
   assert.equal(result.fieldResults[0].errorCode, 'PLATFORM_PAGE_CHANGED')
   assert.equal(result.postWriteContent, null)
+})
+
+test('scheduled runner consumes one leased grant, verifies it and completes the schedule', async () => {
+  const events = []
+  const authorization = {
+    approvalId: 'approval-scheduled-1',
+    baseline: {
+      content: {
+        benefits: [],
+        coverImageUrl: null,
+        description: '下午茶',
+        priceFen: 8800,
+        tags: [],
+        title: '双人下午茶'
+      },
+      fingerprint: 'a'.repeat(64),
+      productId: 'product-1'
+    },
+    changes: [{ field: 'title', proposedValue: '杭州双人茶', rationale: '测试', sourceEvidenceIds: [] }],
+    executionId: 'execution-scheduled-1',
+    expiresAt: '2030-01-01T00:00:00Z',
+    idempotencyKey: 'b'.repeat(64),
+    platformProductId: 'platform-1',
+    token: 'c'.repeat(48)
+  }
+  const manager = {
+    executeApprovedPlan: async (grant, consume) => {
+      await consume(grant)
+      return {
+        baselineFingerprint: grant.baseline.fingerprint,
+        executionId: grant.executionId,
+        fieldResults: [{ errorCode: null, field: 'title', status: 'succeeded', verifiedAt: '2026-07-20T00:00:00Z' }],
+        idempotencyKey: grant.idempotencyKey,
+        postWriteContent: { ...grant.baseline.content, title: '杭州双人茶' },
+        preWriteContent: grant.baseline.content
+      }
+    }
+  }
+  const result = await runScheduledExecutionOnce(manager, {
+    authorize: async () => events.push('authorize'),
+    claim: async () => ({
+      item: { id: 'scheduled-1', status: 'executing' },
+      nextDueAt: null,
+      preparedExecution: { authorization, id: authorization.executionId }
+    }),
+    complete: async (_id, payload) => {
+      events.push(`complete:${payload.succeeded}`)
+      return { item: { id: 'scheduled-1', status: 'succeeded' }, nextDueAt: null }
+    },
+    verify: async () => events.push('verify')
+  })
+
+  assert.equal(result.item.status, 'succeeded')
+  assert.equal(result.processed, true)
+  assert.deepEqual(events, ['authorize', 'verify', 'complete:true'])
+})
+
+test('scheduled runner records a terminal failure instead of automatically retrying', async () => {
+  const completions = []
+  const result = await runScheduledExecutionOnce(
+    {
+      executeApprovedPlan: async () => {
+        const error = new Error('登录失效')
+        error.code = 'SESSION_EXPIRED'
+        throw error
+      }
+    },
+    {
+      authorize: async () => undefined,
+      claim: async () => ({
+        item: { id: 'scheduled-2', status: 'executing' },
+        nextDueAt: null,
+        preparedExecution: {
+          authorization: { executionId: 'execution-2' },
+          id: 'execution-2'
+        }
+      }),
+      complete: async (_id, payload) => {
+        completions.push(payload)
+        return { item: { id: 'scheduled-2', status: 'failed' }, nextDueAt: null }
+      },
+      verify: async () => undefined
+    }
+  )
+
+  assert.equal(result.item.status, 'failed')
+  assert.deepEqual(completions, [{ errorCode: 'SESSION_EXPIRED', executionId: 'execution-2', succeeded: false }])
 })

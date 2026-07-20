@@ -39,7 +39,15 @@ function formatFen(value: null | number): string {
   return new Intl.NumberFormat('zh-CN', { currency: 'CNY', style: 'currency' }).format(value / 100)
 }
 
-export function PeerBenchmarkTab({ client, products }: { client: StoreBrainM0Client; products: ProductSummary[] }) {
+export function PeerBenchmarkTab({
+  client,
+  onDiscover,
+  products
+}: {
+  client: StoreBrainM0Client
+  onDiscover?: (product: ProductSummary) => Promise<void>
+  products: ProductSummary[]
+}) {
   const [busy, setBusy] = useState(false)
   const [comparison, setComparison] = useState<null | PeerComparison>(null)
   const [error, setError] = useState<null | string>(null)
@@ -48,6 +56,7 @@ export function PeerBenchmarkTab({ client, products }: { client: StoreBrainM0Cli
   const [query, setQuery] = useState('')
   const [samples, setSamples] = useState<PeerSample[]>([])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [discoveryStarted, setDiscoveryStarted] = useState(false)
   const [selectedProductId, setSelectedProductId] = useState(products[0]?.id ?? '')
   const selectedProduct = products.find(product => product.id === selectedProductId) ?? products[0]
 
@@ -62,6 +71,11 @@ export function PeerBenchmarkTab({ client, products }: { client: StoreBrainM0Cli
       `${sample.storeName} ${sample.title} ${sample.summary}`.toLowerCase().includes(normalized)
     )
   }, [query, samples])
+
+  async function loadSamples(product: ProductSummary) {
+    const page = await client.listPeerSamples({ limit: 100, productId: product.id })
+    setSamples(page.items)
+  }
 
   useEffect(() => {
     if (!selectedProduct) {
@@ -90,6 +104,41 @@ export function PeerBenchmarkTab({ client, products }: { client: StoreBrainM0Cli
       cancelled = true
     }
   }, [client, selectedProduct])
+
+  async function refreshSamples() {
+    if (!selectedProduct || busy) {
+      return
+    }
+
+    setBusy(true)
+    setError(null)
+
+    try {
+      await loadSamples(selectedProduct)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '同行样本刷新失败。')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function discoverPeers() {
+    if (!selectedProduct || !onDiscover || busy) {
+      return
+    }
+
+    setBusy(true)
+    setError(null)
+
+    try {
+      await onDiscover(selectedProduct)
+      setDiscoveryStarted(true)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '同行发现 Agent 未能启动。')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   function toggleSample(sampleId: string) {
     setSelectedIds(current =>
@@ -195,6 +244,20 @@ export function PeerBenchmarkTab({ client, products }: { client: StoreBrainM0Cli
           添加公开样本
         </Button>
         <Button
+          disabled={!onDiscover || busy}
+          onClick={() => void discoverPeers()}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <Codicon name="sparkle" />
+          AI 搜索公开同行
+        </Button>
+        <Button disabled={busy} onClick={() => void refreshSamples()} size="sm" type="button" variant="outline">
+          <Codicon name="refresh" />
+          刷新样本
+        </Button>
+        <Button
           disabled={selectedIds.length < 2 || busy}
           onClick={() => void generateComparison()}
           size="sm"
@@ -206,6 +269,12 @@ export function PeerBenchmarkTab({ client, products }: { client: StoreBrainM0Cli
       </div>
 
       {error && <p className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive">{error}</p>}
+      {discoveryStarted && (
+        <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm text-emerald-700 dark:text-emerald-300">
+          AI 店脑 Agent 已开始查找 2—5 个公开 HTTPS
+          同行样本。完成后点击“刷新样本”；不会抓取商家后台、同行原图或绕过登录。
+        </p>
+      )}
 
       <div className="grid gap-3 lg:grid-cols-2 xl:grid-cols-3">
         {filteredSamples.map(sample => {
@@ -340,7 +409,9 @@ export function PeerBenchmarkTab({ client, products }: { client: StoreBrainM0Cli
               取消
             </Button>
             <Button
-              disabled={!form.storeName.trim() || !form.title.trim() || !form.sourceUrl.trim() || !form.summary.trim() || busy}
+              disabled={
+                !form.storeName.trim() || !form.title.trim() || !form.sourceUrl.trim() || !form.summary.trim() || busy
+              }
               onClick={() => void addSample()}
               type="button"
             >

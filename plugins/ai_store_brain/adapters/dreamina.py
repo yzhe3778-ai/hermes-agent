@@ -115,6 +115,51 @@ class DreaminaCliAdapter:
             "submit_id": str(submit_id),
         }
 
+    def submit_image_to_image(
+        self,
+        *,
+        image_paths: list[str],
+        prompt: str,
+        model_ref: str,
+        aspect_ratio: str,
+        count: int,
+    ) -> dict[str, Any]:
+        if not 1 <= len(image_paths) <= 10:
+            raise DreaminaAdapterError(
+                "DREAMINA_INVALID_REQUEST", "即梦参考图必须为 1 到 10 张。"
+            )
+        help_result = self._run(["image2image", "-h"])
+        if help_result.returncode != 0:
+            raise DreaminaAdapterError(
+                "DREAMINA_UNAVAILABLE", "无法读取即梦图生图能力说明。"
+            )
+        if model_ref not in help_result.stdout:
+            raise DreaminaAdapterError(
+                "DREAMINA_MODEL_UNSUPPORTED",
+                f"当前 image2image 不支持模型 {model_ref}。",
+            )
+        arguments = [
+            "image2image",
+            *[f"--images={image_path}" for image_path in image_paths],
+            f"--prompt={prompt}",
+            f"--model_version={model_ref}",
+            f"--ratio={aspect_ratio}",
+            f"--generate_num={count}",
+        ]
+        if model_ref == "5.0":
+            arguments.append("--resolution_type=2k")
+        result = self._run(arguments)
+        payload = _json_result(result.stdout)
+        submit_id = payload.get("submit_id") or payload.get("submitId")
+        gen_status = payload.get("gen_status") or payload.get("genStatus")
+        if not submit_id or gen_status not in {"querying", "success"}:
+            reason = payload.get("fail_reason") or payload.get("failReason")
+            raise DreaminaAdapterError(
+                "DREAMINA_SUBMIT_FAILED",
+                str(reason or "即梦图生图任务未返回有效 submit_id。"),
+            )
+        return {"gen_status": gen_status, "submit_id": str(submit_id)}
+
     def query_result(self, submit_id: str) -> dict[str, Any]:
         result = self._run(["query_result", f"--submit_id={submit_id}"])
         payload = _json_result(result.stdout)

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import secrets
 import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Callable
 
 from hermes_constants import get_hermes_home
@@ -36,6 +39,7 @@ STRATEGY_DEFAULTS: dict[str, Any] = {
     "suggested_experiment_days": 7,
     "target_metric": "conversion_rate",
 }
+OWNED_ASSET_MAX_BYTES = 8 * 1024 * 1024
 
 
 class StoreBrainServiceError(RuntimeError):
@@ -69,6 +73,16 @@ def _evidence_id(kind: str, *parts: str) -> str:
 
 def _parse_datetime(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _image_format(payload: bytes) -> tuple[str, str] | None:
+    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ("image/png", ".png")
+    if payload.startswith(b"\xff\xd8\xff"):
+        return ("image/jpeg", ".jpg")
+    if len(payload) >= 12 and payload[:4] == b"RIFF" and payload[8:12] == b"WEBP":
+        return ("image/webp", ".webp")
+    return None
 
 
 def _normalized_strategy(
@@ -1418,6 +1432,169 @@ class StoreBrainService:
             updated = self._plan_row(conn, workspace_id, plan_id)
         return self._plan_to_dict(updated)
 
+    def import_owned_asset(
+        self,
+        workspace_id: str,
+        *,
+        original_name: str,
+        mime_type: str,
+        content_base64: str,
+    ) -> dict[str, Any]:
+        self.initialize()
+        try:
+            payload = base64.b64decode(content_base64, validate=True)
+        except (binascii.Error, ValueError):
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "素材文件内容不是有效图片数据。", status=400
+            ) from None
+        if len(payload) < 32 or len(payload) > OWNED_ASSET_MAX_BYTES:
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "素材文件必须小于等于 8 MB。", status=400
+            )
+        detected = _image_format(payload)
+        if detected is None or detected[0] != mime_type:
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "素材只支持签名匹配的 PNG、JPEG 或 WebP。", status=400
+            )
+        safe_name = Path(original_name).name.strip()[:255]
+        if not safe_name:
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "素材文件名不能为空。", status=400
+            )
+        digest = hashlib.sha256(payload).hexdigest()
+        asset_id = f"owned_asset_{digest[:24]}"
+        relative_path = f"assets/owned/{digest}{detected[1]}"
+        asset_path = self.database.path.parent / relative_path
+        asset_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with asset_path.open("xb") as handle:
+                handle.write(payload)
+        except FileExistsError:
+            pass
+        now = _iso_now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO owned_assets(
+                    id, workspace_id, sha256, original_name, mime_type,
+                    byte_size, relative_path, review_status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+                ON CONFLICT(workspace_id, sha256) DO NOTHING
+                """,
+                (
+                    asset_id,
+                    workspace_id,
+                    digest,
+                    safe_name,
+                    detected[0],
+                    len(payload),
+                    relative_path,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM owned_assets WHERE workspace_id = ? AND sha256 = ?",
+                (workspace_id, digest),
+            ).fetchone()
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'asset.import', 'owned_asset', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    row["id"],
+                    f"本店素材已按文件摘要导入，等待归属审核；大小 {len(payload)} 字节。",
+                    now,
+                ),
+            )
+        return self._owned_asset_to_dict(row)
+
+    def list_owned_assets(
+        self,
+        workspace_id: str,
+        *,
+        cursor: str | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        self.initialize()
+        parameters: list[Any] = [workspace_id]
+        cursor_clause = ""
+        if cursor:
+            cursor_row = self.database.fetchone(
+                "SELECT created_at FROM owned_assets WHERE workspace_id = ? AND id = ?",
+                (workspace_id, cursor),
+            )
+            if cursor_row:
+                cursor_clause = " AND created_at < ?"
+                parameters.append(cursor_row["created_at"])
+        parameters.append(limit + 1)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM owned_assets
+                WHERE workspace_id = ?{cursor_clause}
+                ORDER BY created_at DESC, id DESC LIMIT ?
+                """,
+                parameters,
+            ).fetchall()
+        items = [self._owned_asset_to_dict(row) for row in rows[:limit]]
+        return {
+            "items": items,
+            "nextCursor": items[-1]["id"] if len(rows) > limit and items else None,
+        }
+
+    def review_owned_asset(
+        self, workspace_id: str, asset_id: str, *, decision: str
+    ) -> dict[str, Any]:
+        if decision not in {"approve", "reject"}:
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "素材审核决定不受支持。", status=400
+            )
+        now = _iso_now()
+        with self.database.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM owned_assets WHERE workspace_id = ? AND id = ?",
+                (workspace_id, asset_id),
+            ).fetchone()
+            if row is None:
+                raise StoreBrainServiceError("NOT_FOUND", "素材不存在。", status=404)
+            if row["review_status"] != "pending":
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "素材已经完成审核。", status=409
+                )
+            status = "approved" if decision == "approve" else "rejected"
+            conn.execute(
+                """
+                UPDATE owned_assets SET review_status = ?, reviewed_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (status, now, workspace_id, asset_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'asset.review', 'owned_asset', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    asset_id,
+                    f"本店素材归属审核结果：{status}。",
+                    now,
+                ),
+            )
+            updated = conn.execute(
+                "SELECT * FROM owned_assets WHERE workspace_id = ? AND id = ?",
+                (workspace_id, asset_id),
+            ).fetchone()
+        return self._owned_asset_to_dict(updated)
+
     def create_generated_asset_task(
         self,
         workspace_id: str,
@@ -1428,6 +1605,7 @@ class StoreBrainService:
         aspect_ratio: str,
         count: int,
         credit_confirmed: bool,
+        reference_asset_ids: list[str],
     ) -> dict[str, Any]:
         if not credit_confirmed:
             raise StoreBrainServiceError(
@@ -1438,15 +1616,42 @@ class StoreBrainService:
         self.initialize()
         task_id = f"asset_task_{uuid.uuid4().hex}"
         created_at = _iso_now()
+        unique_reference_ids = list(dict.fromkeys(reference_asset_ids))
+        reference_paths: list[str] = []
         with self.database.transaction() as conn:
             self._plan_row(conn, workspace_id, plan_id)
+            if unique_reference_ids:
+                placeholders = ",".join("?" for _ in unique_reference_ids)
+                references = conn.execute(
+                    f"""
+                    SELECT * FROM owned_assets
+                    WHERE workspace_id = ? AND id IN ({placeholders})
+                      AND review_status = 'approved'
+                    """,
+                    [workspace_id, *unique_reference_ids],
+                ).fetchall()
+                if len(references) != len(unique_reference_ids):
+                    raise StoreBrainServiceError(
+                        "CAPABILITY_NOT_ALLOWED",
+                        "参考图必须来自已审核通过的本店素材库。",
+                        status=409,
+                    )
+                references_by_id = {row["id"]: row for row in references}
+                reference_paths = [
+                    str(self.database.path.parent / references_by_id[asset_id]["relative_path"])
+                    for asset_id in unique_reference_ids
+                ]
+                if any(not Path(image_path).is_file() for image_path in reference_paths):
+                    raise StoreBrainServiceError(
+                        "DATA_STALE", "本店参考素材文件缺失，请重新导入。", status=409
+                    )
             conn.execute(
                 """
                 INSERT INTO generated_asset_tasks(
                     id, workspace_id, plan_id, provider, model_ref, prompt,
                     aspect_ratio, generate_count, status, output_asset_ids_json,
-                    created_at
-                ) VALUES (?, ?, ?, 'dreamina_cli', ?, ?, ?, ?, 'queued', '[]', ?)
+                    reference_asset_ids_json, created_at
+                ) VALUES (?, ?, ?, 'dreamina_cli', ?, ?, ?, ?, 'queued', '[]', ?, ?)
                 """,
                 (
                     task_id,
@@ -1456,16 +1661,26 @@ class StoreBrainService:
                     prompt,
                     aspect_ratio,
                     count,
+                    json.dumps(unique_reference_ids),
                     created_at,
                 ),
             )
         try:
-            result = self.dreamina.submit_text_to_image(
-                prompt=prompt,
-                model_ref=model_ref,
-                aspect_ratio=aspect_ratio,
-                count=count,
-            )
+            if reference_paths:
+                result = self.dreamina.submit_image_to_image(
+                    image_paths=reference_paths,
+                    prompt=prompt,
+                    model_ref=model_ref,
+                    aspect_ratio=aspect_ratio,
+                    count=count,
+                )
+            else:
+                result = self.dreamina.submit_text_to_image(
+                    prompt=prompt,
+                    model_ref=model_ref,
+                    aspect_ratio=aspect_ratio,
+                    count=count,
+                )
             status = "succeeded" if result["gen_status"] == "success" else "submitted"
             completed_at = _iso_now() if status == "succeeded" else None
             with self.database.transaction() as conn:
@@ -1748,6 +1963,336 @@ class StoreBrainService:
             row = self._approval_row(conn, workspace_id, approval_id)
         return self._approval_to_dict(row)
 
+    def schedule_approval(
+        self,
+        workspace_id: str,
+        approval_id: str,
+        *,
+        execute_at: str,
+        expected_plan_fingerprint: str,
+        confirmed: bool,
+        note: str | None,
+    ) -> dict[str, Any]:
+        """Approve once and schedule a desktop-owned, fail-closed execution."""
+        self.initialize()
+        if not confirmed:
+            raise StoreBrainServiceError(
+                "APPROVAL_REQUIRED", "必须明确勾选预约执行确认。", status=409
+            )
+        try:
+            execute_at_value = _parse_datetime(execute_at).astimezone(UTC)
+        except (TypeError, ValueError):
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "预约执行时间无效。", status=400
+            ) from None
+        now_value = self.clock().astimezone(UTC)
+        normalized_execute_at = execute_at_value.isoformat().replace("+00:00", "Z")
+
+        with self.database.connection() as conn:
+            approval = self._approval_row(conn, workspace_id, approval_id)
+            plan = self._plan_row(conn, workspace_id, approval["plan_id"])
+            existing = conn.execute(
+                "SELECT * FROM scheduled_executions WHERE workspace_id = ? AND approval_id = ?",
+                (workspace_id, approval_id),
+            ).fetchone()
+            if existing is not None:
+                if (
+                    existing["execute_at"] == normalized_execute_at
+                    and existing["status"] in {"pending", "executing"}
+                ):
+                    return self._scheduled_execution_to_dict(existing)
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "该审批已存在预约执行记录。", status=409
+                )
+            if execute_at_value > _parse_datetime(approval["expires_at"]):
+                raise StoreBrainServiceError(
+                    "APPROVAL_EXPIRED", "预约时间不能晚于本次审批到期时间。", status=409
+                )
+            if (
+                expected_plan_fingerprint != approval["expected_plan_fingerprint"]
+                or expected_plan_fingerprint != plan["baseline_fingerprint"]
+            ):
+                raise StoreBrainServiceError(
+                    "BASELINE_CONFLICT", "预约绑定的商品基线不一致。", status=409
+                )
+            approval_status = approval["status"]
+
+        if execute_at_value < now_value + timedelta(minutes=1):
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "预约时间至少应晚于当前时间 1 分钟。", status=400
+            )
+        if approval_status == "pending":
+            self.decide_approval(
+                workspace_id,
+                approval_id,
+                decision="approve",
+                expected_plan_fingerprint=expected_plan_fingerprint,
+                confirmed=True,
+                note=note,
+            )
+        elif approval_status != "approved":
+            raise StoreBrainServiceError(
+                "INVALID_STATE_TRANSITION", "当前审批不能预约执行。", status=409
+            )
+
+        created_at = now_value.isoformat().replace("+00:00", "Z")
+        with self.database.transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM scheduled_executions WHERE workspace_id = ? AND approval_id = ?",
+                (workspace_id, approval_id),
+            ).fetchone()
+            if existing is not None:
+                if existing["execute_at"] == normalized_execute_at:
+                    return self._scheduled_execution_to_dict(existing)
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "该审批已存在预约执行记录。", status=409
+                )
+            scheduled_id = f"scheduled_execution_{uuid.uuid4().hex}"
+            conn.execute(
+                """
+                INSERT INTO scheduled_executions(
+                    id, workspace_id, approval_id, plan_id, execute_at,
+                    status, created_at
+                ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (
+                    scheduled_id,
+                    workspace_id,
+                    approval_id,
+                    plan["id"],
+                    normalized_execute_at,
+                    created_at,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'execution.schedule', 'scheduled_execution', ?, 'success', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    scheduled_id,
+                    f"已人工批准并预约在 {normalized_execute_at} 由桌面端执行。",
+                    created_at,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM scheduled_executions WHERE workspace_id = ? AND id = ?",
+                (workspace_id, scheduled_id),
+            ).fetchone()
+        return self._scheduled_execution_to_dict(row)
+
+    def list_scheduled_executions(
+        self,
+        workspace_id: str,
+        *,
+        cursor: str | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        self.initialize()
+        parameters: list[Any] = [workspace_id]
+        condition = ""
+        if cursor:
+            cursor_row = self.database.fetchone(
+                "SELECT created_at FROM scheduled_executions WHERE workspace_id = ? AND id = ?",
+                (workspace_id, cursor),
+            )
+            if cursor_row:
+                condition = " AND created_at < ?"
+                parameters.append(cursor_row["created_at"])
+        parameters.append(limit + 1)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM scheduled_executions
+                WHERE workspace_id = ?{condition}
+                ORDER BY created_at DESC, id DESC LIMIT ?
+                """,
+                parameters,
+            ).fetchall()
+        return {
+            "items": [
+                self._scheduled_execution_to_dict(row) for row in rows[:limit]
+            ],
+            "nextCursor": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
+
+    @staticmethod
+    def _next_scheduled_at(conn: sqlite3.Connection, workspace_id: str) -> str | None:
+        row = conn.execute(
+            """
+            SELECT execute_at FROM scheduled_executions
+            WHERE workspace_id = ? AND status = 'pending'
+            ORDER BY execute_at ASC LIMIT 1
+            """,
+            (workspace_id,),
+        ).fetchone()
+        return row["execute_at"] if row else None
+
+    def claim_due_scheduled_execution(self, workspace_id: str) -> dict[str, Any]:
+        """Lease at most one due item before minting its short-lived grant."""
+        self.initialize()
+        now_value = self.clock().astimezone(UTC)
+        now = now_value.isoformat().replace("+00:00", "Z")
+        lease_expires_at = (now_value + timedelta(minutes=5)).isoformat().replace(
+            "+00:00", "Z"
+        )
+        with self.database.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM scheduled_executions
+                WHERE workspace_id = ? AND execute_at <= ?
+                  AND (
+                    status = 'pending'
+                    OR (status = 'executing' AND lease_expires_at <= ?)
+                  )
+                ORDER BY execute_at ASC LIMIT 1
+                """,
+                (workspace_id, now, now),
+            ).fetchone()
+            if row is None:
+                return {
+                    "item": None,
+                    "nextDueAt": self._next_scheduled_at(conn, workspace_id),
+                    "preparedExecution": None,
+                }
+            conn.execute(
+                """
+                UPDATE scheduled_executions
+                SET status = 'executing', lease_expires_at = ?, error_code = NULL
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (lease_expires_at, workspace_id, row["id"]),
+            )
+            scheduled_id = row["id"]
+            plan_id = row["plan_id"]
+
+        try:
+            prepared = self.prepare_plan_execution(workspace_id, plan_id)
+        except StoreBrainServiceError as error:
+            failed = self.complete_scheduled_execution(
+                workspace_id,
+                scheduled_id,
+                succeeded=False,
+                execution_id=None,
+                error_code=error.code,
+            )
+            return {**failed, "preparedExecution": None}
+
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE scheduled_executions SET execution_id = ?
+                WHERE workspace_id = ? AND id = ? AND status = 'executing'
+                """,
+                (prepared["id"], workspace_id, scheduled_id),
+            )
+            claimed = conn.execute(
+                "SELECT * FROM scheduled_executions WHERE workspace_id = ? AND id = ?",
+                (workspace_id, scheduled_id),
+            ).fetchone()
+            next_due_at = self._next_scheduled_at(conn, workspace_id)
+        return {
+            "item": self._scheduled_execution_to_dict(claimed),
+            "nextDueAt": next_due_at,
+            "preparedExecution": prepared,
+        }
+
+    def complete_scheduled_execution(
+        self,
+        workspace_id: str,
+        scheduled_id: str,
+        *,
+        succeeded: bool,
+        execution_id: str | None,
+        error_code: str | None,
+    ) -> dict[str, Any]:
+        self.initialize()
+        now = self.clock().astimezone(UTC).isoformat().replace("+00:00", "Z")
+        with self.database.transaction() as conn:
+            scheduled = conn.execute(
+                "SELECT * FROM scheduled_executions WHERE workspace_id = ? AND id = ?",
+                (workspace_id, scheduled_id),
+            ).fetchone()
+            if scheduled is None:
+                raise StoreBrainServiceError("NOT_FOUND", "预约执行不存在。", status=404)
+            if scheduled["status"] != "executing":
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION", "预约执行已结束或尚未领取。", status=409
+                )
+
+            verified_success = False
+            if succeeded and execution_id:
+                execution = conn.execute(
+                    "SELECT * FROM plan_executions WHERE workspace_id = ? AND id = ?",
+                    (workspace_id, execution_id),
+                ).fetchone()
+                verified_success = bool(
+                    execution is not None
+                    and execution["status"] == "succeeded"
+                    and execution_id == scheduled["execution_id"]
+                )
+            final_status = "succeeded" if verified_success else "failed"
+            final_error = None if verified_success else (error_code or "EXECUTION_VERIFICATION_UNKNOWN")
+            conn.execute(
+                """
+                UPDATE scheduled_executions
+                SET status = ?, lease_expires_at = NULL, execution_id = COALESCE(?, execution_id),
+                    error_code = ?, completed_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    final_status,
+                    execution_id,
+                    final_error,
+                    now,
+                    workspace_id,
+                    scheduled_id,
+                ),
+            )
+            approval = self._approval_row(conn, workspace_id, scheduled["approval_id"])
+            if final_status == "failed" and approval["status"] == "approved":
+                conn.execute(
+                    "UPDATE approvals SET status = 'expired' WHERE workspace_id = ? AND id = ?",
+                    (workspace_id, approval["id"]),
+                )
+                conn.execute(
+                    "UPDATE optimization_plans SET status = 'ready_for_approval', updated_at = ? WHERE workspace_id = ? AND id = ?",
+                    (now, workspace_id, scheduled["plan_id"]),
+                )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, action, entity_type, entity_id,
+                    outcome, summary, created_at
+                ) VALUES (?, ?, 'execution.schedule.complete', 'scheduled_execution', ?, ?, ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    scheduled_id,
+                    "success" if verified_success else "failure",
+                    (
+                        "预约执行已完成并通过线上重读。"
+                        if verified_success
+                        else f"预约执行失败并停止自动重试：{final_error}。"
+                    ),
+                    now,
+                ),
+            )
+            completed = conn.execute(
+                "SELECT * FROM scheduled_executions WHERE workspace_id = ? AND id = ?",
+                (workspace_id, scheduled_id),
+            ).fetchone()
+            next_due_at = self._next_scheduled_at(conn, workspace_id)
+        return {
+            "item": self._scheduled_execution_to_dict(completed),
+            "nextDueAt": next_due_at,
+        }
+
     def prepare_plan_execution(
         self, workspace_id: str, plan_id: str
     ) -> dict[str, Any]:
@@ -1774,6 +2319,10 @@ class StoreBrainService:
             if approval is None:
                 raise StoreBrainServiceError(
                     "APPROVAL_REQUIRED", "没有可用的批准记录。", status=409
+                )
+            if self.clock().astimezone(UTC) > _parse_datetime(approval["expires_at"]):
+                raise StoreBrainServiceError(
+                    "APPROVAL_EXPIRED", "批准记录已过期，请重新提交审批。", status=409
                 )
             product = conn.execute(
                 "SELECT * FROM products WHERE workspace_id = ? AND id = ?",
@@ -2815,6 +3364,158 @@ class StoreBrainService:
             "nextCursor": rows[limit - 1]["id"] if len(rows) > limit else None,
         }
 
+    def get_patrol_report(
+        self, workspace_id: str, run_id: str
+    ) -> dict[str, Any]:
+        """Build a sanitized, reproducible report from one completed patrol run."""
+        self.initialize()
+        with self.database.connection() as conn:
+            run = conn.execute(
+                """
+                SELECT r.*, s.store_id
+                FROM patrol_runs r
+                JOIN patrol_schedules s ON s.id = r.schedule_id
+                WHERE r.workspace_id = ? AND r.id = ?
+                """,
+                (workspace_id, run_id),
+            ).fetchone()
+            if run is None:
+                raise StoreBrainServiceError(
+                    "NOT_FOUND", "巡店报告不存在。", status=404
+                )
+            if run["status"] in {"queued", "running"}:
+                raise StoreBrainServiceError(
+                    "INVALID_STATE_TRANSITION",
+                    "巡店尚未完成，暂时不能生成报告。",
+                    status=409,
+                )
+            products = conn.execute(
+                """
+                SELECT * FROM products
+                WHERE workspace_id = ? AND store_id = ?
+                ORDER BY id
+                """,
+                (workspace_id, run["store_id"]),
+            ).fetchall()
+            latest_range = conn.execute(
+                """
+                SELECT m.range_from, m.range_to, m.timezone
+                FROM product_metrics m
+                JOIN products p
+                  ON p.workspace_id = m.workspace_id AND p.id = m.product_id
+                WHERE m.workspace_id = ? AND p.store_id = ?
+                ORDER BY m.range_to DESC, m.freshness_at DESC
+                LIMIT 1
+                """,
+                (workspace_id, run["store_id"]),
+            ).fetchone()
+            metrics = []
+            if latest_range is not None:
+                metrics = conn.execute(
+                    """
+                    SELECT m.* FROM product_metrics m
+                    JOIN products p
+                      ON p.workspace_id = m.workspace_id AND p.id = m.product_id
+                    WHERE m.workspace_id = ? AND p.store_id = ?
+                      AND m.range_from = ? AND m.range_to = ? AND m.timezone = ?
+                    ORDER BY m.product_id
+                    """,
+                    (
+                        workspace_id,
+                        run["store_id"],
+                        latest_range["range_from"],
+                        latest_range["range_to"],
+                        latest_range["timezone"],
+                    ),
+                ).fetchall()
+            diagnoses = conn.execute(
+                """
+                SELECT d.*, p.title product_title
+                FROM product_diagnoses d
+                JOIN products p
+                  ON p.workspace_id = d.workspace_id AND p.id = d.product_id
+                WHERE d.workspace_id = ? AND p.store_id = ?
+                  AND d.created_at <= COALESCE(?, d.created_at)
+                  AND d.run_id = (
+                    SELECT dr.id FROM diagnosis_runs dr
+                    WHERE dr.workspace_id = d.workspace_id
+                      AND dr.product_id = d.product_id
+                      AND dr.created_at <= COALESCE(?, dr.created_at)
+                    ORDER BY dr.created_at DESC LIMIT 1
+                  )
+                ORDER BY d.opportunity_score DESC, d.id
+                LIMIT 3
+                """,
+                (
+                    workspace_id,
+                    run["store_id"],
+                    run["completed_at"],
+                    run["completed_at"],
+                ),
+            ).fetchall()
+
+        metric_values = {
+            "gmv": [row["gmv_fen"] for row in metrics],
+            "orders": [row["orders"] for row in metrics],
+            "refunds": [row["refunds"] for row in metrics],
+            "visitors": [row["visitors"] for row in metrics],
+        }
+
+        def total_or_none(values: list[int | None]) -> int | None:
+            return sum(value for value in values if value is not None) if any(
+                value is not None for value in values
+            ) else None
+
+        gmv = total_or_none(metric_values["gmv"])
+        orders = total_or_none(metric_values["orders"])
+        refunds = total_or_none(metric_values["refunds"])
+        visitors = total_or_none(metric_values["visitors"])
+        timestamps = [row["freshness_at"] for row in products]
+        timestamps.extend(row["freshness_at"] for row in metrics)
+        data_as_of = min(timestamps) if timestamps else run["completed_at"] or run["created_at"]
+        return {
+            "dataAsOf": data_as_of,
+            "generatedAt": run["completed_at"] or run["created_at"],
+            "id": f"report_{run_id}",
+            "metricCompleteness": {
+                "authorizedProductCount": len(metrics),
+                "totalProductCount": len(products),
+            },
+            "priorities": [
+                {
+                    "dimension": row["dimension"],
+                    "evidenceIds": json.loads(row["evidence_ids_json"]),
+                    "opportunityScore": row["opportunity_score"],
+                    "productId": row["product_id"],
+                    "productTitle": row["product_title"],
+                    "recommendation": row["recommendation"],
+                    "severity": row["severity"],
+                }
+                for row in diagnoses
+            ],
+            "range": (
+                {
+                    "from": latest_range["range_from"],
+                    "timezone": latest_range["timezone"],
+                    "to": latest_range["range_to"],
+                }
+                if latest_range is not None
+                else None
+            ),
+            "runId": run_id,
+            "storeId": run["store_id"],
+            "summary": {
+                "activeProducts": sum(row["status"] == "active" for row in products),
+                "conversionRate": orders / visitors if orders is not None and visitors else None,
+                "diagnosesCreated": run["diagnoses_created"],
+                "grossMerchandiseValueFen": gmv,
+                "orders": orders,
+                "refunds": refunds,
+                "totalProducts": len(products),
+                "unitPriceFen": round(gmv / orders) if gmv is not None and orders else None,
+            },
+        }
+
     def start_experiment(
         self, workspace_id: str, plan_id: str
     ) -> dict[str, Any]:
@@ -3364,8 +4065,22 @@ class StoreBrainService:
             "outputAssetIds": json.loads(row["output_asset_ids_json"]),
             "planId": row["plan_id"],
             "provider": row["provider"],
+            "referenceAssetIds": json.loads(row["reference_asset_ids_json"]),
             "status": row["status"],
             "submitId": row["submit_id"],
+        }
+
+    @staticmethod
+    def _owned_asset_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "byteSize": row["byte_size"],
+            "createdAt": row["created_at"],
+            "id": row["id"],
+            "mimeType": row["mime_type"],
+            "originalName": row["original_name"],
+            "reviewStatus": row["review_status"],
+            "reviewedAt": row["reviewed_at"],
+            "sha256": row["sha256"],
         }
 
     @staticmethod
@@ -3377,6 +4092,20 @@ class StoreBrainService:
             "id": row["id"],
             "planId": row["plan_id"],
             "reviewerNote": row["reviewer_note"],
+            "status": row["status"],
+        }
+
+    @staticmethod
+    def _scheduled_execution_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "approvalId": row["approval_id"],
+            "completedAt": row["completed_at"],
+            "createdAt": row["created_at"],
+            "errorCode": row["error_code"],
+            "executeAt": row["execute_at"],
+            "executionId": row["execution_id"],
+            "id": row["id"],
+            "planId": row["plan_id"],
             "status": row["status"],
         }
 

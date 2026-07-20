@@ -3,6 +3,7 @@ import type {
   GeneratedAssetTask,
   OptimizationField,
   OptimizationPlan,
+  OwnedAsset,
   ProductSummary
 } from '@hermes/shared'
 import { useEffect, useMemo, useState } from 'react'
@@ -77,16 +78,14 @@ function statusLabel(plan: OptimizationPlan): string {
   return labels[plan.status]
 }
 
-export function ProductOptimizerTab({
-  client,
-  products
-}: {
-  client: StoreBrainM0Client
-  products: ProductSummary[]
-}) {
+export function ProductOptimizerTab({ client, products }: { client: StoreBrainM0Client; products: ProductSummary[] }) {
   const [assetTask, setAssetTask] = useState<GeneratedAssetTask | null>(null)
   const [approvalId, setApprovalId] = useState<null | string>(null)
-  const [busy, setBusy] = useState<null | 'asset' | 'create' | 'refresh' | 'save' | 'submit' | 'validate'>(null)
+
+  const [busy, setBusy] = useState<null | 'asset' | 'create' | 'owned' | 'refresh' | 'save' | 'submit' | 'validate'>(
+    null
+  )
+
   const [creditConfirmed, setCreditConfirmed] = useState(false)
   const [coverSelected, setCoverSelected] = useState(false)
   const [error, setError] = useState<null | string>(null)
@@ -96,11 +95,16 @@ export function ProductOptimizerTab({
   const [selectedProductId, setSelectedProductId] = useState(products[0]?.id ?? '')
   const selectedProduct = products.find(product => product.id === selectedProductId) ?? products[0]
   const [form, setForm] = useState<DraftForm>(() => productForm(selectedProduct ?? products[0]))
+  const [ownedAssets, setOwnedAssets] = useState<OwnedAsset[]>([])
+  const [referenceAssetIds, setReferenceAssetIds] = useState<string[]>([])
   const generatedCoverId = assetTask?.outputAssetIds[0] ?? null
   const fieldSet = useMemo(() => new Set(fields), [fields])
 
   useEffect(() => {
-    if (!selectedProduct) {return}
+    if (!selectedProduct) {
+      return
+    }
+
     setForm(productForm(selectedProduct))
     setPlan(null)
     setAssetTask(null)
@@ -110,18 +114,35 @@ export function ProductOptimizerTab({
     setPrompt(`${selectedProduct.content.title}，抖音团购商品封面，真实茶室环境，主体清晰，留出标题区，不添加虚假文字`)
   }, [selectedProduct])
 
+  useEffect(() => {
+    let cancelled = false
+    void client
+      .listOwnedAssets({ limit: 50 })
+      .then(page => {
+        if (!cancelled) {
+          setOwnedAssets(page.items)
+        }
+      })
+      .catch(caught => {
+        if (!cancelled) {
+          setError(caught instanceof Error ? caught.message : '本店素材库加载失败。')
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [client])
+
   function toggleField(field: OptimizationField) {
-    setFields(current =>
-      current.includes(field) ? current.filter(item => item !== field) : [...current, field]
-    )
+    setFields(current => (current.includes(field) ? current.filter(item => item !== field) : [...current, field]))
   }
 
-  async function run<T>(
-    kind: Exclude<typeof busy, null>,
-    action: () => Promise<T>,
-    complete: (value: T) => void
-  ) {
-    if (busy) {return}
+  async function run<T>(kind: Exclude<typeof busy, null>, action: () => Promise<T>, complete: (value: T) => void) {
+    if (busy) {
+      return
+    }
+
     setBusy(kind)
     setError(null)
 
@@ -135,7 +156,10 @@ export function ProductOptimizerTab({
   }
 
   function createPlan() {
-    if (!selectedProduct || fields.length === 0) {return}
+    if (!selectedProduct || fields.length === 0) {
+      return
+    }
+
     void run(
       'create',
       () =>
@@ -160,11 +184,17 @@ export function ProductOptimizerTab({
 
   function buildChanges(): FieldChange[] {
     const values: Record<OptimizationField, unknown> = {
-      benefits: form.benefits.split('\n').map(value => value.trim()).filter(Boolean),
+      benefits: form.benefits
+        .split('\n')
+        .map(value => value.trim())
+        .filter(Boolean),
       cover: coverSelected ? generatedCoverId : null,
       description: form.description.trim(),
       price: Math.round(Number(form.priceYuan) * 100),
-      tags: form.tags.split(/[,，]/).map(value => value.trim()).filter(Boolean),
+      tags: form.tags
+        .split(/[,，]/)
+        .map(value => value.trim())
+        .filter(Boolean),
       title: form.title.trim()
     }
 
@@ -182,7 +212,10 @@ export function ProductOptimizerTab({
   }
 
   function savePlan() {
-    if (!plan) {return}
+    if (!plan) {
+      return
+    }
+
     void run(
       'save',
       () =>
@@ -205,20 +238,33 @@ export function ProductOptimizerTab({
   }
 
   function validatePlan() {
-    if (!plan) {return}
+    if (!plan) {
+      return
+    }
+
     void run('validate', () => client.validateOptimizationPlan(plan.id), setPlan)
   }
 
   function submitForApproval() {
-    if (!plan || plan.status !== 'ready_for_approval') {return}
-    void run('submit', () => client.requestApproval(plan.id), approval => {
-      setApprovalId(approval.id)
-      setPlan(current => (current ? { ...current, status: 'pending_approval' } : current))
-    })
+    if (!plan || plan.status !== 'ready_for_approval') {
+      return
+    }
+
+    void run(
+      'submit',
+      () => client.requestApproval(plan.id),
+      approval => {
+        setApprovalId(approval.id)
+        setPlan(current => (current ? { ...current, status: 'pending_approval' } : current))
+      }
+    )
   }
 
   function generateCover() {
-    if (!plan || !creditConfirmed || !prompt.trim()) {return}
+    if (!plan || !creditConfirmed || !prompt.trim()) {
+      return
+    }
+
     void run(
       'asset',
       () =>
@@ -229,7 +275,7 @@ export function ProductOptimizerTab({
           modelRef: '5.0',
           planId: plan.id,
           prompt: prompt.trim(),
-          referenceAssetIds: []
+          referenceAssetIds
         }),
       value => {
         setAssetTask(value)
@@ -239,11 +285,86 @@ export function ProductOptimizerTab({
   }
 
   function refreshAsset() {
-    if (!assetTask) {return}
+    if (!assetTask) {
+      return
+    }
+
     void run('refresh', () => client.getAssetTask(assetTask.id), setAssetTask)
   }
 
-  if (!selectedProduct) {return null}
+  async function importOwnedAsset() {
+    if (busy) {
+      return
+    }
+
+    setBusy('owned')
+    setError(null)
+
+    try {
+      const paths = await window.hermesDesktop.selectPaths({
+        filters: [{ extensions: ['png', 'jpg', 'jpeg', 'webp'], name: '商品图片' }],
+        multiple: false,
+        title: '选择确认属于本店的商品素材'
+      })
+
+      const filePath = paths[0]
+
+      if (!filePath) {
+        return
+      }
+
+      const dataUrl = await window.hermesDesktop.readFileDataUrl(filePath)
+      const matched = dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/)
+
+      if (!matched) {
+        throw new Error('所选素材不是受支持的 PNG、JPEG 或 WebP。')
+      }
+
+      const imported = await client.importOwnedAsset({
+        contentBase64: matched[2],
+        mimeType: matched[1] as OwnedAsset['mimeType'],
+        originalName: filePath.split(/[\\/]/).pop() || 'owned-image'
+      })
+
+      setOwnedAssets(current => [imported, ...current.filter(item => item.id !== imported.id)])
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '本店素材导入失败。')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function reviewOwnedAsset(asset: OwnedAsset, decision: 'approve' | 'reject') {
+    if (busy) {
+      return
+    }
+
+    setBusy('owned')
+    setError(null)
+
+    try {
+      const reviewed = await client.reviewOwnedAsset(asset.id, decision)
+      setOwnedAssets(current => current.map(item => (item.id === asset.id ? reviewed : item)))
+
+      if (decision === 'reject') {
+        setReferenceAssetIds(current => current.filter(id => id !== asset.id))
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '本店素材审核失败。')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  function toggleReferenceAsset(assetId: string) {
+    setReferenceAssetIds(current =>
+      current.includes(assetId) ? current.filter(id => id !== assetId) : [...current, assetId]
+    )
+  }
+
+  if (!selectedProduct) {
+    return null
+  }
 
   return (
     <div className="grid gap-4" data-testid="product-optimizer-tab">
@@ -265,12 +386,19 @@ export function ProductOptimizerTab({
           onChange={event => {
             const nextId = event.target.value
 
-            if (plan && !window.confirm('切换商品会放弃当前页面中的优化草稿，是否继续？')) {return}
+            if (plan && !window.confirm('切换商品会放弃当前页面中的优化草稿，是否继续？')) {
+              return
+            }
+
             setSelectedProductId(nextId)
           }}
           value={selectedProduct.id}
         >
-          {products.map(product => <option key={product.id} value={product.id}>{product.content.title}</option>)}
+          {products.map(product => (
+            <option key={product.id} value={product.id}>
+              {product.content.title}
+            </option>
+          ))}
         </select>
         {plan && <Badge variant="outline">{statusLabel(plan)}</Badge>}
       </div>
@@ -279,17 +407,35 @@ export function ProductOptimizerTab({
         <section className="rounded-xl border bg-background p-5">
           <h2 className="text-sm font-semibold">线上基线（创建方案后不可变）</h2>
           <dl className="mt-4 grid gap-3 text-sm">
-            <div><dt className="text-xs text-(--ui-text-tertiary)">标题</dt><dd className="mt-1">{selectedProduct.content.title}</dd></div>
-            <div><dt className="text-xs text-(--ui-text-tertiary)">简介</dt><dd className="mt-1 whitespace-pre-wrap text-(--ui-text-secondary)">{selectedProduct.content.description}</dd></div>
-            <div><dt className="text-xs text-(--ui-text-tertiary)">标签</dt><dd className="mt-1">{selectedProduct.content.tags.join('、') || '未设置'}</dd></div>
-            <div><dt className="text-xs text-(--ui-text-tertiary)">价格</dt><dd className="mt-1">¥{(selectedProduct.content.priceFen / 100).toFixed(2)}</dd></div>
+            <div>
+              <dt className="text-xs text-(--ui-text-tertiary)">标题</dt>
+              <dd className="mt-1">{selectedProduct.content.title}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-(--ui-text-tertiary)">简介</dt>
+              <dd className="mt-1 whitespace-pre-wrap text-(--ui-text-secondary)">
+                {selectedProduct.content.description}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-(--ui-text-tertiary)">标签</dt>
+              <dd className="mt-1">{selectedProduct.content.tags.join('、') || '未设置'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-(--ui-text-tertiary)">价格</dt>
+              <dd className="mt-1">¥{(selectedProduct.content.priceFen / 100).toFixed(2)}</dd>
+            </div>
           </dl>
         </section>
 
         <section className="rounded-xl border bg-background p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold">优化草稿</h2>
-            {!plan && <Button disabled={fields.length === 0 || busy !== null} onClick={createPlan} size="sm">建立优化草稿</Button>}
+            {!plan && (
+              <Button disabled={fields.length === 0 || busy !== null} onClick={createPlan} size="sm">
+                建立优化草稿
+              </Button>
+            )}
           </div>
           <div className="mt-4 flex flex-wrap gap-3">
             {FIELD_OPTIONS.map(option => (
@@ -305,37 +451,132 @@ export function ProductOptimizerTab({
             ))}
           </div>
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <Input aria-label="优化标题" disabled={!fieldSet.has('title')} onChange={event => setForm(value => ({ ...value, title: event.target.value }))} value={form.title} />
-            <Input aria-label="优化价格" disabled={!fieldSet.has('price')} inputMode="decimal" onChange={event => setForm(value => ({ ...value, priceYuan: event.target.value }))} placeholder="价格（元）" value={form.priceYuan} />
-            <Input aria-label="商品成本" inputMode="decimal" onChange={event => setForm(value => ({ ...value, costYuan: event.target.value }))} placeholder="可核实成本（元）" value={form.costYuan} />
-            <Input aria-label="最低毛利率" inputMode="decimal" onChange={event => setForm(value => ({ ...value, minMarginRate: event.target.value }))} placeholder="最低毛利率（%）" value={form.minMarginRate} />
-            <Textarea aria-label="优化简介" className="sm:col-span-2" disabled={!fieldSet.has('description')} onChange={event => setForm(value => ({ ...value, description: event.target.value }))} value={form.description} />
-            <Input aria-label="优化标签" className="sm:col-span-2" disabled={!fieldSet.has('tags')} onChange={event => setForm(value => ({ ...value, tags: event.target.value }))} placeholder="标签用逗号分隔" value={form.tags} />
-            <Textarea aria-label="优化权益" className="sm:col-span-2" disabled={!fieldSet.has('benefits')} onChange={event => setForm(value => ({ ...value, benefits: event.target.value }))} placeholder="每行一项可核实权益" value={form.benefits} />
+            <Input
+              aria-label="优化标题"
+              disabled={!fieldSet.has('title')}
+              onChange={event => setForm(value => ({ ...value, title: event.target.value }))}
+              value={form.title}
+            />
+            <Input
+              aria-label="优化价格"
+              disabled={!fieldSet.has('price')}
+              inputMode="decimal"
+              onChange={event => setForm(value => ({ ...value, priceYuan: event.target.value }))}
+              placeholder="价格（元）"
+              value={form.priceYuan}
+            />
+            <Input
+              aria-label="商品成本"
+              inputMode="decimal"
+              onChange={event => setForm(value => ({ ...value, costYuan: event.target.value }))}
+              placeholder="可核实成本（元）"
+              value={form.costYuan}
+            />
+            <Input
+              aria-label="最低毛利率"
+              inputMode="decimal"
+              onChange={event => setForm(value => ({ ...value, minMarginRate: event.target.value }))}
+              placeholder="最低毛利率（%）"
+              value={form.minMarginRate}
+            />
+            <Textarea
+              aria-label="优化简介"
+              className="sm:col-span-2"
+              disabled={!fieldSet.has('description')}
+              onChange={event => setForm(value => ({ ...value, description: event.target.value }))}
+              value={form.description}
+            />
+            <Input
+              aria-label="优化标签"
+              className="sm:col-span-2"
+              disabled={!fieldSet.has('tags')}
+              onChange={event => setForm(value => ({ ...value, tags: event.target.value }))}
+              placeholder="标签用逗号分隔"
+              value={form.tags}
+            />
+            <Textarea
+              aria-label="优化权益"
+              className="sm:col-span-2"
+              disabled={!fieldSet.has('benefits')}
+              onChange={event => setForm(value => ({ ...value, benefits: event.target.value }))}
+              placeholder="每行一项可核实权益"
+              value={form.benefits}
+            />
           </div>
           <div className="mt-4 grid gap-3 rounded-lg border bg-muted/20 p-3 sm:grid-cols-2">
             <label className="grid gap-1 text-xs text-(--ui-text-secondary)">
               目标指标
-              <select aria-label="方案目标指标" className="h-9 rounded border bg-background px-2 text-sm" onChange={event => setForm(value => ({ ...value, targetMetric: event.target.value as DraftForm['targetMetric'] }))} value={form.targetMetric}>
-                <option value="conversion_rate">转化率</option><option value="gmv">营业额</option><option value="orders">订单量</option><option value="unit_price">客单价</option>
+              <select
+                aria-label="方案目标指标"
+                className="h-9 rounded border bg-background px-2 text-sm"
+                onChange={event =>
+                  setForm(value => ({ ...value, targetMetric: event.target.value as DraftForm['targetMetric'] }))
+                }
+                value={form.targetMetric}
+              >
+                <option value="conversion_rate">转化率</option>
+                <option value="gmv">营业额</option>
+                <option value="orders">订单量</option>
+                <option value="unit_price">客单价</option>
               </select>
             </label>
             <label className="grid gap-1 text-xs text-(--ui-text-secondary)">
               预期方向
-              <select aria-label="方案预期方向" className="h-9 rounded border bg-background px-2 text-sm" onChange={event => setForm(value => ({ ...value, expectedDirection: event.target.value as DraftForm['expectedDirection'] }))} value={form.expectedDirection}>
-                <option value="increase">提升</option><option value="maintain">保持</option><option value="decrease">降低</option>
+              <select
+                aria-label="方案预期方向"
+                className="h-9 rounded border bg-background px-2 text-sm"
+                onChange={event =>
+                  setForm(value => ({
+                    ...value,
+                    expectedDirection: event.target.value as DraftForm['expectedDirection']
+                  }))
+                }
+                value={form.expectedDirection}
+              >
+                <option value="increase">提升</option>
+                <option value="maintain">保持</option>
+                <option value="decrease">降低</option>
               </select>
             </label>
-            <Input aria-label="建议实验天数" inputMode="numeric" onChange={event => setForm(value => ({ ...value, experimentDays: event.target.value }))} placeholder="建议实验天数" value={form.experimentDays} />
-            <Input aria-label="停止条件" onChange={event => setForm(value => ({ ...value, stopCondition: event.target.value }))} value={form.stopCondition} />
-            <Input aria-label="风险说明" onChange={event => setForm(value => ({ ...value, riskNote: event.target.value }))} value={form.riskNote} />
-            <Input aria-label="回滚点" onChange={event => setForm(value => ({ ...value, rollbackPoint: event.target.value }))} value={form.rollbackPoint} />
+            <Input
+              aria-label="建议实验天数"
+              inputMode="numeric"
+              onChange={event => setForm(value => ({ ...value, experimentDays: event.target.value }))}
+              placeholder="建议实验天数"
+              value={form.experimentDays}
+            />
+            <Input
+              aria-label="停止条件"
+              onChange={event => setForm(value => ({ ...value, stopCondition: event.target.value }))}
+              value={form.stopCondition}
+            />
+            <Input
+              aria-label="风险说明"
+              onChange={event => setForm(value => ({ ...value, riskNote: event.target.value }))}
+              value={form.riskNote}
+            />
+            <Input
+              aria-label="回滚点"
+              onChange={event => setForm(value => ({ ...value, rollbackPoint: event.target.value }))}
+              value={form.rollbackPoint}
+            />
           </div>
           {plan && (
             <div className="mt-4 flex flex-wrap gap-2">
-              <Button disabled={busy !== null} onClick={savePlan} size="sm" variant="outline"><Codicon name="save" />保存草稿</Button>
-              <Button disabled={busy !== null} onClick={validatePlan} size="sm"><Codicon name="verified" />检查事实与利润</Button>
-              {plan.status === 'ready_for_approval' && <Button disabled={busy !== null} onClick={submitForApproval} size="sm"><Codicon name="send" />提交审批</Button>}
+              <Button disabled={busy !== null} onClick={savePlan} size="sm" variant="outline">
+                <Codicon name="save" />
+                保存草稿
+              </Button>
+              <Button disabled={busy !== null} onClick={validatePlan} size="sm">
+                <Codicon name="verified" />
+                检查事实与利润
+              </Button>
+              {plan.status === 'ready_for_approval' && (
+                <Button disabled={busy !== null} onClick={submitForApproval} size="sm">
+                  <Codicon name="send" />
+                  提交审批
+                </Button>
+              )}
             </div>
           )}
         </section>
@@ -344,21 +585,116 @@ export function ProductOptimizerTab({
       {plan && fieldSet.has('cover') && (
         <section className="rounded-xl border bg-background p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div><h2 className="text-sm font-semibold">即梦 5.0 封面草图</h2><p className="mt-1 text-xs text-(--ui-text-tertiary)">固定 1:1、单张、2K；生成结果仍需人工选择后才能进入方案。</p></div>
+            <div>
+              <h2 className="text-sm font-semibold">即梦 5.0 封面草图</h2>
+              <p className="mt-1 text-xs text-(--ui-text-tertiary)">
+                固定 1:1、单张、2K；生成结果仍需人工选择后才能进入方案。
+              </p>
+            </div>
             {assetTask && <Badge variant="outline">任务：{assetTask.status}</Badge>}
           </div>
-          <Textarea aria-label="即梦生图提示词" className="mt-4" onChange={event => setPrompt(event.target.value)} value={prompt} />
+          <div className="mt-4 rounded-lg border p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold">本店素材库</h3>
+                <p className="mt-1 text-xs text-(--ui-text-tertiary)">
+                  导入后先确认归属；只有审核通过的素材才能作为即梦参考图。
+                </p>
+              </div>
+              <Button disabled={busy !== null} onClick={() => void importOwnedAsset()} size="sm" variant="outline">
+                <Codicon name="cloud-upload" />
+                导入本店素材
+              </Button>
+            </div>
+            <div className="mt-3 grid gap-2">
+              {ownedAssets.map(asset => (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/30 px-3 py-2 text-xs"
+                  key={asset.id}
+                >
+                  <div>
+                    <p className="font-medium">{asset.originalName}</p>
+                    <p className="mt-0.5 text-(--ui-text-tertiary)">
+                      {(asset.byteSize / 1024).toFixed(0)} KB · {asset.reviewStatus}
+                    </p>
+                  </div>
+                  {asset.reviewStatus === 'pending' && (
+                    <div className="flex gap-2">
+                      <Button
+                        disabled={busy !== null}
+                        onClick={() => void reviewOwnedAsset(asset, 'approve')}
+                        size="sm"
+                        variant="outline"
+                      >
+                        确认归属
+                      </Button>
+                      <Button
+                        disabled={busy !== null}
+                        onClick={() => void reviewOwnedAsset(asset, 'reject')}
+                        size="sm"
+                        variant="outline"
+                      >
+                        拒绝
+                      </Button>
+                    </div>
+                  )}
+                  {asset.reviewStatus === 'approved' && (
+                    <label className="flex items-center gap-2">
+                      <input
+                        aria-label={`选用参考素材 ${asset.originalName}`}
+                        checked={referenceAssetIds.includes(asset.id)}
+                        onChange={() => toggleReferenceAsset(asset.id)}
+                        type="checkbox"
+                      />
+                      用于本次生图
+                    </label>
+                  )}
+                  {asset.reviewStatus === 'rejected' && <Badge variant="outline">已拒绝</Badge>}
+                </div>
+              ))}
+              {ownedAssets.length === 0 && (
+                <p className="text-xs text-(--ui-text-tertiary)">还没有本店素材；不选择参考图时使用文生图。</p>
+              )}
+            </div>
+          </div>
+          <Textarea
+            aria-label="即梦生图提示词"
+            className="mt-4"
+            onChange={event => setPrompt(event.target.value)}
+            value={prompt}
+          />
           <label className="mt-3 flex items-start gap-2 text-sm">
-            <input checked={creditConfirmed} onChange={event => setCreditConfirmed(event.target.checked)} type="checkbox" />
+            <input
+              checked={creditConfirmed}
+              onChange={event => setCreditConfirmed(event.target.checked)}
+              type="checkbox"
+            />
             我确认本次将调用即梦 5.0，并可能消耗账户积分。
           </label>
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button disabled={!creditConfirmed || !prompt.trim() || busy !== null} onClick={generateCover} size="sm"><Codicon name="sparkle" />确认并生成 1 张</Button>
-            {assetTask && ['submitted', 'running'].includes(assetTask.status) && <Button disabled={busy !== null} onClick={refreshAsset} size="sm" variant="outline"><Codicon name="refresh" />刷新生图结果</Button>}
+            <Button disabled={!creditConfirmed || !prompt.trim() || busy !== null} onClick={generateCover} size="sm">
+              <Codicon name="sparkle" />
+              确认并生成 1 张
+            </Button>
+            {assetTask && ['submitted', 'running'].includes(assetTask.status) && (
+              <Button disabled={busy !== null} onClick={refreshAsset} size="sm" variant="outline">
+                <Codicon name="refresh" />
+                刷新生图结果
+              </Button>
+            )}
           </div>
+          <p className="mt-2 text-xs text-(--ui-text-tertiary)">
+            {referenceAssetIds.length > 0
+              ? `已选 ${referenceAssetIds.length} 张本店参考图，将使用即梦图生图。`
+              : '未选参考图，将使用即梦文生图。'}
+          </p>
           {generatedCoverId && (
             <label className="mt-3 flex items-center gap-2 text-xs text-emerald-600">
-              <input checked={coverSelected} onChange={event => setCoverSelected(event.target.checked)} type="checkbox" />
+              <input
+                checked={coverSelected}
+                onChange={event => setCoverSelected(event.target.checked)}
+                type="checkbox"
+              />
               人工选用此素材进入方案：{generatedCoverId}
             </label>
           )}
@@ -370,8 +706,13 @@ export function ProductOptimizerTab({
           <h2 className="text-sm font-semibold">校验结果</h2>
           <ul className="mt-3 grid gap-2">
             {plan.validation.map((finding, index) => (
-              <li className="rounded-lg bg-muted/40 px-3 py-2 text-sm" key={`${finding.code}-${finding.field}-${index}`}>
-                <Badge className="mr-2" variant={finding.severity === 'error' ? 'destructive' : 'outline'}>{finding.severity}</Badge>
+              <li
+                className="rounded-lg bg-muted/40 px-3 py-2 text-sm"
+                key={`${finding.code}-${finding.field}-${index}`}
+              >
+                <Badge className="mr-2" variant={finding.severity === 'error' ? 'destructive' : 'outline'}>
+                  {finding.severity}
+                </Badge>
                 {finding.message}
               </li>
             ))}
@@ -379,7 +720,11 @@ export function ProductOptimizerTab({
         </section>
       )}
 
-      {approvalId && <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm text-emerald-700">已进入审批队列：{approvalId}</p>}
+      {approvalId && (
+        <p className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm text-emerald-700">
+          已进入审批队列：{approvalId}
+        </p>
+      )}
 
       {error && <p className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive">{error}</p>}
     </div>

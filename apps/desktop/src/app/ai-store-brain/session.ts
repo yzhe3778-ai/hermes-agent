@@ -17,6 +17,7 @@ export const desktopStoreBrainSessionBridge: StoreBrainSessionBridge = {
   executeApprovedPlan: authorization => sessionBridge().executeApprovedPlan(authorization),
   openLogin: () => sessionBridge().openLogin(),
   readSnapshot: () => sessionBridge().readSnapshot(),
+  scheduleApprovedPlan: input => sessionBridge().scheduleApprovedPlan(input),
   selectCookieFile: () => sessionBridge().selectCookieFile(),
   status: () => sessionBridge().status(),
   verify: () => sessionBridge().verify()

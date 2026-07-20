@@ -209,11 +209,40 @@ class CreateGeneratedAssetTaskRequest(ApiModel):
     reference_asset_ids: list[str] = Field(default_factory=list, max_length=10)
 
 
+class ImportOwnedAssetRequest(ApiModel):
+    content_base64: str = Field(min_length=4, max_length=12_000_000)
+    mime_type: Literal["image/jpeg", "image/png", "image/webp"]
+    original_name: str = Field(min_length=1, max_length=255)
+
+
+class ReviewOwnedAssetRequest(ApiModel):
+    decision: Literal["approve", "reject"]
+
+
 class ApprovalDecisionRequest(ApiModel):
     confirmed: bool = False
     decision: Literal["approve", "reject", "request_revision"]
     expected_plan_fingerprint: str = Field(min_length=1, max_length=200)
     note: str | None = Field(default=None, max_length=2_000)
+
+
+class ScheduleApprovalRequest(ApiModel):
+    confirmed: bool = False
+    execute_at: datetime
+    expected_plan_fingerprint: str = Field(min_length=1, max_length=200)
+    note: str | None = Field(default=None, max_length=2_000)
+
+    @model_validator(mode="after")
+    def validate_timezone(self) -> "ScheduleApprovalRequest":
+        if self.execute_at.tzinfo is None:
+            raise ValueError("executeAt must include a timezone")
+        return self
+
+
+class CompleteScheduledExecutionRequest(ApiModel):
+    error_code: str | None = Field(default=None, max_length=200)
+    execution_id: str | None = Field(default=None, max_length=200)
+    succeeded: bool
 
 
 class CreateExecutionRequest(ApiModel):
@@ -621,6 +650,7 @@ def create_generated_asset_task(
             aspect_ratio=payload.aspect_ratio,
             count=payload.count,
             credit_confirmed=payload.credit_confirmed,
+            reference_asset_ids=payload.reference_asset_ids,
         )
     except StoreBrainServiceError as error:
         return _problem(error)
@@ -630,6 +660,42 @@ def create_generated_asset_task(
 def get_generated_asset_task(task_id: str, request: Request):
     try:
         return _service().get_generated_asset_task(_workspace_id(request), task_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/assets/owned", status_code=201)
+def import_owned_asset(payload: ImportOwnedAssetRequest, request: Request):
+    try:
+        return _service().import_owned_asset(
+            _workspace_id(request),
+            original_name=payload.original_name,
+            mime_type=payload.mime_type,
+            content_base64=payload.content_base64,
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/assets/owned")
+def list_owned_assets(
+    request: Request,
+    cursor: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    return _service().list_owned_assets(
+        _workspace_id(request), cursor=cursor, limit=limit
+    )
+
+
+@router.post("/assets/owned/{asset_id}/decision")
+def review_owned_asset(
+    asset_id: str, payload: ReviewOwnedAssetRequest, request: Request
+):
+    try:
+        return _service().review_owned_asset(
+            _workspace_id(request), asset_id, decision=payload.decision
+        )
     except StoreBrainServiceError as error:
         return _problem(error)
 
@@ -673,6 +739,60 @@ def decide_approval(
             expected_plan_fingerprint=payload.expected_plan_fingerprint,
             confirmed=payload.confirmed,
             note=payload.note,
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/approvals/{approval_id}/schedule", status_code=201)
+def schedule_approval(
+    approval_id: str, payload: ScheduleApprovalRequest, request: Request
+):
+    try:
+        return _service().schedule_approval(
+            _workspace_id(request),
+            approval_id,
+            execute_at=payload.execute_at.isoformat(),
+            expected_plan_fingerprint=payload.expected_plan_fingerprint,
+            confirmed=payload.confirmed,
+            note=payload.note,
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/scheduled-executions")
+def list_scheduled_executions(
+    request: Request,
+    cursor: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    return _service().list_scheduled_executions(
+        _workspace_id(request), cursor=cursor, limit=limit
+    )
+
+
+@router.post("/scheduled-executions/claim")
+def claim_scheduled_execution(request: Request):
+    try:
+        return _service().claim_due_scheduled_execution(_workspace_id(request))
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.post("/scheduled-executions/{scheduled_id}/complete")
+def complete_scheduled_execution(
+    scheduled_id: str,
+    payload: CompleteScheduledExecutionRequest,
+    request: Request,
+):
+    try:
+        return _service().complete_scheduled_execution(
+            _workspace_id(request),
+            scheduled_id,
+            succeeded=payload.succeeded,
+            execution_id=payload.execution_id,
+            error_code=payload.error_code,
         )
     except StoreBrainServiceError as error:
         return _problem(error)
@@ -828,6 +948,14 @@ def list_patrol_runs(
         cursor=cursor,
         limit=limit,
     )
+
+
+@router.get("/reports/{run_id}")
+def get_patrol_report(run_id: str, request: Request):
+    try:
+        return _service().get_patrol_report(_workspace_id(request), run_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
 
 
 @router.post("/experiments", status_code=201)
