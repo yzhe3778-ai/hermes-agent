@@ -208,7 +208,15 @@ def test_diagnosis_is_deterministic_and_calls_out_missing_metric_authorization(
         f"/api/plugins/ai-store-brain/products/{product['id']}/versions"
     ).json()
     assert len(versions) == 1
-    assert versions[0]["content"]["title"] == "双人下午茶"
+    assert versions[0]["content"] == {
+        "benefits": [],
+        "coverImageUrl": None,
+        "description": "下午功夫茶",
+        "priceFen": 8800,
+        "tags": [],
+        "title": "双人下午茶",
+    }
+    assert "price_fen" not in versions[0]["content"]
 
     evidence = client.get(
         f"/api/plugins/ai-store-brain/evidence/{funnel['evidence'][0]['id']}"

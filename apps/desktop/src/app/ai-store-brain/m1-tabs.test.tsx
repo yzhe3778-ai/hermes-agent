@@ -139,7 +139,7 @@ describe('AI 店脑 M1 标签页', () => {
 
     const version = {
       capturedAt: '2026-07-13T00:00:00Z',
-      content: { ...product.content, title: '历史双人茶位' },
+      content: { ...product.content, priceFen: Number.NaN, title: '历史双人茶位' },
       fingerprint: 'history-fingerprint',
       id: 'version-1',
       productId: product.id
@@ -169,6 +169,9 @@ describe('AI 店脑 M1 标签页', () => {
     expect(screen.getByText('evidence-1')).toBeTruthy()
     expect(client.getEvidence).toHaveBeenCalledWith('evidence-1')
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+
+    expect(screen.getByText(/金额暂不可用/)).toBeTruthy()
+    expect(screen.queryByText(/NaN/)).toBeNull()
 
     fireEvent.click(await screen.findByRole('button', { name: '查找可比同行' }))
     expect(onOpenPeers).toHaveBeenCalledWith(product.id)

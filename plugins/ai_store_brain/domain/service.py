@@ -81,6 +81,18 @@ def _content_fingerprint(content: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def _stored_product_content_to_api(content: dict[str, Any]) -> dict[str, Any]:
+    """Normalize legacy sync snapshots and newer execution snapshots at the API boundary."""
+    return {
+        "benefits": content.get("benefits", []),
+        "coverImageUrl": content.get("coverImageUrl", content.get("cover_image_url")),
+        "description": content.get("description", ""),
+        "priceFen": content.get("priceFen", content.get("price_fen")),
+        "tags": content.get("tags", []),
+        "title": content.get("title", ""),
+    }
+
+
 def _evidence_id(kind: str, *parts: str) -> str:
     digest = hashlib.sha256(":".join((kind, *parts)).encode()).hexdigest()
     return f"evidence_{digest[:24]}"
@@ -1008,7 +1020,9 @@ class StoreBrainService:
         return [
             {
                 "capturedAt": row["captured_at"],
-                "content": json.loads(row["content_json"]),
+                "content": _stored_product_content_to_api(
+                    json.loads(row["content_json"])
+                ),
                 "fingerprint": row["fingerprint"],
                 "id": row["id"],
                 "productId": row["product_id"],

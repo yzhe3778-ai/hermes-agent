@@ -10,7 +10,11 @@ import { cn } from '@/lib/utils'
 
 import type { StoreBrainM0Client } from './client'
 
-function formatFen(value: number): string {
+function formatFen(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return '金额暂不可用'
+  }
+
   return new Intl.NumberFormat('zh-CN', { currency: 'CNY', style: 'currency' }).format(value / 100)
 }
 

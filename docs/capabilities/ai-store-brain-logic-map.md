@@ -61,7 +61,7 @@ AI 店脑统一使用领域码 `SB`（Store Brain），避免与仓库其他逻�
 | `CAP-SB-003` | 会话健康与失效重连         | 清楚知道连接是否可用，失效后安全恢复             | `PAGE-SB-001`, `PAGE-SB-002` | `FLOW-SB-003` | `TEST-SB-008`, `TEST-SB-014`, `TEST-SB-080`                               | M0       | `LOCAL-VERIFIED` |
 | `CAP-SB-004` | 授权经营数据同步           | 读取门店、商品和聚合交易数据并显示新鲜度         | `PAGE-SB-001`, `PAGE-SB-003` | `FLOW-SB-004` | `TEST-SB-013`, `TEST-SB-015`, `TEST-SB-025`~`TEST-SB-028`, `TEST-SB-099` | M0       | `VERIFIED` |
 | `CAP-SB-005` | 经营总览                   | 查看 GMV、订单、转化、退款与优先动作             | `PAGE-SB-003`, `PAGE-SB-004` | `FLOW-SB-005` | `TEST-SB-016`, `TEST-SB-017`, `TEST-SB-029`~`TEST-SB-033`, `TEST-SB-099` | M1       | `VERIFIED` |
-| `CAP-SB-006` | 商品诊断                   | 定位单个商品的问题、证据、机会值和建议动作       | `PAGE-SB-005`, `PAGE-SB-007` | `FLOW-SB-006` | `TEST-SB-018`, `TEST-SB-031`, `TEST-SB-034`                               | M1       | `LOCAL-VERIFIED` |
+| `CAP-SB-006` | 商品诊断                   | 定位单个商品的问题、证据、机会值和建议动作       | `PAGE-SB-005`, `PAGE-SB-007` | `FLOW-SB-006` | `TEST-SB-018`, `TEST-SB-031`, `TEST-SB-034`, `TEST-SB-103`                | M1       | `VERIFIED` |
 | `CAP-SB-007` | 同行对标                   | 基于公开/授权样本分析封面、标题、权益和价格差距  | `PAGE-SB-006`, `PAGE-SB-008` | `FLOW-SB-007` | `TEST-SB-039`, `TEST-SB-040`, `TEST-SB-042`, `TEST-SB-044`, `TEST-SB-049`, `TEST-SB-100` | M2       | `VERIFIED` |
 | `CAP-SB-008` | 商品优化草稿               | 编辑封面、标题、简介、标签、价格和权益并实时预览 | `PAGE-SB-009`                | `FLOW-SB-008` | `TEST-SB-037`, `TEST-SB-038`, `TEST-SB-047`, `TEST-SB-052`~`TEST-SB-055`  | M3       | `LOCAL-VERIFIED` |
 | `CAP-SB-009` | Dreamina 封面生成          | 使用本店素材生成可审核的商品封面候选             | `PAGE-SB-010`                | `FLOW-SB-009` | `TEST-SB-045`, `TEST-SB-046`, `TEST-SB-050`, `TEST-SB-051`, `TEST-SB-102` | M3       | `VERIFIED` |
@@ -600,6 +600,7 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `RULE-SB-060` | 同行价格必须区分精确价/起售价/区间价/未知及整套/每人/每小时/单位未知；采集时间与来源发布日期分开保存；只有精确整套价进入套餐中位价 | `DATA-SB-009`, `API-SB-018` | `TEST-SB-040`, `TEST-SB-096`, `TEST-SB-100` |
 | `RULE-SB-061` | 标题适配器可穿过当前固定商品编辑控件、类目提示和多步表单；若终点只有“提交审核”，必须在改变输入和点击前失败关闭，不得把异步审核冒充可即时回滚写入 | `API-SB-005`, `FLOW-SB-011` | `TEST-SB-081`, `TEST-SB-101` |
 | `RULE-SB-062` | Dreamina 成功结果必须兼容真实 `result_json.images`，下载到任务专属目录并校验路径、签名和 8 MB 上限；Renderer/API 只能看到素材 ID、尺寸、MIME、大小和 data URL，不得看到本地路径 | `DATA-SB-025`, `API-SB-039` | `TEST-SB-098`, `TEST-SB-102` |
+| `RULE-SB-063` | 商品版本内容在 API 边界统一为 camelCase；兼容历史 snake_case 快照，界面不得把缺失或非有限金额显示为 `NaN` | `DATA-SB-007`, `PAGE-SB-007` | `TEST-SB-103` |
 
 ---
 
@@ -723,6 +724,7 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `TEST-SB-100` | 真实成都商品从已登录 Chrome 可见页核对后，将 3 个公开同行样本严格导入隔离数据库；起售价、每人区间价和来源发布日期原样保留且不进入精确套餐中位价 | 真实公开网页 + isolated CLI/service E2E | `RULE-SB-024`~`RULE-SB-027`, `RULE-SB-057`, `RULE-SB-060` | M2 | `VERIFIED` |
 | `TEST-SB-101` | 真实商品编辑页使用当前固定编辑控件并穿过类目提示/多步表单；发现仅有“提交审核”时不改输入、不点击提交，退出后重读线上标题保持原值 | 已登录 Chrome + Electron adapter test | `RULE-SB-041`, `RULE-SB-046`, `RULE-SB-061` | M4 | `VERIFIED` |
 | `TEST-SB-102` | 真实 Dreamina `result_json.images` 可回读 2048×2048 产物；服务端只接受任务目录内的有效图片并记录积分前后值，页面可预览/下载且响应不泄露路径 | CLI smoke + adapter/service/API/component | `RULE-SB-029`, `RULE-SB-062` | M3 | `VERIFIED` |
+| `TEST-SB-103` | 历史 snake_case 商品版本由服务端规范化为 camelCase；桌面遇到非有限价格显示“金额暂不可用”，真实 Electron 版本历史不出现 `NaN` | service/API/component + real Electron IPC | `RULE-SB-023`, `RULE-SB-063` | M1 | `VERIFIED` |
 
 ### 9.4 当前可重复证据（2026-07-20）
 
@@ -734,7 +736,7 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `EVIDENCE-SB-004` | `npm exec vitest -- run apps/shared/src/ai-store-brain/contracts.test.ts` | 6 passed | 连接、北京时间自然日、同步、方案、审批令牌、错误契约 |
 | `EVIDENCE-SB-005` | `npm run test:ui -- src/app/routes.test.ts src/app/chat/right-rail/browser-pane.test.tsx src/app/right-sidebar/index.test.tsx`（`apps/desktop`） | 3 files / 44 tests passed | 路由、专用浏览器分区、侧栏回归 |
 | `EVIDENCE-SB-006` | `ruff check plugins/ai_store_brain`、AI 店脑目标 ESLint、shared typecheck、`npm exec vite -- build` | passed | 代码质量、类型、生产构建 |
-| `EVIDENCE-SB-007` | `node scripts/check-ai-store-brain-logic-map.mjs` | PASS：14 CAP / 15 PAGE / 92 BTN / 72 ACT / 14 FLOW / 25 DATA / 39 API / 62 RULE / 102 TEST | 地图关系与编号治理 |
+| `EVIDENCE-SB-007` | `node scripts/check-ai-store-brain-logic-map.mjs` | PASS：14 CAP / 15 PAGE / 92 BTN / 72 ACT / 14 FLOW / 25 DATA / 39 API / 63 RULE / 103 TEST | 地图关系与编号治理 |
 | `EVIDENCE-SB-008` | 隔离 Electron Cookie 导入 E2E：`/Users/ruoyu/Downloads/cookies (2).txt` | 安全导入 161 条/3 个域，连接授权门店，读取 2 条当前页商品；未输出 Cookie 值 | `TEST-SB-023` 真实成功分支 |
 | `EVIDENCE-SB-009` | 已登录 Chrome + CDP 只读观测 | 捕获 `life.douyin.com/napi/v1/web/home/biz/view`，DOM 可读今日经营、周经营解读、经营分和本地推聚合数据；未读取 Cookie/LocalStorage、未执行平台写入 | M1 真实指标接口发现与字段校准 |
 | `EVIDENCE-SB-010` | 全新临时 Electron userData + 最新 Cookie → 编译期近 7 日读取 → `ReadSnapshot` 严格校验 → 独立 SQLite migration 10 → `GET /overview` 同口径复核 | `businessMetricsCapability=true`、`storeMetricsCount=1`、2 个商品、同步 `succeeded`、1 条门店指标证据；GMV/订单/核销/退款与登录后台校准值一致；无 Cookie/DOM/LocalStorage 输出 | `CAP-SB-004`, `CAP-SB-005`, `API-SB-038`, `TEST-SB-099` |
@@ -745,8 +747,9 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `EVIDENCE-SB-015` | 已登录 Chrome 打开真实商品 `1867699113604123` 编辑页 | 唯一编辑控件现为 `#1867699113604123_edit`，需经过“确认已知悉”与“下一步”；最终只有“提交审核/保存草稿”，没有可即时验证的直接保存。未填写、未提交，选择“不保存”退出后重读仍为原名；适配器新增 `PLATFORM_REVIEW_REQUIRED` 失败关闭与回归测试 | `CAP-SB-011`, `RULE-SB-041`, `RULE-SB-046`, `RULE-SB-061`, `TEST-SB-101` |
 | `EVIDENCE-SB-016` | 生产 `DreaminaCliAdapter` 对既有 submit_id 只读回查（未再次提交）+ service/API/component 自动测试 | 真实返回 `result_json.images` 被识别为 1 张 2048×2048 且下载成功，余额仍为 13122；任务专属目录落盘、路径/签名/大小校验、积分前后记录、data URL 预览/下载和无本地路径泄漏测试通过 | `CAP-SB-009`, `DATA-SB-025`, `API-SB-039`, `RULE-SB-062`, `TEST-SB-102` |
 | `EVIDENCE-SB-017` | 正式数据库只执行 migration 14 后，以 `sqlite3` 复核 `schema_migrations`、`patrol_runs` 列和正式 Cron | migration 14 于 `2026-07-20T12:33:47.859Z` 成功；新增 trace/steps/duration/model/cost/error 字段，旧成功运行完整保留；job `80de39445861` 仍 active，下一次 `2026-07-21T09:00:00+08:00`，未运行巡店、未写平台 | `DATA-SB-014`, `RULE-SB-037`, `TEST-SB-059`, `TEST-SB-066` |
-| `EVIDENCE-SB-018` | Product Design audit + in-app Browser 对生产组件只读验收壳执行 1487/1280/1024 截图、DOM 宽度与键盘切换检查 | 三档 `scrollWidth === clientWidth`；五 Tab 可达，方向键从诊断进入同行；P0/P1/P2 为 0。截图和报告保存于 `docs/assets/ai-store-brain-audit-2026-07-20/` 与 `docs/product/2026-07-20-ai-store-brain-product-design-audit.md`；真实 Electron IPC 窗口复核仍保留 | `CAP-SB-001`, `RULE-SB-002`, `RULE-SB-050`, `TEST-SB-086`~`TEST-SB-088` |
+| `EVIDENCE-SB-018` | Product Design audit + in-app Browser 对生产组件只读验收壳执行 1487/1280/1024 截图、DOM 宽度与键盘切换检查 | 三档 `scrollWidth === clientWidth`；五 Tab 可达，方向键从诊断进入同行；P0/P1/P2 为 0。生产组件截图与报告已保存；真实 Electron IPC 复核见 `EVIDENCE-SB-020` | `CAP-SB-001`, `RULE-SB-002`, `RULE-SB-050`, `TEST-SB-086`~`TEST-SB-088` |
 | `EVIDENCE-SB-019` | Desktop 组件/Sidebar 测试 + 重复 profile/plugin 注册契约 + 正式 Cron/SQLite 只读复核 | 加载、空态、错误重试和 Sidebar 选中态可重复；两次 Agent 入口保持同一 profile、逐字相同 SOUL、同一 edge plugin，插件 manifest 与注册上下文均为零 model tools；正式 job `80de39445861` 仍 active、下一次 `2026-07-21T09:00:00+08:00`，migration 14 和测试商品原名仍在，未触发巡店、未写平台 | `TEST-SB-002`, `TEST-SB-026`, `TEST-SB-037`, `TEST-SB-041`, `TEST-SB-059`, `TEST-SB-066` |
+| `EVIDENCE-SB-020` | 隔离 Hermes Desktop 真实 Electron IPC 主窗口复核 + service/component 回归 | 三件真实商品、经营总览、诊断与巡店页可达；发现旧同步版本 snake_case 导致 `¥NaN` 后完成接口兼容和界面兜底，重启真实后端后版本历史显示 `¥18.80`。截图 04—08 已保存，未触发同步、巡店或平台写入 | `CAP-SB-001`, `CAP-SB-006`, `RULE-SB-050`, `RULE-SB-063`, `TEST-SB-088`, `TEST-SB-103` |
 
 完整 Desktop typecheck、生产 build、AI 店脑目标 ESLint、shared typecheck 和 Ruff 均通过。全桌面 ESLint 仍有 17 个与 AI 店脑无关的既有错误（视频工作室、聊天侧栏、标题栏等），本批次不改动这些并行开发区域；`TEST-SB-085` 的 AI 店脑发布门槛已通过。
 
@@ -839,8 +842,8 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | 正式 Cron | PASS；正式 job active、Gateway ticker 健康、手动同任务触发成功并产生 1 次巡店/8 条诊断/审计记录 |
 | 正式数据库 migration 14 | PASS；新增巡店 trace/steps/duration/model/cost/error 字段，旧运行保留，未运行巡店或平台写入 |
 | 真实标题安全门禁 | PASS；识别当前多步编辑页与“提交审核”，未填写/未提交，退出后重读原名；返回 `PLATFORM_REVIEW_REQUIRED` |
-| Product Design 生产组件审计 | PASS（本地）；1487/1280/1024 无横向溢出，五 Tab 与键盘切换通过，P0/P1/P2 为 0；真实 Electron IPC 窗口仍待截图复核 |
-| `node scripts/check-ai-store-brain-logic-map.mjs` | PASS；14 CAP / 15 PAGE / 92 BTN / 72 ACT / 14 FLOW / 25 DATA / 39 API / 62 RULE / 102 TEST |
+| Product Design 生产组件审计 | PASS；1487/1280/1024 生产组件与 1297×768 真实 Electron IPC 主窗口均完成复核；三件真实商品、诊断、版本历史与巡店可达，P0/P1/P2 为 0 |
+| `node scripts/check-ai-store-brain-logic-map.mjs` | PASS；14 CAP / 15 PAGE / 92 BTN / 72 ACT / 14 FLOW / 25 DATA / 39 API / 63 RULE / 103 TEST |
 
 ### 14.2 已验证安全边界
 
