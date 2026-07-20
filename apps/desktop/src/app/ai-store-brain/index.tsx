@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils'
 
 import { desktopStoreBrainSessionBridge } from './session'
 import { type StoreBrainM0Client, storeBrainClient } from './client'
+import { ensureStoreBrainProfile } from './profile'
 
 const STORE_BRAIN_TABS = [
   {
@@ -82,6 +83,7 @@ const DISCONNECTED_STATUS: StoreBrainConnectionStatus = {
 interface AiStoreBrainViewProps extends React.ComponentProps<'section'> {
   client?: StoreBrainM0Client
   connection?: StoreBrainConnectionStatus
+  ensureProfile?: () => Promise<{ created: boolean; profileId: string }>
   lastSyncedAt?: null | string
   onConnect?: () => Promise<void> | void
   onImportCookies?: () => Promise<void> | void
@@ -315,6 +317,7 @@ export function AiStoreBrainView({
   className,
   client = storeBrainClient,
   connection,
+  ensureProfile = ensureStoreBrainProfile,
   lastSyncedAt: controlledLastSyncedAt = null,
   onConnect,
   onImportCookies,
@@ -345,6 +348,7 @@ export function AiStoreBrainView({
     let cancelled = false
     const refresh = () => {
       void Promise.resolve()
+        .then(() => ensureProfile())
         .then(() => Promise.all([sessionBridge.status(), client.getConnection().catch(() => DISCONNECTED_STATUS)]))
         .then(async ([session, business]) => {
           if (cancelled) return
@@ -365,7 +369,7 @@ export function AiStoreBrainView({
       cancelled = true
       window.clearInterval(interval)
     }
-  }, [client, connection, sessionBridge, sessionStatus.state])
+  }, [client, connection, ensureProfile, sessionBridge, sessionStatus.state])
 
   async function run(kind: ActionKind, action?: () => Promise<void> | void) {
     if (!action || busy) {
@@ -424,6 +428,7 @@ export function AiStoreBrainView({
       'sync',
       onSync ??
         (async () => {
+          await ensureProfile()
           const snapshot = await sessionBridge.readSnapshot()
           const to = new Date()
           const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1_000)

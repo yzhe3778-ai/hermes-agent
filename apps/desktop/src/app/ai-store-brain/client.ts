@@ -17,8 +17,9 @@ import {
   type TimeRange
 } from '@hermes/shared'
 
+import { AI_STORE_BRAIN_PROFILE_ID } from './profile'
+
 const API_PREFIX = '/api/plugins/ai-store-brain'
-export const AI_STORE_BRAIN_PROFILE_ID = 'ai-store-brain'
 
 type QueryValue = boolean | number | string | null | undefined
 
