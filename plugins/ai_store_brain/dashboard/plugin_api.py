@@ -175,14 +175,58 @@ class CreatePeerSampleRequest(ApiModel):
     captured_at: datetime
     city: str | None = Field(default=None, max_length=80)
     distance_meters: int | None = Field(default=None, ge=0, le=1_000_000)
+    price_kind: Literal["exact", "starting_from", "range", "unknown"] | None = None
     price_fen: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    price_max_fen: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    price_min_fen: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    price_unit: Literal["package", "per_person", "per_hour", "unknown"] | None = None
     product_id: str = Field(min_length=1, max_length=200)
     source_label: str = Field(min_length=1, max_length=120)
+    source_published_at: datetime | None = None
     source_url: str = Field(min_length=8, max_length=2_000)
     store_name: str = Field(min_length=1, max_length=120)
     summary: str = Field(min_length=1, max_length=500)
     tags: list[str] = Field(default_factory=list, max_length=20)
     title: str = Field(min_length=1, max_length=240)
+
+    @model_validator(mode="after")
+    def validate_price_shape(self) -> "CreatePeerSampleRequest":
+        kind = self.price_kind
+        if kind is None:
+            kind = "exact" if self.price_fen is not None else "unknown"
+            self.price_kind = kind
+        if self.price_unit is None:
+            self.price_unit = "package" if kind == "exact" else "unknown"
+        if kind == "exact" and (
+            self.price_fen is None
+            or self.price_min_fen is not None
+            or self.price_max_fen is not None
+        ):
+            raise ValueError("exact price requires priceFen only")
+        if kind == "starting_from" and (
+            self.price_min_fen is None
+            or self.price_fen is not None
+            or self.price_max_fen is not None
+        ):
+            raise ValueError("starting-from price requires priceMinFen only")
+        if kind == "range" and (
+            self.price_min_fen is None
+            or self.price_max_fen is None
+            or self.price_min_fen > self.price_max_fen
+            or self.price_fen is not None
+        ):
+            raise ValueError("range price requires ordered min/max values")
+        if kind == "unknown" and any(
+            value is not None
+            for value in (self.price_fen, self.price_min_fen, self.price_max_fen)
+        ):
+            raise ValueError("unknown price cannot include amounts")
+        if (
+            self.source_published_at is not None
+            and self.source_published_at.utcoffset() is None
+        ):
+            raise ValueError("sourcePublishedAt must include a timezone offset")
+        return self
 
 
 class SavePeerGroupRequest(ApiModel):
@@ -576,9 +620,11 @@ def get_overview(
 def create_peer_sample(payload: CreatePeerSampleRequest, request: Request):
     try:
         value = payload.model_dump(by_alias=False, mode="json")
-        value["captured_at"] = payload.captured_at.isoformat().replace(
-            "+00:00", "Z"
-        )
+        value["captured_at"] = payload.captured_at.isoformat().replace("+00:00", "Z")
+        if payload.source_published_at is not None:
+            value["source_published_at"] = (
+                payload.source_published_at.isoformat().replace("+00:00", "Z")
+            )
         return _service().create_peer_sample(_workspace_id(request), value)
     except StoreBrainServiceError as error:
         return _problem(error)

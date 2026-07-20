@@ -1,4 +1,4 @@
-import type { PeerComparison, PeerSample, ProductSummary } from '@hermes/shared'
+import type { PeerComparison, PeerPriceKind, PeerPriceUnit, PeerSample, ProductSummary } from '@hermes/shared'
 import { useEffect, useMemo, useState } from 'react'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -19,11 +19,33 @@ import { cn } from '@/lib/utils'
 
 import type { StoreBrainM0Client } from './client'
 
-const EMPTY_FORM = {
+interface PeerFormState {
+  city: string
+  distanceMeters: string
+  priceKind: PeerPriceKind
+  priceMaxYuan: string
+  priceMinYuan: string
+  priceUnit: PeerPriceUnit
+  priceYuan: string
+  sourceLabel: string
+  sourcePublishedDate: string
+  sourceUrl: string
+  storeName: string
+  summary: string
+  tags: string
+  title: string
+}
+
+const EMPTY_FORM: PeerFormState = {
   city: '',
   distanceMeters: '',
+  priceKind: 'unknown',
+  priceMaxYuan: '',
+  priceMinYuan: '',
+  priceUnit: 'unknown',
   priceYuan: '',
   sourceLabel: '公开商品页',
+  sourcePublishedDate: '',
   sourceUrl: '',
   storeName: '',
   summary: '',
@@ -37,6 +59,37 @@ function formatFen(value: null | number): string {
   }
 
   return new Intl.NumberFormat('zh-CN', { currency: 'CNY', style: 'currency' }).format(value / 100)
+}
+
+function formatPeerPrice(sample: PeerSample): string {
+  const unit =
+    sample.priceUnit === 'per_person'
+      ? '/人'
+      : sample.priceUnit === 'per_hour'
+        ? '/小时'
+        : sample.priceUnit === 'unknown'
+          ? '（单位未说明）'
+          : ''
+
+  if (sample.priceKind === 'exact') {
+    return `${formatFen(sample.priceFen)}${unit}`
+  }
+
+  if (sample.priceKind === 'starting_from') {
+    return sample.priceMinFen === null ? '起售价未提供' : `${formatFen(sample.priceMinFen)}起${unit}`
+  }
+
+  if (sample.priceKind === 'range') {
+    return sample.priceMinFen === null || sample.priceMaxFen === null
+      ? '价格区间未提供'
+      : `${formatFen(sample.priceMinFen)}—${formatFen(sample.priceMaxFen)}${unit}`
+  }
+
+  return '价格未提供'
+}
+
+function yuanToFen(value: string): number {
+  return Math.round(Number(value) * 100)
 }
 
 export function PeerBenchmarkTab({
@@ -155,13 +208,30 @@ export function PeerBenchmarkTab({
     setError(null)
 
     try {
+      const price =
+        form.priceKind === 'exact'
+          ? { priceFen: yuanToFen(form.priceYuan), priceKind: form.priceKind }
+          : form.priceKind === 'starting_from'
+            ? { priceKind: form.priceKind, priceMinFen: yuanToFen(form.priceMinYuan) }
+            : form.priceKind === 'range'
+              ? {
+                  priceKind: form.priceKind,
+                  priceMaxFen: yuanToFen(form.priceMaxYuan),
+                  priceMinFen: yuanToFen(form.priceMinYuan)
+                }
+              : { priceKind: form.priceKind }
+
       const sample = await client.createPeerSample({
         capturedAt: new Date().toISOString(),
         ...(form.city.trim() ? { city: form.city.trim() } : {}),
         ...(form.distanceMeters ? { distanceMeters: Math.round(Number(form.distanceMeters)) } : {}),
-        ...(form.priceYuan ? { priceFen: Math.round(Number(form.priceYuan) * 100) } : {}),
+        ...price,
+        priceUnit: form.priceUnit,
         productId: selectedProduct.id,
         sourceLabel: form.sourceLabel.trim(),
+        ...(form.sourcePublishedDate
+          ? { sourcePublishedAt: new Date(`${form.sourcePublishedDate}T00:00:00+08:00`).toISOString() }
+          : {}),
         sourceUrl: form.sourceUrl.trim(),
         storeName: form.storeName.trim(),
         summary: form.summary.trim(),
@@ -307,7 +377,13 @@ export function PeerBenchmarkTab({
                 ))}
               </div>
               <p className="text-xs text-(--ui-text-tertiary)">
-                {formatFen(sample.priceFen)} · {sample.city ?? '城市未提供'} · {sample.sourceLabel}
+                {formatPeerPrice(sample)} · {sample.city ?? '城市未提供'} · {sample.sourceLabel}
+              </p>
+              <p className="text-xs text-(--ui-text-tertiary)">
+                来源日期：
+                {sample.sourcePublishedAt
+                  ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' }).format(new Date(sample.sourcePublishedAt))
+                  : '未提供'}
               </p>
             </button>
           )
@@ -369,13 +445,83 @@ export function PeerBenchmarkTab({
               placeholder="https://公开来源地址"
               value={form.sourceUrl}
             />
-            <Input
-              aria-label="同行价格"
-              inputMode="decimal"
-              onChange={event => setForm(current => ({ ...current, priceYuan: event.target.value }))}
-              placeholder="价格（元）"
-              value={form.priceYuan}
-            />
+            <label className="grid gap-1 text-xs text-(--ui-text-tertiary)">
+              价格口径
+              <select
+                aria-label="同行价格口径"
+                className="h-9 rounded border bg-background px-2 text-sm text-foreground"
+                onChange={event =>
+                  setForm(current => ({
+                    ...current,
+                    priceKind: event.target.value as PeerPriceKind,
+                    priceMaxYuan: '',
+                    priceMinYuan: '',
+                    priceUnit: event.target.value === 'exact' ? 'package' : 'unknown',
+                    priceYuan: ''
+                  }))
+                }
+                value={form.priceKind}
+              >
+                <option value="unknown">页面未给出价格</option>
+                <option value="exact">精确套餐价</option>
+                <option value="starting_from">起售价</option>
+                <option value="range">价格区间</option>
+              </select>
+            </label>
+            {form.priceKind === 'exact' && (
+              <Input
+                aria-label="同行精确价格"
+                inputMode="decimal"
+                onChange={event => setForm(current => ({ ...current, priceYuan: event.target.value }))}
+                placeholder="精确价格（元）"
+                value={form.priceYuan}
+              />
+            )}
+            {form.priceKind === 'starting_from' && (
+              <Input
+                aria-label="同行起售价"
+                inputMode="decimal"
+                onChange={event => setForm(current => ({ ...current, priceMinYuan: event.target.value }))}
+                placeholder="起售价（元）"
+                value={form.priceMinYuan}
+              />
+            )}
+            {form.priceKind === 'range' && (
+              <>
+                <Input
+                  aria-label="同行最低价格"
+                  inputMode="decimal"
+                  onChange={event => setForm(current => ({ ...current, priceMinYuan: event.target.value }))}
+                  placeholder="最低价（元）"
+                  value={form.priceMinYuan}
+                />
+                <Input
+                  aria-label="同行最高价格"
+                  inputMode="decimal"
+                  onChange={event => setForm(current => ({ ...current, priceMaxYuan: event.target.value }))}
+                  placeholder="最高价（元）"
+                  value={form.priceMaxYuan}
+                />
+              </>
+            )}
+            {form.priceKind !== 'unknown' && (
+              <label className="grid gap-1 text-xs text-(--ui-text-tertiary)">
+                计价单位
+                <select
+                  aria-label="同行计价单位"
+                  className="h-9 rounded border bg-background px-2 text-sm text-foreground"
+                  onChange={event =>
+                    setForm(current => ({ ...current, priceUnit: event.target.value as PeerPriceUnit }))
+                  }
+                  value={form.priceUnit}
+                >
+                  <option value="package">整套</option>
+                  <option value="per_person">每人</option>
+                  <option value="per_hour">每小时</option>
+                  <option value="unknown">页面未说明</option>
+                </select>
+              </label>
+            )}
             <Input
               aria-label="同行城市"
               onChange={event => setForm(current => ({ ...current, city: event.target.value }))}
@@ -395,6 +541,12 @@ export function PeerBenchmarkTab({
               placeholder="标签，用逗号分隔"
               value={form.tags}
             />
+            <Input
+              aria-label="同行来源发布日期"
+              onChange={event => setForm(current => ({ ...current, sourcePublishedDate: event.target.value }))}
+              type="date"
+              value={form.sourcePublishedDate}
+            />
             <Textarea
               aria-label="同行结构摘要"
               className="sm:col-span-2"
@@ -410,7 +562,17 @@ export function PeerBenchmarkTab({
             </Button>
             <Button
               disabled={
-                !form.storeName.trim() || !form.title.trim() || !form.sourceUrl.trim() || !form.summary.trim() || busy
+                !form.storeName.trim() ||
+                !form.title.trim() ||
+                !form.sourceUrl.trim() ||
+                !form.summary.trim() ||
+                (form.priceKind === 'exact' && !form.priceYuan) ||
+                (form.priceKind === 'starting_from' && !form.priceMinYuan) ||
+                (form.priceKind === 'range' &&
+                  (!form.priceMinYuan ||
+                    !form.priceMaxYuan ||
+                    Number(form.priceMinYuan) > Number(form.priceMaxYuan))) ||
+                busy
               }
               onClick={() => void addSample()}
               type="button"

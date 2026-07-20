@@ -290,9 +290,14 @@ export interface PeerSample {
   city: null | string;
   distanceMeters: null | number;
   id: EntityId;
+  priceKind: PeerPriceKind;
   priceFen: null | number;
+  priceMaxFen: null | number;
+  priceMinFen: null | number;
+  priceUnit: PeerPriceUnit;
   qualityScore: number;
   sourceLabel: string;
+  sourcePublishedAt: null | StoreBrainIsoDateTime;
   sourceUrl: string;
   storeName: string;
   summary: string;
@@ -300,13 +305,21 @@ export interface PeerSample {
   title: string;
 }
 
+export type PeerPriceKind = "exact" | "starting_from" | "range" | "unknown";
+export type PeerPriceUnit = "package" | "per_person" | "per_hour" | "unknown";
+
 export interface CreatePeerSampleInput {
   capturedAt: StoreBrainIsoDateTime;
   city?: string;
   distanceMeters?: number;
+  priceKind?: PeerPriceKind;
   priceFen?: number;
+  priceMaxFen?: number;
+  priceMinFen?: number;
+  priceUnit?: PeerPriceUnit;
   productId: EntityId;
   sourceLabel: string;
+  sourcePublishedAt?: StoreBrainIsoDateTime;
   sourceUrl: string;
   storeName: string;
   summary: string;

@@ -12,6 +12,7 @@ from plugins.ai_store_brain.domain.service import (
     StoreBrainService,
     StoreBrainServiceError,
 )
+from plugins.ai_store_brain.domain.peers import normalize_peer_price
 
 
 def register_cli(parser: argparse.ArgumentParser) -> None:
@@ -84,8 +85,13 @@ def _load_peer_import_file(file_path: str) -> list[dict[str, Any]]:
         "captured_at",
         "city",
         "distance_meters",
+        "price_kind",
         "price_fen",
+        "price_max_fen",
+        "price_min_fen",
+        "price_unit",
         "source_label",
+        "source_published_at",
         "source_url",
         "store_name",
         "summary",
@@ -140,6 +146,21 @@ def _load_peer_import_file(file_path: str) -> list[dict[str, Any]]:
             raise StoreBrainServiceError(
                 "INVALID_REQUEST", "同行样本 captured_at 必须包含时区。", status=400
             )
+        if item.get("source_published_at") is not None:
+            if not isinstance(item["source_published_at"], str):
+                raise StoreBrainServiceError(
+                    "INVALID_REQUEST", "同行样本来源日期不符合要求。", status=400
+                )
+            try:
+                source_published_at = datetime.fromisoformat(
+                    item["source_published_at"].replace("Z", "+00:00")
+                )
+            except ValueError:
+                source_published_at = None
+            if source_published_at is None or source_published_at.tzinfo is None:
+                raise StoreBrainServiceError(
+                    "INVALID_REQUEST", "同行样本来源日期必须包含时区。", status=400
+                )
         if item.get("city") is not None and (
             not isinstance(item["city"], str) or len(item["city"]) > 80
         ):
@@ -149,14 +170,25 @@ def _load_peer_import_file(file_path: str) -> list[dict[str, Any]]:
         for key, maximum in (
             ("distance_meters", 1_000_000),
             ("price_fen", 1_000_000_000),
+            ("price_min_fen", 1_000_000_000),
+            ("price_max_fen", 1_000_000_000),
         ):
             number = item.get(key)
             if number is not None and (
-                not isinstance(number, int) or isinstance(number, bool) or number < 0 or number > maximum
+                not isinstance(number, int)
+                or isinstance(number, bool)
+                or number < 0
+                or number > maximum
             ):
                 raise StoreBrainServiceError(
                     "INVALID_REQUEST", f"同行样本 {key} 不符合要求。", status=400
                 )
+        try:
+            item = normalize_peer_price(item)
+        except ValueError:
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "同行价格口径与金额字段不匹配。", status=400
+            ) from None
         if (
             not isinstance(item["tags"], list)
             or len(item["tags"]) > 20

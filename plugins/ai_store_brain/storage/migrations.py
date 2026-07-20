@@ -468,6 +468,30 @@ CREATE INDEX store_metrics_store_range_idx
 ON store_metrics(workspace_id, store_id, range_to DESC, freshness_at DESC);
 """
 
+MIGRATION_11 = """
+ALTER TABLE peer_samples
+ADD COLUMN price_kind TEXT NOT NULL DEFAULT 'unknown'
+CHECK(price_kind IN ('exact', 'starting_from', 'range', 'unknown'));
+ALTER TABLE peer_samples
+ADD COLUMN price_min_fen INTEGER CHECK(price_min_fen IS NULL OR price_min_fen >= 0);
+ALTER TABLE peer_samples
+ADD COLUMN price_max_fen INTEGER CHECK(price_max_fen IS NULL OR price_max_fen >= 0);
+
+UPDATE peer_samples
+SET price_kind = CASE WHEN price_fen IS NULL THEN 'unknown' ELSE 'exact' END;
+"""
+
+MIGRATION_12 = """
+ALTER TABLE peer_samples
+ADD COLUMN price_unit TEXT NOT NULL DEFAULT 'unknown'
+CHECK(price_unit IN ('package', 'per_person', 'per_hour', 'unknown'));
+ALTER TABLE peer_samples
+ADD COLUMN source_published_at TEXT;
+
+UPDATE peer_samples
+SET price_unit = CASE WHEN price_kind = 'exact' THEN 'package' ELSE 'unknown' END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -479,6 +503,8 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (8, MIGRATION_8),
     (9, MIGRATION_9),
     (10, MIGRATION_10),
+    (11, MIGRATION_11),
+    (12, MIGRATION_12),
 )
 
 

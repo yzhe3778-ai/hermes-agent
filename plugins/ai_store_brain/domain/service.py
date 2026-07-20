@@ -23,6 +23,7 @@ from plugins.ai_store_brain.adapters.cron import HermesCronAdapter
 from plugins.ai_store_brain.domain.diagnostics import diagnose_product
 from plugins.ai_store_brain.domain.peers import (
     is_public_https_url,
+    normalize_peer_price,
     quality_score,
     synthesize_comparison,
 )
@@ -1128,6 +1129,12 @@ class StoreBrainService:
         self, workspace_id: str, sample: dict[str, Any]
     ) -> dict[str, Any]:
         self.initialize()
+        try:
+            sample = normalize_peer_price(sample)
+        except ValueError:
+            raise StoreBrainServiceError(
+                "INVALID_REQUEST", "同行价格口径与金额字段不匹配。", status=400
+            ) from None
         if not is_public_https_url(sample["source_url"]):
             raise StoreBrainServiceError(
                 "INVALID_REQUEST", "同行来源必须是公开 HTTPS 地址。", status=400
@@ -1151,16 +1158,23 @@ class StoreBrainService:
                 """
                 INSERT INTO peer_samples(
                     id, workspace_id, product_id, source_label, source_url,
-                    store_name, title, summary, price_fen, city,
+                    store_name, title, summary, price_kind, price_fen,
+                    price_min_fen, price_max_fen, price_unit, city,
+                    source_published_at,
                     distance_meters, tags_json, quality_score, captured_at, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(workspace_id, product_id, source_url) DO UPDATE SET
                     source_label = excluded.source_label,
                     store_name = excluded.store_name,
                     title = excluded.title,
                     summary = excluded.summary,
+                    price_kind = excluded.price_kind,
                     price_fen = excluded.price_fen,
+                    price_min_fen = excluded.price_min_fen,
+                    price_max_fen = excluded.price_max_fen,
+                    price_unit = excluded.price_unit,
                     city = excluded.city,
+                    source_published_at = excluded.source_published_at,
                     distance_meters = excluded.distance_meters,
                     tags_json = excluded.tags_json,
                     quality_score = excluded.quality_score,
@@ -1175,8 +1189,13 @@ class StoreBrainService:
                     sample["store_name"],
                     sample["title"],
                     sample["summary"],
+                    sample["price_kind"],
                     sample.get("price_fen"),
+                    sample.get("price_min_fen"),
+                    sample.get("price_max_fen"),
+                    sample["price_unit"],
                     sample.get("city"),
+                    sample.get("source_published_at"),
                     sample.get("distance_meters"),
                     json.dumps(sample["tags"], ensure_ascii=False),
                     score,
@@ -4200,9 +4219,14 @@ class StoreBrainService:
             "city": row["city"],
             "distanceMeters": row["distance_meters"],
             "id": row["id"],
+            "priceKind": row["price_kind"],
             "priceFen": row["price_fen"],
+            "priceMaxFen": row["price_max_fen"],
+            "priceMinFen": row["price_min_fen"],
+            "priceUnit": row["price_unit"],
             "qualityScore": row["quality_score"],
             "sourceLabel": row["source_label"],
+            "sourcePublishedAt": row["source_published_at"],
             "sourceUrl": row["source_url"],
             "storeName": row["store_name"],
             "summary": row["summary"],

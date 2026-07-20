@@ -34,9 +34,14 @@ const samples: PeerSample[] = [1, 2].map(index => ({
   city: '杭州',
   distanceMeters: 800 + index,
   id: `sample-${index}`,
+  priceKind: 'exact',
   priceFen: index === 1 ? 7800 : 9800,
+  priceMaxFen: null,
+  priceMinFen: null,
+  priceUnit: 'package',
   qualityScore: 90,
   sourceLabel: '公开商品页',
+  sourcePublishedAt: capturedAt,
   sourceUrl: `https://example.com/${index}`,
   storeName: `同行门店 ${index}`,
   summary: '公开页面结构化摘要，不含大段原文。',
@@ -107,5 +112,24 @@ describe('同行对标页', () => {
     fireEvent.click(screen.getByRole('button', { name: '刷新样本' }))
     expect(await screen.findByRole('button', { name: /同行门店 1/ })).toBeTruthy()
     expect(client.listPeerSamples).toHaveBeenCalledTimes(2)
+  })
+
+  it('明确显示起售价口径，不把它伪装成精确套餐价', async () => {
+    const startingSample: PeerSample = {
+      ...samples[0],
+      priceFen: null,
+      priceKind: 'starting_from',
+      priceMinFen: 1900,
+      priceUnit: 'unknown'
+    }
+
+    const client = {
+      createPeerSample: vi.fn(),
+      listPeerSamples: vi.fn(async () => ({ items: [startingSample], nextCursor: null }))
+    }
+
+    render(<PeerBenchmarkTab client={client as never} products={[product]} />)
+
+    expect(await screen.findByText('¥19.00起（单位未说明）', { exact: false })).toBeTruthy()
   })
 })
