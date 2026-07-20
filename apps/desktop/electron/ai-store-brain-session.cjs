@@ -33,7 +33,8 @@ const AI_STORE_BRAIN_PAGE_PROBE = `(() => {
   const text = String(document.body?.innerText || '').slice(0, 6000)
   const requiresLogin = /\\/p\\/login(?:[/?#]|$)/i.test(url) || /登录抖音来客|扫码登录|验证码登录/.test(text)
   const riskControl = /验证码|安全验证|访问频繁|操作频繁|风险验证|请完成验证/.test(title + '\\n' + text)
-  return { requiresLogin, riskControl, title, url }
+  const systemError = /系统错误|系统异常|页面加载失败|网络异常|服务异常|请稍后重试/.test(title + '\\n' + text)
+  return { requiresLogin, riskControl, systemError, title, url }
 })()`
 
 const AI_STORE_BRAIN_READ_SNAPSHOT = `(() => {
@@ -794,6 +795,14 @@ function createAiStoreBrainSessionManager(dependencies) {
       })
     }
 
+    if (probe?.systemError) {
+      return setStatus({
+        ...disconnectedStatus('抖音来客页面返回系统错误，未确认登录有效。'),
+        lastVerifiedAt: verifiedAt,
+        state: 'error'
+      })
+    }
+
     if (probe?.requiresLogin || !isAllowedDouyinNavigation(probe?.url)) {
       return setStatus({
         ...disconnectedStatus('抖音来客登录尚未完成或已失效。'),
@@ -866,10 +875,43 @@ function createAiStoreBrainSessionManager(dependencies) {
     return loginWindow
   }
 
-  async function loadAndInspect(url, { show = false } = {}) {
+  async function verifyAuthorizedSession({ show = false } = {}) {
     const win = createLoginWindow({ show })
-    await win.loadURL(url)
-    return inspectWindow(win)
+    await win.loadURL(AI_STORE_BRAIN_VERIFY_URL)
+
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      const pageStatus = await inspectWindow(win)
+      if (pageStatus.state === 'expired' || pageStatus.state === 'risk_control' || pageStatus.state === 'error') {
+        return pageStatus
+      }
+
+      try {
+        const snapshot = sanitizeReadSnapshot(
+          await win.webContents.executeJavaScript(AI_STORE_BRAIN_READ_SNAPSHOT, false)
+        )
+        const verifiedAt = new Date(now()).toISOString()
+        const selectedStore = snapshot.stores.find(store => store.id === snapshot.selectedStoreId) || null
+        return setStatus({
+          account: snapshot.account,
+          capabilities: READ_CAPABILITIES,
+          connectedAt: currentStatus.connectedAt || verifiedAt,
+          lastVerifiedAt: verifiedAt,
+          selectedStore,
+          state: 'connected',
+          statusMessage: '账号、门店和商品读取权限均已验证。'
+        })
+      } catch (error) {
+        if (error?.code !== 'PLATFORM_READ_FAILED') throw error
+      }
+
+      if (attempt < 15) await sleep(500)
+    }
+
+    return setStatus({
+      ...disconnectedStatus('未能验证账号、门店和授权商品数据，登录可能已失效。'),
+      lastVerifiedAt: new Date(now()).toISOString(),
+      state: 'expired'
+    })
   }
 
   async function openLogin() {
@@ -924,15 +966,37 @@ function createAiStoreBrainSessionManager(dependencies) {
 
     pendingImports.delete(importId)
     recoveryAttempted = true
+    if (loginWindow && !loginWindow.isDestroyed?.()) loginWindow.close?.()
+    loginWindow = null
     const cookieStore = targetSession().cookies
     try {
-      for (const cookie of pending.cookies) await cookieStore.set(cookie)
-    } catch {
+      for (const [index, cookie] of pending.cookies.entries()) {
+        let lastError = null
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            await cookieStore.remove(cookie.url, cookie.name)
+            await cookieStore.set(cookie)
+            lastError = null
+            break
+          } catch (error) {
+            lastError = error
+            if (attempt === 0) await sleep(250)
+          }
+        }
+        if (lastError) {
+          throw storeBrainError(
+            'COOKIE_FILE_INVALID',
+            `Cookie 第 ${index + 1} 条无法写入（域名 ${cookie.domain}，Secure=${cookie.secure}，SameSite=${cookie.sameSite}）。`
+          )
+        }
+      }
+    } catch (error) {
       await rollbackCookies(pending.cookies)
+      if (error?.code === 'COOKIE_FILE_INVALID') throw error
       throw storeBrainError('COOKIE_FILE_INVALID', 'Cookie 无法写入 AI 店脑专用分区。')
     }
 
-    const status = await loadAndInspect(AI_STORE_BRAIN_VERIFY_URL, { show: false })
+    const status = await verifyAuthorizedSession({ show: false })
     if (status.state !== 'connected') {
       await rollbackCookies(pending.cookies)
     }
@@ -945,7 +1009,7 @@ function createAiStoreBrainSessionManager(dependencies) {
 
   async function verify() {
     recoveryAttempted = true
-    return loadAndInspect(AI_STORE_BRAIN_VERIFY_URL, { show: false })
+    return verifyAuthorizedSession({ show: false })
   }
 
   async function status() {
@@ -963,7 +1027,7 @@ function createAiStoreBrainSessionManager(dependencies) {
     }
 
     if (!Array.isArray(storedCookies) || storedCookies.length === 0) return currentStatus
-    return loadAndInspect(AI_STORE_BRAIN_VERIFY_URL, { show: false })
+    return verifyAuthorizedSession({ show: false })
   }
 
   async function readSnapshot(rawInput) {
@@ -1193,9 +1257,7 @@ function createAiStoreBrainSessionManager(dependencies) {
     loginWindow = null
 
     const partitionSession = targetSession()
-    await partitionSession.clearStorageData?.({
-      storages: ['cookies', 'localstorage', 'cachestorage', 'serviceworkers']
-    })
+    await partitionSession.clearStorageData?.()
     await partitionSession.clearCache?.()
     return setStatus(disconnectedStatus('已断开并清除 AI 店脑专用登录凭证。'))
   }

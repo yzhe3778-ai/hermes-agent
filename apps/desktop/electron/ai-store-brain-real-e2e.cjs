@@ -9,12 +9,24 @@ const { createAiStoreBrainSessionManager } = require('./ai-store-brain-session.c
 const { installSessionPermissionPolicy } = require('./browser-session-policy.cjs')
 
 let e2eResultFile = null
+let e2ePhase = 'startup'
 const keepAlive = setInterval(() => undefined, 1_000)
 app.on('window-all-closed', () => undefined)
 
 function argument(name) {
   const index = process.argv.indexOf(name)
   return index >= 0 ? process.argv[index + 1] : null
+}
+
+function hasArgument(name) {
+  return process.argv.includes(name)
+}
+
+function markPhase(phase) {
+  e2ePhase = phase
+  if (e2eResultFile) {
+    fs.writeFileSync(e2eResultFile, `${JSON.stringify({ phase, status: 'running' })}\n`, { mode: 0o600 })
+  }
 }
 
 function requiredAbsolutePath(name) {
@@ -86,10 +98,12 @@ async function main() {
   })
 
   try {
+    markPhase('initial_cookie_import')
     const preview = await manager.selectCookieFile()
     if (!preview) throw new Error('Cookie 文件未选择。')
     const status = await manager.commitCookieImport(preview.importId)
     if (status.state !== 'connected') throw new Error(status.statusMessage)
+    markPhase('initial_snapshot')
     const snapshot = await manager.readSnapshot({
       range: latestCompletedChinaDaysRange()
     })
@@ -97,6 +111,33 @@ async function main() {
       fs.writeFileSync(snapshotFile, `${JSON.stringify(snapshot)}\n`, { mode: 0o600 })
     }
     const result = safeResult(preview, status, snapshot)
+    if (hasArgument('--exercise-recovery')) {
+      markPhase('invalidate_session')
+      const disconnectedStatus = await manager.disconnect()
+      if (disconnectedStatus.state !== 'disconnected') {
+        throw new Error(`清除隔离凭证后应进入 disconnected，实际为 ${disconnectedStatus.state}。`)
+      }
+
+      markPhase('verify_expired')
+      const expiredStatus = await manager.verify()
+      if (expiredStatus.state !== 'expired') {
+        throw new Error(`清除隔离凭证后应进入 expired，实际为 ${expiredStatus.state}。`)
+      }
+
+      markPhase('recovery_cookie_import')
+      const recoveryPreview = await manager.selectCookieFile()
+      if (!recoveryPreview) throw new Error('恢复阶段未选择 Cookie 文件。')
+      const recoveredStatus = await manager.commitCookieImport(recoveryPreview.importId)
+      if (recoveredStatus.state !== 'connected') throw new Error(recoveredStatus.statusMessage)
+      markPhase('recovered_snapshot')
+      const recoveredSnapshot = await manager.readSnapshot()
+      result.recovery = {
+        expiredState: expiredStatus.state,
+        productCount: recoveredSnapshot.products.length,
+        recoveredState: recoveredStatus.state
+      }
+    }
+    e2ePhase = 'complete'
     fs.writeFileSync(resultFile, `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600 })
     process.stdout.write(`${JSON.stringify(result)}\n`)
   } finally {
@@ -114,9 +155,11 @@ main()
     const code = typeof error?.code === 'string' ? error.code : 'E2E_FAILED'
     const message = error instanceof Error ? error.message : '真实隔离验收失败。'
     if (e2eResultFile) {
-      fs.writeFileSync(e2eResultFile, `${JSON.stringify({ code, message, status: 'failed' }, null, 2)}\n`, {
-        mode: 0o600
-      })
+      fs.writeFileSync(
+        e2eResultFile,
+        `${JSON.stringify({ code, message, phase: e2ePhase, status: 'failed' }, null, 2)}\n`,
+        { mode: 0o600 }
+      )
     }
     process.stderr.write(`${JSON.stringify({ code, message })}\n`)
     app.exit(1)

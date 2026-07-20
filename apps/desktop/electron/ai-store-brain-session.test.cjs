@@ -118,18 +118,32 @@ function managerFixture(
 ) {
   const storedCookies = []
   const removedCookies = []
+  const windowEvents = { closeCount: 0 }
   let snapshotReads = 0
   let titleWritten = false
+  let transientCookieSetFailureUsed = false
   const targetSession = {
+    clearStorageCallCount: 0,
     clearCache: async () => undefined,
     clearStorageData: async options => {
+      targetSession.clearStorageCallCount += 1
       targetSession.cleared = options
     },
     cookies: {
       get: async () =>
         options.existingCookieCount ? Array.from({ length: options.existingCookieCount }, () => ({})) : [],
       remove: async (url, name) => removedCookies.push({ name, url }),
-      set: async cookie => storedCookies.push(cookie)
+      set: async cookie => {
+        if (
+          options.failCookieSetOnceAfterClear &&
+          targetSession.clearStorageCallCount > 0 &&
+          !transientCookieSetFailureUsed
+        ) {
+          transientCookieSetFailureUsed = true
+          throw new Error('transient cookie store rebuild')
+        }
+        storedCookies.push(cookie)
+      }
     }
   }
 
@@ -206,6 +220,7 @@ function managerFixture(
     show() {}
     focus() {}
     close() {
+      windowEvents.closeCount += 1
       this.emit('closed')
     }
   }
@@ -223,7 +238,7 @@ function managerFixture(
     session: { fromPartition: partition => (assert.equal(partition, AI_STORE_BRAIN_PARTITION), targetSession) }
   })
 
-  return { manager, removedCookies, storedCookies, targetSession }
+  return { manager, removedCookies, storedCookies, targetSession, windowEvents }
 }
 
 test('Cookie import requires a preview confirmation and never returns Cookie values', async () => {
@@ -237,6 +252,8 @@ test('Cookie import requires a preview confirmation and never returns Cookie val
 
   const status = await manager.commitCookieImport(preview.importId)
   assert.equal(status.state, 'connected')
+  assert.equal(status.account.displayName, '测试门店')
+  assert.equal(status.selectedStore.name, '测试门店')
   assert.equal(status.capabilities.canReadProducts, true)
   assert.equal(status.capabilities.canReadBusinessMetrics, false)
   assert.equal(storedCookies.length, 1)
@@ -253,16 +270,72 @@ test('risk control rolls back imported Cookie records and stops connection', asy
   const status = await manager.commitCookieImport(preview.importId)
 
   assert.equal(status.state, 'risk_control')
-  assert.equal(removedCookies.length, 1)
+  assert.equal(removedCookies.length, 2)
 })
 
-test('disconnect clears only the dedicated partition storage', async () => {
+test('system error page never counts as a connected merchant session', async () => {
+  const { manager, removedCookies } = managerFixture({
+    requiresLogin: false,
+    riskControl: false,
+    systemError: true,
+    url: 'https://life.douyin.com/p/goods-list'
+  })
+
+  const preview = await manager.selectCookieFile()
+  const status = await manager.commitCookieImport(preview.importId)
+
+  assert.equal(status.state, 'error')
+  assert.match(status.statusMessage, /系统错误/)
+  assert.equal(removedCookies.length, 2)
+})
+
+test('disconnect clears all storage in only the dedicated partition', async () => {
   const { manager, targetSession } = managerFixture()
 
   const status = await manager.disconnect()
 
   assert.equal(status.state, 'disconnected')
-  assert.deepEqual(targetSession.cleared.storages, ['cookies', 'localstorage', 'cachestorage', 'serviceworkers'])
+  assert.equal(targetSession.clearStorageCallCount, 1)
+  assert.equal(targetSession.cleared, undefined)
+})
+
+test('Cookie import can reconnect after the dedicated partition is disconnected', async () => {
+  const { manager, storedCookies } = managerFixture(undefined, undefined, {
+    failCookieSetOnceAfterClear: true
+  })
+
+  const disconnected = await manager.disconnect()
+  const preview = await manager.selectCookieFile()
+  const recovered = await manager.commitCookieImport(preview.importId)
+
+  assert.equal(disconnected.state, 'disconnected')
+  assert.equal(recovered.state, 'connected')
+  assert.equal(storedCookies.length, 1)
+})
+
+test('Cookie recovery closes the stale verification window before rebuilding credentials', async () => {
+  const { manager, windowEvents } = managerFixture()
+
+  await manager.verify()
+  const preview = await manager.selectCookieFile()
+  const status = await manager.commitCookieImport(preview.importId)
+
+  assert.equal(status.state, 'connected')
+  assert.equal(windowEvents.closeCount, 1)
+})
+
+test('verification refuses a Douyin URL without account, store and authorized product data', async () => {
+  const { manager, removedCookies } = managerFixture(undefined, {
+    adapterVersion: 'life-goods-dom-v1',
+    errorCode: 'NO_PRODUCT_ROWS'
+  })
+
+  const preview = await manager.selectCookieFile()
+  const status = await manager.commitCookieImport(preview.importId)
+
+  assert.equal(status.state, 'expired')
+  assert.match(status.statusMessage, /账号、门店和授权商品数据/)
+  assert.equal(removedCookies.length, 2)
 })
 
 test('status restores a persisted dedicated-partition login after app restart without returning Cookie data', async () => {
@@ -271,7 +344,8 @@ test('status restores a persisted dedicated-partition login after app restart wi
   const status = await manager.status()
 
   assert.equal(status.state, 'connected')
-  assert.equal(status.account, null)
+  assert.equal(status.account.displayName, '测试门店')
+  assert.equal(status.selectedStore.name, '测试门店')
   assert.equal(JSON.stringify(status).toLowerCase().includes('cookie'), false)
 })
 
