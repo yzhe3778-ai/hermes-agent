@@ -1,6 +1,7 @@
 import {
   canReadStoreBrainData,
   type CookieImportPreview,
+  type ProductSummary,
   type StoreBrainConnectionStatus,
   type StoreBrainSessionBridge
 } from '@hermes/shared'
@@ -22,6 +23,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 
 import { desktopStoreBrainSessionBridge } from './session'
+import { type StoreBrainM0Client, storeBrainClient } from './client'
 
 const STORE_BRAIN_TABS = [
   {
@@ -78,6 +80,7 @@ const DISCONNECTED_STATUS: StoreBrainConnectionStatus = {
 }
 
 interface AiStoreBrainViewProps extends React.ComponentProps<'section'> {
+  client?: StoreBrainM0Client
   connection?: StoreBrainConnectionStatus
   lastSyncedAt?: null | string
   onConnect?: () => Promise<void> | void
@@ -215,10 +218,104 @@ function PendingStoreTab({ description, onVerify }: { description: string; onVer
   )
 }
 
+function formatFen(value: number): string {
+  return new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }).format(value / 100)
+}
+
+function ReadyTab({
+  activeTab,
+  description,
+  products
+}: {
+  activeTab: StoreBrainTabId
+  description: string
+  products: ProductSummary[]
+}) {
+  if (products.length === 0) return <EmptyConnectedTab description={description} />
+
+  if (activeTab === 'overview') {
+    const displayedSales = products.reduce((total, product) => total + (product.platformDisplayedSales ?? 0), 0)
+    return (
+      <div className="grid min-h-[28rem] content-start gap-4 rounded-xl border bg-muted/10 p-5">
+        <Alert variant="warning">
+          <Codicon name="info" />
+          <AlertTitle>商品已同步，经营指标待授权</AlertTitle>
+          <AlertDescription>
+            当前“生意经”独立账号尚未登录，因此营业额、订单、客单价保持未授权状态，不用平台展示销量代替。
+          </AlertDescription>
+        </Alert>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border bg-background p-4">
+            <p className="text-xs text-(--ui-text-tertiary)">已同步商品</p>
+            <p className="mt-2 text-2xl font-semibold">{products.length}</p>
+          </div>
+          <div className="rounded-xl border bg-background p-4">
+            <p className="text-xs text-(--ui-text-tertiary)">平台展示已售</p>
+            <p className="mt-2 text-2xl font-semibold">{displayedSales}</p>
+            <p className="mt-1 text-xs text-(--ui-text-tertiary)">仅作平台展示值，不等同订单</p>
+          </div>
+          <div className="rounded-xl border bg-background p-4">
+            <p className="text-xs text-(--ui-text-tertiary)">真实营业额</p>
+            <p className="mt-2 text-2xl font-semibold text-(--ui-text-tertiary)">未授权</p>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (activeTab === 'diagnosis') {
+    return (
+      <div className="overflow-hidden rounded-xl border bg-background">
+        <div className="border-b px-4 py-3">
+          <h2 className="text-sm font-semibold">已同步商品</h2>
+          <p className="mt-0.5 text-xs text-(--ui-text-tertiary)">仅展示抖音来客真实读取结果。</p>
+        </div>
+        <div className="divide-y">
+          {products.map(product => (
+            <div className="grid grid-cols-[minmax(0,1fr)_8rem_8rem_6rem] items-center gap-3 px-4 py-3" key={product.id}>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{product.content.title}</p>
+                <p className="mt-0.5 truncate text-xs text-(--ui-text-tertiary)">ID：{product.platformProductId}</p>
+              </div>
+              <div>
+                <p className="text-xs text-(--ui-text-tertiary)">售价</p>
+                <p className="mt-0.5 text-sm font-medium">{formatFen(product.content.priceFen)}</p>
+              </div>
+              <div>
+                <p className="text-xs text-(--ui-text-tertiary)">平台展示已售</p>
+                <p className="mt-0.5 text-sm font-medium">{product.platformDisplayedSales ?? '—'}</p>
+              </div>
+              <Badge variant={product.status === 'active' ? 'default' : 'outline'}>
+                {product.status === 'active' ? '售卖中' : '状态未知'}
+              </Badge>
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  return <EmptyConnectedTab description={description} />
+}
+
+export function mergeStoreBrainConnection(
+  session: StoreBrainConnectionStatus,
+  business: StoreBrainConnectionStatus
+): StoreBrainConnectionStatus {
+  if (session.state !== 'connected' || business.state !== 'connected') return session
+  return {
+    ...business,
+    connectedAt: session.connectedAt ?? business.connectedAt,
+    lastVerifiedAt: session.lastVerifiedAt ?? business.lastVerifiedAt,
+    state: 'connected'
+  }
+}
+
 export function AiStoreBrainView({
   className,
-  connection = DISCONNECTED_STATUS,
-  lastSyncedAt = null,
+  client = storeBrainClient,
+  connection,
+  lastSyncedAt: controlledLastSyncedAt = null,
   onConnect,
   onImportCookies,
   onLaunchAgent,
@@ -233,6 +330,8 @@ export function AiStoreBrainView({
   const [actionError, setActionError] = useState<null | string>(null)
   const [sessionStatus, setSessionStatus] = useState<StoreBrainConnectionStatus>(connection ?? DISCONNECTED_STATUS)
   const [cookiePreview, setCookiePreview] = useState<CookieImportPreview | null>(null)
+  const [products, setProducts] = useState<ProductSummary[]>([])
+  const [syncedAt, setSyncedAt] = useState<null | string>(controlledLastSyncedAt)
   const effectiveConnection = connection ?? sessionStatus
   const dataUnlocked = canReadStoreBrainData(effectiveConnection)
   const activeDefinition = STORE_BRAIN_TABS.find(tab => tab.id === activeTab) ?? STORE_BRAIN_TABS[0]
@@ -246,9 +345,15 @@ export function AiStoreBrainView({
     let cancelled = false
     const refresh = () => {
       void Promise.resolve()
-        .then(() => sessionBridge.status())
-        .then(status => {
-          if (!cancelled) setSessionStatus(status)
+        .then(() => Promise.all([sessionBridge.status(), client.getConnection().catch(() => DISCONNECTED_STATUS)]))
+        .then(async ([session, business]) => {
+          if (cancelled) return
+          const merged = mergeStoreBrainConnection(session, business)
+          setSessionStatus(merged)
+          if (canReadStoreBrainData(merged) && merged.selectedStore) {
+            const page = await client.listProducts({ limit: 100, storeId: merged.selectedStore.id })
+            if (!cancelled) setProducts(page.items)
+          }
         })
         .catch(() => undefined)
     }
@@ -260,7 +365,7 @@ export function AiStoreBrainView({
       cancelled = true
       window.clearInterval(interval)
     }
-  }, [connection, sessionBridge, sessionStatus.state])
+  }, [client, connection, sessionBridge, sessionStatus.state])
 
   async function run(kind: ActionKind, action?: () => Promise<void> | void) {
     if (!action || busy) {
@@ -314,6 +419,32 @@ export function AiStoreBrainView({
       setSessionStatus(status)
     })
 
+  const sync = () =>
+    run(
+      'sync',
+      onSync ??
+        (async () => {
+          const snapshot = await sessionBridge.readSnapshot()
+          const to = new Date()
+          const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1_000)
+          const syncRun = await client.startSync({
+            range: { from: from.toISOString(), timezone: 'Asia/Shanghai', to: to.toISOString() },
+            resources: ['account', 'stores', 'products', 'business_metrics'],
+            storeId: snapshot.selectedStoreId
+          })
+          const completed = await client.ingestReadSnapshot(syncRun.id, snapshot)
+          const business = await client.getConnection()
+          const session = await sessionBridge.status()
+          const merged = mergeStoreBrainConnection(session, business)
+          setSessionStatus(merged)
+          setSyncedAt(completed.completedAt)
+          if (merged.selectedStore) {
+            const page = await client.listProducts({ limit: 100, storeId: merged.selectedStore.id })
+            setProducts(page.items)
+          }
+        })
+    )
+
   return (
     <section
       className={cn('flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background', className)}
@@ -354,7 +485,7 @@ export function AiStoreBrainView({
               {connectionLabel(effectiveConnection)}
             </Badge>
             <span className="px-1 text-xs text-(--ui-text-tertiary)">
-              {lastSyncedAt ? `同步于 ${lastSyncedAt}` : '尚未同步'}
+              {syncedAt ? `同步于 ${new Date(syncedAt).toLocaleString('zh-CN')}` : '尚未同步'}
             </span>
             {effectiveConnection.state === 'connected' ? (
               <>
@@ -364,11 +495,9 @@ export function AiStoreBrainView({
                 <ActionButton busy={busy} icon="debug-disconnect" kind="disconnect" onAction={disconnect}>
                   断开
                 </ActionButton>
-                {dataUnlocked && (
-                  <ActionButton busy={busy} icon="sync" kind="sync" onAction={() => run('sync', onSync)}>
-                    同步数据
-                  </ActionButton>
-                )}
+                <ActionButton busy={busy} icon="sync" kind="sync" onAction={sync}>
+                  {dataUnlocked ? '同步数据' : '首次同步'}
+                </ActionButton>
               </>
             ) : (
               <ActionButton busy={busy} icon="sign-in" kind="connect" onAction={connect} variant="default">
@@ -410,7 +539,7 @@ export function AiStoreBrainView({
 
           <div className="mt-4" key={activeDefinition.id} role="tabpanel">
             {dataUnlocked ? (
-              <EmptyConnectedTab description={activeDefinition.description} />
+              <ReadyTab activeTab={activeTab} description={activeDefinition.description} products={products} />
             ) : effectiveConnection.state === 'connected' ? (
               <PendingStoreTab description={activeDefinition.description} onVerify={() => void verify()} />
             ) : (

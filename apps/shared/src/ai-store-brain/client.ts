@@ -23,6 +23,7 @@ import type {
   StartSyncInput,
   StoreBrainConnectionStatus,
   StoreBrainHealth,
+  StoreBrainReadSnapshot,
   StoreExperiment,
   StoreOverview,
   StoreSummary,
@@ -65,6 +66,7 @@ export interface StoreBrainClient {
   listPeerSamples(input: ListPeerSamplesInput): Promise<StoreBrainCursorPage<PeerSample>>
   listProducts(input: ListProductsInput): Promise<StoreBrainCursorPage<ProductSummary>>
   listStores(): Promise<StoreSummary[]>
+  ingestReadSnapshot(syncRunId: EntityId, snapshot: StoreBrainReadSnapshot): Promise<SyncRun>
   rejectApproval(approvalId: EntityId, input: ReviewApprovalInput): Promise<Approval>
   requestApproval(planId: EntityId): Promise<Approval>
   savePeerGroup(input: SavePeerGroupInput): Promise<PeerGroup>

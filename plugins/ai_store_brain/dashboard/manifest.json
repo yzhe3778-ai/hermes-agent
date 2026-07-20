@@ -1,0 +1,9 @@
+{
+  "name": "ai-store-brain",
+  "label": "AI Store Brain API",
+  "description": "Authenticated API for the Hermes Desktop AI 店脑 workspace.",
+  "icon": "BrainCircuit",
+  "version": "0.1.0",
+  "tab": { "hidden": true },
+  "api": "plugin_api.py"
+}

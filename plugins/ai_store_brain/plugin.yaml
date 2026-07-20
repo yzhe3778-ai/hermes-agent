@@ -1,0 +1,10 @@
+name: ai-store-brain
+version: 0.1.0
+description: "Authorized Douyin Life store analytics, product diagnosis, optimization drafts, and approval workflows. Browser credentials stay in an isolated Electron partition."
+author: Hermes
+kind: standalone
+platforms:
+  - linux
+  - macos
+  - windows
+provides_tools: []
