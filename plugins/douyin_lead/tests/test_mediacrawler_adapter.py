@@ -38,6 +38,7 @@ class FakeMediaCrawlerServer:
         self.stop_calls = 0
         self.data_list_calls = 0
         self.data_prefix = "search"
+        self.reported_aweme_ids: list[str] = []
         self.baseline_has_all_records = False
         self.content_records: list[dict[str, Any]] = [
             {"aweme_id": "old-work", "aweme_url": "https://www.douyin.com/video/old-work"},
@@ -110,6 +111,15 @@ class FakeMediaCrawlerServer:
                     "logs": [
                         {"id": 1, "timestamp": "10:00:00", "level": "info", "message": "started"},
                         {"id": 2, "timestamp": "10:01:00", "level": "success", "message": "completed"},
+                        *[
+                            {
+                                "id": 10 + index,
+                                "timestamp": "10:00:30",
+                                "level": "info",
+                                "message": f"douyin aweme id: {aweme_id}",
+                            }
+                            for index, aweme_id in enumerate(self.reported_aweme_ids)
+                        ],
                         *([terminal_log] if terminal_log is not None else []),
                     ]
                 },
@@ -246,6 +256,61 @@ def test_nonzero_exit_is_failed_even_if_legacy_sidecar_reports_idle(
 
     assert status.state == "failed"
     assert status.error_message == "MediaCrawler 采集进程异常退出（代码 1）。"
+
+
+def test_iter_records_skips_empty_text_comments_without_dropping_valid_results(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    fake_server.comment_records.insert(
+        1,
+        {
+            "comment_id": "comment-sticker-only",
+            "aweme_id": "work-1",
+            "content": "",
+            "pictures": "[sticker]",
+        },
+    )
+
+    run = adapter.start(_spec())
+    fake_server.status = "idle"
+    records = list(adapter.iter_records(run.id))
+
+    comments = [record for record in records if isinstance(record, RawComment)]
+    assert [record.platform_comment_id for record in comments] == [
+        "comment-1",
+        "comment-2",
+    ]
+
+
+def test_search_mode_reimports_upserted_records_reported_by_the_current_run(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    aweme_id = "7627856885287012746"
+    fake_server.baseline_has_all_records = True
+    fake_server.reported_aweme_ids = [aweme_id]
+    fake_server.content_records = [
+        {
+            "aweme_id": aweme_id,
+            "aweme_url": f"https://www.douyin.com/video/{aweme_id}",
+            "title": "本次复采作品",
+            "source_keyword": "木门 装修",
+        }
+    ]
+    fake_server.comment_records = [
+        {
+            "comment_id": "7664026429918888713",
+            "aweme_id": aweme_id,
+            "content": "复采评论",
+        }
+    ]
+
+    run = adapter.start(_spec())
+    adapter.logs(run.id, cursor=None)
+    fake_server.status = "idle"
+    records = list(adapter.iter_records(run.id))
+
+    assert [type(record) for record in records] == [RawContentItem, RawComment]
+    assert [record.platform_item_id for record in records] == [aweme_id, aweme_id]
 
 
 def test_new_run_can_recover_from_a_terminal_sidecar_error(
@@ -549,6 +614,15 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
         "        pass\n",
         encoding="utf-8",
     )
+    client_path = checkout / "media_platform" / "douyin" / "client.py"
+    client_path.write_text(
+        "# HERMES_DOUYIN_SEARCH_STREAM_PATCH_V1\n"
+        'SEARCH_STREAM = "/aweme/v1/web/general/search/stream/"\n'
+        "expect_response(lambda response: True)\n"
+        "def _decode_search_stream(payload):\n"
+        "    return payload\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(
         "plugins.douyin_lead.adapters.mediacrawler._git_head",
         lambda _checkout: TESTED_COMMIT,
@@ -558,6 +632,20 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
     assert verified.ready is True
     assert verified.profile_dir == "browser_data/cdp_dy_user_data_dir"
     assert verified.poc_cap_enforced is True
+
+    client_path.write_text("# unpatched client\n", encoding="utf-8")
+    missing_search_patch = inspect_mediacrawler_checkout(checkout)
+    assert missing_search_patch.ready is True
+    assert missing_search_patch.poc_cap_enforced is False
+
+    client_path.write_text(
+        "# HERMES_DOUYIN_SEARCH_STREAM_PATCH_V1\n"
+        'SEARCH_STREAM = "/aweme/v1/web/general/search/stream/"\n'
+        "expect_response(lambda response: True)\n"
+        "def _decode_search_stream(payload):\n"
+        "    return payload\n",
+        encoding="utf-8",
+    )
 
     (config_dir / "base_config.py").write_text(
         'CDP_CONNECT_EXISTING = True\nUSER_DATA_DIR = "%s_user_data_dir"\n',

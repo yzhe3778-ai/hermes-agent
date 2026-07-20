@@ -1,0 +1,80 @@
+diff --git a/media_platform/douyin/client.py b/media_platform/douyin/client.py
+index 3310cdb..0808724 100644
+--- a/media_platform/douyin/client.py
++++ b/media_platform/douyin/client.py
+@@ -44,0 +45,45 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
++    # HERMES_DOUYIN_SEARCH_STREAM_PATCH_V1
++    @staticmethod
++    def _decode_search_stream(payload: bytes) -> Dict:
++        """Decode Douyin's chunk-framed search stream into one response."""
++        raw = payload
++        if raw.lstrip().startswith((b"{", b"[")):
++            documents = [json.loads(raw)]
++        else:
++            documents = []
++            position = 0
++            while position < len(raw):
++                line_end = raw.find(b"\r\n", position)
++                if line_end < 0:
++                    raise ValueError("invalid Douyin search stream framing")
++                size_token = raw[position:line_end].split(b";", 1)[0].strip()
++                chunk_size = int(size_token, 16)
++                position = line_end + 2
++                if chunk_size == 0:
++                    break
++                chunk_end = position + chunk_size
++                if chunk_end > len(raw):
++                    raise ValueError("truncated Douyin search stream")
++                documents.append(json.loads(raw[position:chunk_end]))
++                position = chunk_end
++                if raw[position:position + 2] != b"\r\n":
++                    raise ValueError("invalid Douyin search stream terminator")
++                position += 2
++
++        result: Dict = {}
++        collected_data = []
++        for document in documents:
++            if not isinstance(document, dict) or "data" not in document:
++                continue
++            if not result:
++                result = dict(document)
++            else:
++                for key, value in document.items():
++                    if key != "data":
++                        result[key] = value
++            collected_data.extend(document.get("data") or [])
++        if not result:
++            return {"data": []}
++        result["data"] = collected_data
++        return result
++
+@@ -119,3 +164,2 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
+-        if "/v1/web/general/search" not in uri:
+-            a_bogus = await get_a_bogus(uri, query_string, post_data, headers["User-Agent"], self.playwright_page)
+-            params["a_bogus"] = a_bogus
++        a_bogus = await get_a_bogus(uri, query_string, post_data, headers["User-Agent"], self.playwright_page)
++        params["a_bogus"] = a_bogus
+@@ -132,0 +177,2 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
++            if urllib.parse.urlsplit(url).path == "/aweme/v1/web/general/search/stream/":
++                return self._decode_search_stream(response.content)
+@@ -187,0 +234,17 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
++        if self.playwright_page is not None and offset == 0:
++            search_url = (
++                "https://www.douyin.com/search/"
++                f"{urllib.parse.quote(keyword)}?type=general"
++            )
++            async with self.playwright_page.expect_response(
++                lambda response: urllib.parse.urlsplit(response.url).path
++                == "/aweme/v1/web/general/search/stream/",
++                timeout=self.timeout * 1000,
++            ) as response_info:
++                await self.playwright_page.goto(
++                    search_url,
++                    wait_until="domcontentloaded",
++                )
++            response = await response_info.value
++            return self._decode_search_stream(await response.body())
++
+@@ -209 +272 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
+-        return await self.get("/aweme/v1/web/general/search/single/", query_params, headers=headers)
++        return await self.get("/aweme/v1/web/general/search/stream/", query_params, headers=headers)

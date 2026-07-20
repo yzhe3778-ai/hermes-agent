@@ -69,6 +69,15 @@ class FailedCollector(CountingCollector):
         )
 
 
+class EmptyCollector(CountingCollector):
+    def __init__(self) -> None:
+        super().__init__(complete_immediately=True)
+
+    def iter_records(self, external_run_id: str) -> Iterable[RawRecord]:
+        del external_run_id
+        return ()
+
+
 @pytest.fixture
 def database(tmp_path: Path) -> DouyinLeadDatabase:
     database = DouyinLeadDatabase(tmp_path / "douyin_lead.db")
@@ -163,6 +172,27 @@ def test_runner_completes_fixture_and_advances_event_cursor(
         "collection.completed",
     ]
     assert second_page == []
+
+
+def test_completed_collector_with_no_records_is_reported_as_empty_not_completed(
+    database: DouyinLeadDatabase, tmp_path: Path
+) -> None:
+    job_id = _queued_job(database)
+    runner = _runner(database, EmptyCollector(), tmp_path, owner="runner-empty")
+
+    failed = runner.run_once(job_id=job_id, workspace_id=WORKSPACE_ID)
+
+    assert failed.status == "failed"
+    assert failed.error_code == "COLLECTOR_EMPTY_RESULT"
+    assert failed.error_message == "未采集到公开内容，请检查关键词或采集账号状态后重试。"
+    event_types = [
+        event.event_type
+        for event in CollectionEventRepository(database).list_after(
+            WORKSPACE_ID, job_id, cursor=None, limit=100
+        )
+    ]
+    assert "collection.failed" in event_types
+    assert "collection.completed" not in event_types
 
 
 def test_running_job_starts_only_once_and_pause_stops_external_run(

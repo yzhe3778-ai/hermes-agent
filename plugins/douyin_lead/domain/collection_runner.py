@@ -137,12 +137,18 @@ class CollectionRunner:
                 )
 
             if external_status.state == "completed":
-                self.ingestion.ingest(
+                ingestion = self.ingestion.ingest(
                     job_id=current.id,
                     workspace_id=workspace_id,
                     records=self.collector.iter_records(external_run_id),
                     cursor=page.next_cursor,
                 )
+                if ingestion.records_seen == 0:
+                    return self._fail(
+                        current,
+                        "COLLECTOR_EMPTY_RESULT",
+                        "未采集到公开内容，请检查关键词或采集账号状态后重试。",
+                    )
                 completed = self.jobs.finish(
                     current.id,
                     lease_owner=self.owner_id,
@@ -183,6 +189,7 @@ class CollectionRunner:
         except Exception as exc:
             code = getattr(exc, "code", "COLLECTOR_UNAVAILABLE")
             allowed = {
+                "COLLECTOR_EMPTY_RESULT",
                 "COLLECTOR_MALFORMED_RESPONSE",
                 "COLLECTOR_PROFILE_NOT_ISOLATED",
                 "COLLECTOR_RECOVERY_REQUIRED",

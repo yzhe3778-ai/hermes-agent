@@ -264,7 +264,7 @@ class SidecarRuntime:
             if not self.config.commercial_use_authorized and not verification.poc_cap_enforced:
                 return self._status(
                     "error",
-                    message="MediaCrawler 缺少经过审核的 Hermes POC 限额补丁。",
+                    message="MediaCrawler 缺少经过审核的 Hermes 集成补丁。",
                 )
 
             try:
@@ -528,7 +528,7 @@ class SidecarRuntime:
         if not self.config.commercial_use_authorized and not verification.poc_cap_enforced:
             raise SidecarRuntimeError(
                 "COLLECTOR_VERSION_MISMATCH",
-                "MediaCrawler 缺少经过审核的 Hermes POC 限额补丁。",
+                "MediaCrawler 缺少经过审核的 Hermes 集成补丁。",
             )
 
     def _raise_verification_error(self) -> None:

@@ -113,11 +113,16 @@ git -C "$MEDIACRAWLER_CHECKOUT" apply --check \
   /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-process-status-v1.patch
 git -C "$MEDIACRAWLER_CHECKOUT" apply \
   /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-process-status-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply --check --unidiff-zero \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-search-stream-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply --unidiff-zero \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-search-stream-v1.patch
 ```
 
 适配器会验证补丁标记与关键截断逻辑；缺失时返回
 `COLLECTOR_VERSION_MISMATCH` 并拒绝启动。即使上游未来异常返回更多数据，导入层仍会再次限制为任务声明的作品数和每作品评论数。
 进程状态补丁会保留非零退出码的 `error` 状态；Hermes 适配器同时兼容尚未升级的 Sidecar 日志，避免再次把失败任务显示为完成。
+搜索流补丁让专用登录浏览器调用抖音当前的 `search/stream` 接口，并解析其分块 JSON；缺少该补丁时会拒绝启动。即使上游进程正常退出，只要没有可导入的作品或评论，任务也会显示明确的“未采集到公开内容”，不再显示“采集完成 0”。
 
 在“抖音获客”工作台创建任务时固定使用：
 

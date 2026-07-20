@@ -20,6 +20,12 @@ Hermes also ships
 so a non-zero crawler exit remains `error` instead of being collapsed to `idle`.
 The adapter additionally recognizes the reviewed legacy exit log, so failures
 remain fail-closed while an older sidecar is being upgraded.
+Douyin changed its logged-in web search from the legacy `single` endpoint to a
+chunk-framed `stream` endpoint. The reviewed
+[`patches/mediacrawler-douyin-search-stream-v1.patch`](./patches/mediacrawler-douyin-search-stream-v1.patch)
+lets the dedicated authenticated browser issue that request and decodes only
+the returned public search records. Without it, the reviewed upstream commit
+can exit successfully while returning zero works for common keywords.
 
 Hermes may start the separately installed WebUI with its checkout-local Python
 environment and bind it to the configured loopback port. Process ownership is
@@ -75,6 +81,13 @@ Used endpoints:
    including exit code 1. Apply the reviewed process-status patch so non-zero
    exits return `error`; the Hermes adapter also detects the terminal exit log
    for compatibility with an unpatched local sidecar.
+9. Douyin's current web search response is emitted by
+   `/aweme/v1/web/general/search/stream/` as multiple chunk-framed JSON
+   documents. Apply the reviewed search-stream patch so the request is made by
+   the dedicated logged-in browser and the bounded documents are combined.
+   Hermes rejects a checkout without this marker, and a terminal crawler run
+   with zero importable records is reported as `COLLECTOR_EMPTY_RESULT` rather
+   than “completed 0”.
 
 ### Commercial gate
 

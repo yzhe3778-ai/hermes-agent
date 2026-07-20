@@ -37,6 +37,7 @@ from .collector import (
 TESTED_MEDIACRAWLER_COMMIT = "0625e01a6bc717a3fc9c96d3dac7fb8957043838"
 MAX_UPSTREAM_RECORDS = 10_000
 POC_CAP_PATCH_MARKER = "HERMES_POC_CAP_PATCH_V1"
+SEARCH_STREAM_PATCH_MARKER = "HERMES_DOUYIN_SEARCH_STREAM_PATCH_V1"
 
 
 def _now() -> str:
@@ -168,6 +169,22 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
                 'for post_item in posts_res.get("data")[:remaining_notes]:',
             )
         )
+        client_path = (root / "media_platform" / "douyin" / "client.py").resolve(
+            strict=True
+        )
+        client_path.relative_to(root)
+        if client_path.stat().st_size > 2_000_000:
+            raise ValueError("Douyin client source is unexpectedly large")
+        client_source = client_path.read_text(encoding="utf-8")
+        poc_cap_enforced = poc_cap_enforced and all(
+            marker in client_source
+            for marker in (
+                SEARCH_STREAM_PATCH_MARKER,
+                '"/aweme/v1/web/general/search/stream/"',
+                "expect_response(",
+                "_decode_search_stream",
+            )
+        )
     except (OSError, UnicodeError, ValueError):
         poc_cap_enforced = False
 
@@ -277,7 +294,7 @@ class MediaCrawlerAdapter:
         if not self.commercial_use_authorized and not verification.poc_cap_enforced:
             error = MediaCrawlerAdapterError(
                 "COLLECTOR_VERSION_MISMATCH",
-                "MediaCrawler checkout is missing the reviewed Hermes POC cap patch",
+                "MediaCrawler checkout is missing the reviewed Hermes integration patches",
             )
             if raise_on_error:
                 raise error
@@ -303,7 +320,7 @@ class MediaCrawlerAdapter:
         if not self.commercial_use_authorized and not verification.poc_cap_enforced:
             raise MediaCrawlerAdapterError(
                 "COLLECTOR_VERSION_MISMATCH",
-                "MediaCrawler checkout is missing the reviewed Hermes POC cap patch",
+                "MediaCrawler checkout is missing the reviewed Hermes integration patches",
             )
         if self._active_run_id:
             active = self._runs[self._active_run_id]
@@ -427,7 +444,11 @@ class MediaCrawlerAdapter:
         run = self._run(external_run_id)
         if self.status(run.id).state != "completed":
             raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler run is not complete")
-        detail_work_ids = self._detail_work_ids(run) if run.spec.mode == "detail" else set()
+        run_work_ids = (
+            self._detail_work_ids(run)
+            if run.spec.mode == "detail"
+            else self._search_work_ids(run)
+        )
         allowed_work_ids: set[str] = set()
         seen_comment_ids: set[str] = set()
         comments_per_work: dict[str, int] = defaultdict(int)
@@ -444,7 +465,7 @@ class MediaCrawlerAdapter:
             # same video can therefore leave record counts unchanged. When the
             # requested aweme ID is known, read the bounded file and filter by
             # that ID instead of relying on append-only slicing.
-            start_index = 0 if detail_work_ids else baseline
+            start_index = 0 if run_work_ids else baseline
             if data_file.record_count <= start_index:
                 continue
             path = self._safe_data_path(data_file.path)
@@ -470,6 +491,14 @@ class MediaCrawlerAdapter:
                     )
                 candidate = dict(raw)
                 candidate["record_type"] = record_type
+                # Douyin can return sticker/image-only comments whose text is
+                # empty. They are valid upstream records but cannot be scored
+                # or drafted against, so skip only that comment instead of
+                # rejecting the entire otherwise valid collection run.
+                if record_type == "comment" and not str(
+                    candidate.get("content") or ""
+                ).strip():
+                    continue
                 try:
                     record = raw_record_from_mapping(candidate)
                 except ValueError as exc:
@@ -477,7 +506,7 @@ class MediaCrawlerAdapter:
                         "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler emitted an invalid Douyin record"
                     ) from exc
                 if record_type == "content":
-                    if detail_work_ids and record.platform_item_id not in detail_work_ids:
+                    if run_work_ids and record.platform_item_id not in run_work_ids:
                         continue
                     if record.platform_item_id in allowed_work_ids:
                         continue
@@ -503,6 +532,20 @@ class MediaCrawlerAdapter:
                 "COLLECTOR_UNAVAILABLE",
                 "MediaCrawler did not return the requested Douyin video",
             )
+
+    @staticmethod
+    def _search_work_ids(run: _MediaCrawlerRun) -> set[str]:
+        work_ids: set[str] = set()
+        for entry in run.cached_logs.values():
+            for pattern in (
+                r"douyin aweme id:\s*(\d{5,})",
+                r"aweme_list:\s*\[([^\]]*)\]",
+            ):
+                match = re.search(pattern, entry.message)
+                if match is None:
+                    continue
+                work_ids.update(re.findall(r"\d{5,}", match.group(0)))
+        return work_ids
 
     @staticmethod
     def _detail_work_ids(run: _MediaCrawlerRun) -> set[str]:
