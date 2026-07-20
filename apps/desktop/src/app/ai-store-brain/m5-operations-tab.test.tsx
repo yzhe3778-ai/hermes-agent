@@ -30,6 +30,34 @@ const product: ProductSummary = {
 }
 
 describe('巡店计划、运行与审计', () => {
+  it('区分尚未创建计划与已保存但尚未绑定 Cron', async () => {
+    const schedule = {
+      cronExpression: '0 9 * * *',
+      cronJobId: null,
+      enabled: false,
+      id: 'schedule-local-only',
+      lastRunAt: capturedAt,
+      nextRunAt: null,
+      storeId: product.storeId,
+      timezone: 'Asia/Shanghai'
+    }
+
+    const client = {
+      getPatrolSchedule: vi.fn(async () => schedule),
+      listApprovals: vi.fn(async () => ({ items: [], nextCursor: null })),
+      listAuditEvents: vi.fn(async () => ({ items: [], nextCursor: null })),
+      listExperiments: vi.fn(async () => ({ items: [], nextCursor: null })),
+      listPatrolRuns: vi.fn(async () => ({ items: [], nextCursor: null })),
+      listScheduledExecutions: vi.fn(async () => ({ items: [], nextCursor: null }))
+    }
+
+    render(<PatrolApprovalTab client={client as never} products={[product]} sessionBridge={{} as never} />)
+
+    expect(await screen.findByText(/本地计划已保存，Cron 尚未绑定/)).toBeTruthy()
+    expect(screen.queryByText(/映射 Hermes Cron · 尚未创建/)).toBeNull()
+    expect(screen.getByRole('button', { name: '恢复计划' })).toBeTruthy()
+  })
+
   it('保存 Hermes Cron 映射，并在立即巡店前验证会话和重新同步', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
 

@@ -411,7 +411,7 @@ export function AiStoreBrainView({
     const refresh = () => {
       void Promise.resolve()
         .then(() => ensureProfile())
-        .then(() => Promise.all([sessionBridge.status(), client.getConnection().catch(() => DISCONNECTED_STATUS)]))
+        .then(() => Promise.all([sessionBridge.status(), client.getConnection()]))
         .then(async ([session, business]) => {
           if (cancelled) {
             return
@@ -671,7 +671,7 @@ export function AiStoreBrainView({
               <select
                 aria-label="当前门店"
                 className="h-8 max-w-56 rounded-md border bg-background px-2 text-xs"
-                disabled={busy !== null}
+                disabled={busy !== null || dataLoadError !== null}
                 onChange={event => void selectStore(event.target.value)}
                 value={effectiveConnection.selectedStore?.id ?? ''}
               >
@@ -737,6 +737,17 @@ export function AiStoreBrainView({
             </Alert>
           )}
 
+          {dataLoadError && products.length > 0 && (
+            <Alert className="mb-4" data-testid="store-brain-stale-data-warning">
+              <Codicon name="warning" />
+              <AlertTitle>服务暂时繁忙，正在显示上次成功读取的数据</AlertTitle>
+              <AlertDescription>
+                {syncedAt ? `数据截止 ${new Date(syncedAt).toLocaleString('zh-CN')}。` : '当前数据时间未知。'}
+                恢复连接前请勿将页面内容视为实时数据。
+              </AlertDescription>
+            </Alert>
+          )}
+
           <Tabs onValueChange={value => setActiveTab(value as StoreBrainTabId)} value={activeTab}>
             <TabsList className="grid h-auto w-full grid-cols-5 gap-1 rounded-xl bg-muted/70 p-1.5">
               {STORE_BRAIN_TABS.map(tab => (
@@ -751,7 +762,7 @@ export function AiStoreBrainView({
           <div className="mt-4" key={activeDefinition.id} role="tabpanel">
             {initializing ? (
               <LoadingTab />
-            ) : dataUnlocked && dataLoadError && products.length === 0 ? (
+            ) : dataLoadError && products.length === 0 ? (
               <DataLoadErrorTab
                 message={dataLoadError}
                 onRetry={() => {

@@ -28,6 +28,27 @@ function connectedFixture(capturedAt: string) {
   }
 }
 
+function disconnectedFixture() {
+  return {
+    account: null,
+    capabilities: {
+      canReadBusinessMetrics: false,
+      canReadProducts: false,
+      canWriteBenefits: false,
+      canWriteDescription: false,
+      canWriteImages: false,
+      canWritePrice: false,
+      canWriteTags: false,
+      canWriteTitle: false
+    },
+    connectedAt: null,
+    lastVerifiedAt: null,
+    selectedStore: null,
+    state: 'disconnected' as const,
+    statusMessage: '尚未连接抖音来客'
+  }
+}
+
 function dataClientFixture(connection: ReturnType<typeof connectedFixture>, overrides: Record<string, unknown> = {}) {
   const capturedAt = connection.lastVerifiedAt
   const metric = { changeRate: null, completeness: 'unavailable' as const, evidenceIds: [], value: null }
@@ -51,7 +72,14 @@ function dataClientFixture(connection: ReturnType<typeof connectedFixture>, over
 
 describe('AI 店脑页面壳', () => {
   it('展示固定五 Tab，并在未登录时锁定业务数据', async () => {
-    render(<AiStoreBrainView />)
+    const connection = disconnectedFixture()
+    render(
+      <AiStoreBrainView
+        client={{ getConnection: vi.fn(async () => connection) } as never}
+        ensureProfile={vi.fn(async () => ({ created: false, profileId: 'ai-store-brain' }))}
+        sessionBridge={{ status: vi.fn(async () => connection) } as never}
+      />
+    )
 
     expect(screen.getByRole('tab', { name: '经营总览' })).toBeTruthy()
     expect(screen.getByRole('tab', { name: '商品诊断' })).toBeTruthy()
@@ -63,7 +91,14 @@ describe('AI 店脑页面壳', () => {
   })
 
   it('切换 Tab 后保持数据门禁并更新页面说明', async () => {
-    render(<AiStoreBrainView />)
+    const connection = disconnectedFixture()
+    render(
+      <AiStoreBrainView
+        client={{ getConnection: vi.fn(async () => connection) } as never}
+        ensureProfile={vi.fn(async () => ({ created: false, profileId: 'ai-store-brain' }))}
+        sessionBridge={{ status: vi.fn(async () => connection) } as never}
+      />
+    )
 
     fireEvent.mouseDown(screen.getByRole('tab', { name: '同行对标' }), { button: 0 })
 
@@ -357,6 +392,96 @@ describe('AI 店脑页面壳', () => {
     fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
     expect(await screen.findByText('等待首次同步')).toBeTruthy()
     expect(listProducts.mock.calls.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('业务连接读取失败时显示数据错误，不把已验证会话误报为待选门店', async () => {
+    const connection = connectedFixture('2026-07-20T04:00:00.000Z')
+
+    const client = dataClientFixture(connection, {
+      getConnection: vi.fn(async () => {
+        throw new Error('Hermes 后台繁忙')
+      })
+    })
+
+    render(
+      <AiStoreBrainView
+        client={client as never}
+        ensureProfile={vi.fn(async () => ({ created: false, profileId: 'ai-store-brain' }))}
+        sessionBridge={{ status: vi.fn(async () => connection) } as never}
+      />
+    )
+
+    expect(await screen.findByText('经营数据加载失败')).toBeTruthy()
+    expect(screen.getByText('Hermes 后台繁忙')).toBeTruthy()
+    expect(screen.queryByText('登录已验证，等待确认账号与门店')).toBeNull()
+  })
+
+  it('短暂刷新失败时保留上次成功数据并明确标记为非实时', async () => {
+    const capturedAt = '2026-07-20T04:00:00.000Z'
+    const connection = connectedFixture(capturedAt)
+
+    const product = {
+      content: {
+        benefits: [],
+        coverImageUrl: null,
+        description: '双人下午茶套餐',
+        priceFen: 8800,
+        tags: [],
+        title: '上次成功读取的商品'
+      },
+      freshnessAt: capturedAt,
+      id: 'product-cached',
+      metrics: {
+        conversionRate: null,
+        grossMerchandiseValueFen: null,
+        impressions: null,
+        orders: null,
+        range: { from: capturedAt, timezone: 'Asia/Shanghai', to: capturedAt },
+        refunds: null,
+        unitPriceFen: null,
+        visitors: null
+      },
+      platformDisplayedSales: 0,
+      platformProductId: 'platform-cached',
+      status: 'active' as const,
+      storeId: connection.selectedStore.id,
+      updatedAt: capturedAt
+    }
+
+    const goodClient = dataClientFixture(connection, {
+      listProducts: vi.fn(async () => ({ items: [product], nextCursor: null }))
+    })
+
+    const failingClient = dataClientFixture(connection, {
+      getConnection: vi.fn(async () => {
+        throw new Error('刷新超时')
+      })
+    })
+
+    const ensureProfile = vi.fn(async () => ({ created: false, profileId: 'ai-store-brain' }))
+    const sessionBridge = { status: vi.fn(async () => connection) }
+
+    const view = render(
+      <AiStoreBrainView
+        client={goodClient as never}
+        ensureProfile={ensureProfile}
+        sessionBridge={sessionBridge as never}
+      />
+    )
+
+    expect(await screen.findByText('上次成功读取的商品')).toBeTruthy()
+    view.rerender(
+      <AiStoreBrainView
+        client={failingClient as never}
+        ensureProfile={ensureProfile}
+        sessionBridge={sessionBridge as never}
+      />
+    )
+
+    expect(await screen.findByText('服务暂时繁忙，正在显示上次成功读取的数据')).toBeTruthy()
+    expect(screen.getByText('上次成功读取的商品')).toBeTruthy()
+    expect(screen.getByText(/恢复连接前请勿将页面内容视为实时数据/)).toBeTruthy()
+    expect(screen.getByLabelText('当前门店').hasAttribute('disabled')).toBe(true)
   })
 
   it('把诊断商品上下文带入同行对标和优化方案 Tab', async () => {

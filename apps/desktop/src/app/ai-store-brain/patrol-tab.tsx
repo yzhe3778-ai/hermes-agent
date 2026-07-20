@@ -576,7 +576,12 @@ export function PatrolApprovalTab({
           <div>
             <h2 className="text-sm font-semibold">巡店计划</h2>
             <p className="mt-1 text-xs text-(--ui-text-tertiary)">
-              映射 Hermes Cron {schedule?.cronJobId ? `· Job ${schedule.cronJobId}` : '· 尚未创建'}
+              映射 Hermes Cron{' '}
+              {schedule?.cronJobId
+                ? `· Job ${schedule.cronJobId}`
+                : schedule
+                  ? '· 本地计划已保存，Cron 尚未绑定'
+                  : '· 尚未创建'}
               ；到期任务只允许同步后分析、生成草稿和提醒。
             </p>
           </div>
