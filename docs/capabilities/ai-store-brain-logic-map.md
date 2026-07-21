@@ -2,7 +2,7 @@
 
 > 产品：Hermes Desktop「AI 店脑」  
 > 路由：`/ai-store-brain`  
-> 状态：生产实现与真实商户验收 v2.2（M0—M5 本地闭环、真实会话失效恢复、后台繁忙时的非实时数据保护、Dreamina 真实产物链、正式专用 Agent/profile、命名空间技能 Cron 和生产组件视觉审计已通过；平台异步审核已完成本地串行状态机，真实 A→B→A 仍待新版风险确认与外部审核验收）
+> 状态：生产实现与真实商户验收 v2.3（M0—M5 本地闭环、真实会话失效恢复、后台繁忙时的非实时数据保护、Dreamina 真实产物链、正式专用 Agent/profile、命名空间技能 Cron 的首次自然运行和生产组件视觉审计已通过；平台异步审核已完成本地串行状态机，真实 A→B→A 仍待新版风险确认与外部审核验收）
 > PRD：`docs/superpowers/specs/2026-07-20-ai-store-brain-design.md`  
 > 原型：`.superpowers/ai-store-brain-prototype/`  
 > 维护要求：本地图是后续增删改查的强制变更索引；代码、测试和地图必须在同一开发批次同步更新。
@@ -68,7 +68,7 @@ AI 店脑统一使用领域码 `SB`（Store Brain），避免与仓库其他逻�
 | `CAP-SB-010` | 人工审批                   | 对字段 Diff、证据、利润和风险做明确决策             | `PAGE-SB-011`, `PAGE-SB-012` | `FLOW-SB-010` | `TEST-SB-056`, `TEST-SB-061`, `TEST-SB-063`, `TEST-SB-074`                               | M4       | `VERIFIED`         |
 | `CAP-SB-011` | 受控执行与回滚             | 审批后修改平台并验证结果，异常时可回滚              | `PAGE-SB-011`, `PAGE-SB-013` | `FLOW-SB-011` | `TEST-SB-062`, `TEST-SB-072`~`TEST-SB-079`, `TEST-SB-105`~`TEST-SB-107`, `TEST-SB-110`~`TEST-SB-112` | M4       | `BLOCKED-EXTERNAL` |
 | `CAP-SB-012` | 专用 AI 店脑 Agent         | 交互式追问经营报告、诊断和方案                      | `PAGE-SB-001`, `PAGE-SB-014` | `FLOW-SB-012` | `TEST-SB-019`, `TEST-SB-020`, `TEST-SB-041`, `TEST-SB-104`                               | M1       | `VERIFIED`         |
-| `CAP-SB-013` | 定时巡店                   | 使用 Hermes Cron 定时分析已同步数据、生成诊断和提醒 | `PAGE-SB-011`, `PAGE-SB-015` | `FLOW-SB-013` | `TEST-SB-057`~`TEST-SB-059`, `TEST-SB-064`~`TEST-SB-066`, `TEST-SB-104`, `TEST-SB-108`   | M5       | `LOCAL-VERIFIED`   |
+| `CAP-SB-013` | 定时巡店                   | 使用 Hermes Cron 定时分析已同步数据、生成诊断和提醒 | `PAGE-SB-011`, `PAGE-SB-015` | `FLOW-SB-013` | `TEST-SB-057`~`TEST-SB-059`, `TEST-SB-064`~`TEST-SB-066`, `TEST-SB-104`, `TEST-SB-108`   | M5       | `VERIFIED`         |
 | `CAP-SB-014` | 实验复盘与审计             | 验证改动是否提升转化和毛利润，并追溯所有动作        | `PAGE-SB-011`, `PAGE-SB-013` | `FLOW-SB-014` | `TEST-SB-067`~`TEST-SB-071`, `TEST-SB-109`                                               | M5       | `BLOCKED-EXTERNAL` |
 
 ---
@@ -703,7 +703,7 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `TEST-SB-061` | 高风险字段逐项审批                                                                                                                              | 正式数据库 + 授权测试商品单字段价格方案（零平台写入） | `RULE-SB-032`                                              | M4       | `VERIFIED`         |
 | `TEST-SB-062` | 无审批令牌平台适配器拒绝                                                                                                                        | 临时 profile                                          | `RULE-SB-033`                                              | M4       | `LOCAL-VERIFIED`   |
 | `TEST-SB-063` | 批准/预约/驳回/请求修改闭环                                                                                                                     | Desktop E2E                                           | `RULE-SB-034`                                              | M4       | `LOCAL-VERIFIED`   |
-| `TEST-SB-064` | Cron 到期运行一次且不重复                                                                                                                       | 临时 `HERMES_HOME`                                    | `RULE-SB-035`                                              | M5       | `LOCAL-VERIFIED`   |
+| `TEST-SB-064` | Cron 到期运行一次且不重复                                                                                                                       | 临时 `HERMES_HOME` + formal profile natural run        | `RULE-SB-035`                                              | M5       | `VERIFIED`         |
 | `TEST-SB-065` | 登录失效暂停 Cron 和执行                                                                                                                        | 临时 profile + 失效注入                               | `RULE-SB-036`                                              | M5       | `LOCAL-VERIFIED`   |
 | `TEST-SB-066` | 失败运行仍有完整记录和 trace                                                                                                                    | Desktop/service E2E                                   | `RULE-SB-037`                                              | M5       | `LOCAL-VERIFIED`   |
 | `TEST-SB-067` | 实验单变量和组合实验标识                                                                                                                        | analytics E2E                                         | `RULE-SB-038`                                              | M5       | `LOCAL-VERIFIED`   |
@@ -789,6 +789,7 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `EVIDENCE-SB-028` | 执行授权 Renderer 隔离审计 + Electron/Desktop/shared/plugin 回归                                                                                                              | shared 与 Renderer 已移除执行授权/验真输入类型及对应 HTTP 方法；页面执行只传 plan ID，人工处理只传 execution/product ID。Electron 主进程独占预约创建、授权签发/核销、专用会话新快照与验真，并在通用 Renderer API 代理上按真实路由语义规范化后双向拦截敏感路径/响应；点段、编码分隔符、重复/尾斜杠、反斜杠、方法空白和查询串绕过测试通过。Electron 28、Desktop 11 files / 43 tests、shared 6、plugin 36 均通过；Desktop/shared typecheck、目标 ESLint、Ruff、Node syntax 与 production build 通过 | `CAP-SB-011`, `API-SB-005`, `API-SB-042`, `API-SB-043`, `RULE-SB-067`, `RULE-SB-068`, `TEST-SB-110`~`TEST-SB-112` |
 | `EVIDENCE-SB-029` | Renderer 快照完整性边界审计 + Electron/Desktop/shared 回归                                                                                                                    | 页面和 shared client 不再暴露 `readSnapshot`、`startSync` 或 `ingestReadSnapshot`；“首次同步/立即巡店”只传 range/expected store。Electron 主进程串行读取专用会话 allowlist 快照、校验门店、创建并 ingest，同步结果不含商品快照；通用 Renderer API 同时阻断 `/sync-runs` 创建和 `/ingest`。门店冲突与快照不进入页面测试通过 | `CAP-SB-004`, `API-SB-042`, `API-SB-044`, `RULE-SB-069`, `TEST-SB-113` |
 | `EVIDENCE-SB-030` | 当前 Hermes Electron 主窗口五 Tab UX 复核 + 后台繁忙故障注入与组件回归                                                                                                         | 真机复核发现 Agent 长任务造成 profile event loop 短暂繁忙时，旧页面会把经营连接当作 disconnected 并抹去已读取门店/商品。修复后连接读取错误不再伪造断开状态：无缓存显示真实可重试错误，有缓存保留上次数据并标注截止时间/非实时；门店切换在错误期间禁用。巡店本地计划未绑定 Cron 时改为准确状态文案；AI 店脑目录 9 文件/42 项、路由/Sidebar/BrowserPane 3 文件/43 项、Electron 28 项、typecheck、目标 ESLint、生产 build 与逻辑地图检查通过 | `CAP-SB-001`, `CAP-SB-004`, `RULE-SB-050`, `RULE-SB-070`, `TEST-SB-114` |
+| `EVIDENCE-SB-031` | 正式 `ai-store-brain` profile 的自然 09:00 Cron 运行只读复核                                                                                                                | `agent.log` 记录 job `2f707cbb61be` 于 `2026-07-21 09:00:34 +08:00` 由 scheduler 自然启动并加载完整技能；Cron last run 为 `09:01:39 +08:00 ok`、下一次为 `2026-07-22 09:00 +08:00`。正式库仅新增 1 个成功 patrol run（8 条诊断）与对应 `patrol.run` 审计，没有平台写入；测试商品仍为原名、8800 分、执行数 0，跨后续 tick 未出现重复运行 | `CAP-SB-013`, `RULE-SB-035`~`RULE-SB-037`, `RULE-SB-064`, `RULE-SB-066`, `TEST-SB-064`, `TEST-SB-104`, `TEST-SB-108` |
 
 完整 Desktop typecheck、生产 build、AI 店脑目标 ESLint、shared typecheck 和 Ruff 均通过。全桌面 ESLint 仍有 17 个与 AI 店脑无关的既有错误（视频工作室、聊天侧栏、标题栏等），本批次不改动这些并行开发区域；`TEST-SB-085` 的 AI 店脑发布门槛已通过。
 
@@ -863,7 +864,7 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 
 ### 14.1 2026-07-20 本地生产实现审计
 
-结论：`GO WITH BLOCKERS`。M0—M5 的本地业务骨架、安全边界、五 Tab、插件库、专用 Agent、审批、Cron、实验和审计已实现；真实专用登录、近 7 日经营数据、公开同行和 Dreamina 单图已经通过，正式每日巡店已进入 Cron-only 自动调度但首次自然到点仍待复核。平台异步审核已实现二次确认、`pending_review`、专用会话重读和串行回滚门禁；真实标题尚未提交审核，A→B→A 仍等待新版风险确认与外部平台验收。
+结论：`GO WITH BLOCKERS`。M0—M5 的本地业务骨架、安全边界、五 Tab、插件库、专用 Agent、审批、Cron、实验和审计已实现；真实专用登录、近 7 日经营数据、公开同行、Dreamina 单图和正式每日巡店首次自然运行均已通过。平台异步审核已实现二次确认、`pending_review`、专用会话重读和串行回滚门禁；真实标题尚未提交审核，A→B→A 仍等待新版风险确认与外部平台验收。
 
 | 证据                                                         | 结果                                                                                                                                                         |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -879,7 +880,7 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | 真实隔离会话失效恢复 E2E                                     | PASS；连接后只清专用 partition 全部站点存储，三重验证进入 expired；重新导入后恢复 connected 并再次读到 2 个商品；系统错误/空商品页不再误报 connected         |
 | 真实隔离同行与巡店 E2E                                       | PASS；真实商品 + 3 个成都公开样本严格导入；本地巡店成功生成 3 条诊断；真实 Cron job 保存/列出/删除成功                                                       |
 | Dreamina 真实单图                                            | PASS；5.0 / 1:1 / 2K / 1 张，submit_id 与 2048×2048 本地产物已保存并目检；生产 adapter 已用同一任务只读回查真实 `result_json.images`，未二次扣分             |
-| 正式 Cron                                                    | PASS（自然到点待验）；专用 Gateway 已由 launchd 监管并明确可自动触发，job `2f707cbb61be` active、完整命名空间技能已装载，旧 default job 已暂停               |
+| 正式 Cron                                                    | PASS；`2f707cbb61be` 已于 2026-07-21 09:00 自然运行并成功产生只读巡店/审计，专用 Gateway 保持 launchd 监管、下次任务为 2026-07-22 09:00               |
 | 正式专用 Agent                                               | PASS；profile/SOUL/员工元数据与业务历史已就位，真实只读对话返回 evidence ID 和三项建议，拒绝凭证/DOM，未写平台                                               |
 | 正式数据库 migration 14                                      | PASS；新增巡店 trace/steps/duration/model/cost/error 字段，旧运行保留，未运行巡店或平台写入                                                                  |
 | 真实标题安全门禁                                             | PASS（本地状态机）；识别当前多步编辑页与“提交审核”，默认不填不点；二次确认后可进入 `pending_review`，专用会话验真前不开放回滚。真实平台仍未提交审核        |
@@ -917,7 +918,6 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | 阻塞                   | 当前证据                                                                                                                                    | 恢复动作                                                                                                                      | 对应编号                                                  |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | 真实写入与回滚         | 已获测试商品授权并进入真实编辑页；当前页面只有“提交审核/保存草稿”，异步审核无法保证 B 生效后立即恢复 A。未填写、未提交，线上仍为 A           | 取得用户对“B 与恢复 A 都可能延迟或被拒”的新版明确确认后，只提交 B；专用会话验真 B 已上线后才创建并审批 A 的回滚，再提交 A 并验真。未确认前继续失败关闭；也可改用免审/沙箱商品 | `CAP-SB-011`, `TEST-SB-078`, `TEST-SB-101`, `TEST-SB-105`~`TEST-SB-107` |
-| 正式 Cron 首次自然到点 | 专用 profile 每日 09:00 job `2f707cbb61be` active，完整命名空间技能可装载；旧 default job 已暂停避免重复；历史同任务手动经过 scheduler 成功 | 2026-07-21 09:00 后核对新 job 的自然 `last_run`、巡店 run/audit 与重复 tick；通过后把 `CAP-SB-013` 提升为 `VERIFIED`，不扩大 Headless Cookie 权限 | `CAP-SB-013`, `TEST-SB-064`, `TEST-SB-065`, `TEST-SB-104`, `TEST-SB-108` |
 | 真实实验成功复盘       | 正式库已证明未执行方案不能启动实验，实验参数、停止条件、利润线与 append-only 审计的本地测试通过；当前没有真实成功执行和晚于基线的新指标       | 完成串行 A→B→A 中的真实成功执行后建立基线；等待新的经营数据覆盖实验期，再按周期与停止条件验收，不能伪造执行或提前宣称因果提升   | `CAP-SB-014`, `RULE-SB-038`, `RULE-SB-054`, `TEST-SB-109` |
 
 ### 14.4 明确未冒充完成的范围
