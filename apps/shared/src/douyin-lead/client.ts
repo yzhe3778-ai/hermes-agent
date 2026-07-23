@@ -31,6 +31,7 @@ import type {
 } from './types'
 
 export interface DouyinLeadClient {
+  analyzeJob(jobId: string): Promise<CollectionJob>
   approveDraft(draftId: string): Promise<ReplyDraft>
   cancelJob(jobId: string): Promise<CollectionJob>
   getCollectorService(): Promise<CollectorServiceStatus>

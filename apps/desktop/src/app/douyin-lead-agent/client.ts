@@ -260,6 +260,10 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
     return this.request(`/jobs/${resourceId(jobId)}/exports/xlsx`, 'POST')
   }
 
+  analyzeJob(jobId: string): Promise<CollectionJob> {
+    return this.request(`/jobs/${resourceId(jobId)}/analyze`, 'POST')
+  }
+
   startJob(jobId: string): Promise<CollectionJob> {
     return this.request(`/jobs/${resourceId(jobId)}/start`, 'POST')
   }

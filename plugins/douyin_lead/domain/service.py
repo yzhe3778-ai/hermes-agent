@@ -582,21 +582,23 @@ class DouyinLeadService:
     def analyze_collection_job(self, job: CollectionJobRecord) -> int:
         """Analyze newly collected comments; never grants outreach approval."""
         adapter = runtime_analysis_adapter() or DeterministicLeadIntelligenceAdapter()
-        comments = self.evidence.list_job_comments(
-            job.workspace_id, job.id, limit=1000, offset=0
-        )[0]
+        fallback = DeterministicLeadIntelligenceAdapter()
         target_keywords = tuple(
             str(value) for value in job.query.get("keywords", []) if str(value).strip()
         )
         created = 0
-        for comment, content in comments:
-            existing = self.evidence.get_lead_for_source(
-                job.workspace_id, source_kind="comment", source_id=comment.id
+        offset = 0
+        while True:
+            comments, next_offset = self.evidence.list_job_comments(
+                job.workspace_id, job.id, limit=200, offset=offset
             )
-            if existing is not None:
-                continue
-            analysis = adapter.analyze(
-                LeadAnalysisInput(
+            for comment, content in comments:
+                existing = self.evidence.get_lead_for_source(
+                    job.workspace_id, source_kind="comment", source_id=comment.id
+                )
+                if existing is not None:
+                    continue
+                evidence = LeadAnalysisInput(
                     source_id=comment.id,
                     source_kind="comment",
                     source_text=comment.text,
@@ -605,15 +607,32 @@ class DouyinLeadService:
                     content_url=content.url,
                     target_keywords=target_keywords,
                 )
+                try:
+                    analysis = adapter.analyze(evidence)
+                except Exception:
+                    analysis = fallback.analyze(evidence)
+                self.submit_analysis(
+                    job.workspace_id,
+                    source_id=comment.id,
+                    source_kind="comment",
+                    analysis=analysis,
+                )
+                created += 1
+            if next_offset is None:
+                return created
+            offset = next_offset
+
+    def preflight_analyze_collection_job(
+        self, workspace_id: str, job_id: str
+    ) -> CollectionJobRecord:
+        job = self.get_job(workspace_id, job_id)
+        if job.status != "completed":
+            raise DouyinLeadServiceError(
+                "INVALID_STATE_TRANSITION",
+                "采集任务完成后才能分析已有评论。",
+                status=409,
             )
-            self.submit_analysis(
-                job.workspace_id,
-                source_id=comment.id,
-                source_kind="comment",
-                analysis=analysis,
-            )
-            created += 1
-        return created
+        return job
 
     def update_lead_status(
         self, workspace_id: str, lead_id: str, *, status: str

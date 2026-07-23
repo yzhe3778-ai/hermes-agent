@@ -17,6 +17,7 @@ import { DouyinLeadAgentView, resolveHealthRefetchInterval } from './index'
 const getHealth = vi.fn()
 const getConfig = vi.fn()
 const getCollectorService = vi.fn()
+const getJob = vi.fn()
 const startCollectorService = vi.fn()
 const restartCollectorService = vi.fn()
 const stopCollectorService = vi.fn()
@@ -26,6 +27,7 @@ const listJobResults = vi.fn()
 const exportJobResults = vi.fn()
 const listLeads = vi.fn()
 const updateLeadStatus = vi.fn()
+const analyzeJob = vi.fn()
 const getLead = vi.fn()
 const listReplyActions = vi.fn()
 const getReplyAction = vi.fn()
@@ -212,12 +214,14 @@ const pendingActionResult: ReplyActionResult = {
 
 function renderView() {
   const client = {
+    analyzeJob,
     approveDraft,
     cancelJob,
     createJob,
     createLiveSession,
     executeReplyAction,
     getCollectorService,
+    getJob,
     getConfig,
     getHealth,
     getLead,
@@ -644,6 +648,24 @@ describe('DouyinLeadAgentView', () => {
     fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }))
     await waitFor(() => expect(exportJobResults).toHaveBeenCalledWith('job-completed'))
     expect(anchorClick).toHaveBeenCalledOnce()
+  })
+
+  it('starts analysis for comments already collected in a completed job', async () => {
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      id: 'job-completed',
+      status: 'completed'
+    }
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+    listJobResults.mockResolvedValue({ items: [], nextCursor: null })
+    analyzeJob.mockResolvedValue(completedJob)
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
+    fireEvent.click(screen.getByRole('button', { name: '分析已有评论' }))
+
+    await waitFor(() => expect(analyzeJob).toHaveBeenCalledWith('job-completed'))
   })
 
   it('lets the operator confirm or dismiss AI-scored high-value comments', async () => {

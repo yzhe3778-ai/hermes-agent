@@ -10,8 +10,8 @@ import type {
   CursorPagination,
   Lead
 } from '@hermes/shared'
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -35,6 +35,8 @@ const INTENT_LABELS: Record<string, string> = {
 }
 
 export interface CollectionResultsClient {
+  analyzeJob(jobId: string): Promise<CollectionJob>
+  getJob(jobId: string): Promise<CollectionJob>
   listJobResults<Kind extends ResultTab>(
     jobId: string,
     kind: Kind,
@@ -208,7 +210,9 @@ function LeadRows({
 
 export function CollectionResults({ className, client, job, onClose }: CollectionResultsProps) {
   const [tab, setTab] = useState<ResultTab>('comments')
+  const [analysisRequested, setAnalysisRequested] = useState(false)
   const queryClient = useQueryClient()
+  const expectedLeadCount = job.counts.commentsAccepted + job.counts.commentsDuplicate
 
   const resultQuery = useInfiniteQuery({
     getNextPageParam: (lastPage: CursorPage<ResultItem>) => lastPage.nextCursor,
@@ -229,6 +233,38 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
       await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'job-results', job.id, 'leads'] })
     }
   })
+  const analyzeMutation = useMutation({
+    mutationFn: () => client.analyzeJob(job.id),
+    onSuccess: async () => {
+      setAnalysisRequested(true)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'job-results', job.id, 'leads'] }),
+        queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'jobs'] })
+      ])
+    }
+  })
+  const analysisStatusQuery = useQuery({
+    enabled: analysisRequested,
+    queryFn: () => client.getJob(job.id),
+    queryKey: ['douyin-lead', 'job-analysis-status', job.id],
+    refetchInterval: query => {
+      const current = query.state.data
+      return current && current.counts.leadsCreated >= expectedLeadCount ? false : 2_000
+    }
+  })
+  const analysisComplete =
+    analysisRequested &&
+    (analysisStatusQuery.data?.counts.leadsCreated ?? job.counts.leadsCreated) >= expectedLeadCount
+
+  useEffect(() => {
+    if (!analysisComplete) {
+      return
+    }
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'job-results', job.id, 'leads'] }),
+      queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'jobs'] })
+    ])
+  }, [analysisComplete, job.id, queryClient])
 
   const loadedCount = resultQuery.data ? `${resultItems.length}${resultQuery.hasNextPage ? '+' : ''}` : null
 
@@ -258,11 +294,31 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
           </h2>
           <p className="mt-1 text-xs text-(--ui-text-tertiary)">{collectionJobLabel(job)}</p>
         </div>
-        <Button aria-label="关闭采集结果" onClick={onClose} size="xs" variant="text">
-          <Codicon name="close" />
-          关闭
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            disabled={analyzeMutation.isPending || (analysisRequested && !analysisComplete)}
+            onClick={() => analyzeMutation.mutate()}
+            size="xs"
+            variant="secondary"
+          >
+            <Codicon name="sparkle" />
+            {analyzeMutation.isPending || (analysisRequested && !analysisComplete)
+              ? '正在分析已有评论…'
+              : analysisComplete
+                ? '已有评论分析完成'
+                : '分析已有评论'}
+          </Button>
+          <Button aria-label="关闭采集结果" onClick={onClose} size="xs" variant="text">
+            <Codicon name="close" />
+            关闭
+          </Button>
+        </div>
       </div>
+      {analyzeMutation.error && (
+        <div className="border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-xs text-destructive">
+          已有评论分析启动失败，请重试。
+        </div>
+      )}
       <div className="flex flex-wrap gap-1 border-b border-(--ui-stroke-tertiary) px-4 py-2">
         {visibleTabs.map(item => (
           <Button

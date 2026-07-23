@@ -19,11 +19,13 @@ import { IdentityOverview, LicenseBanner, TaskStatusSummary } from './status-ove
 
 export type TaskCenterClient = Pick<
   DouyinLeadClient,
+  | 'analyzeJob'
   | 'cancelJob'
   | 'createJob'
   | 'exportJobResults'
   | 'getConfig'
   | 'getHealth'
+  | 'getJob'
   | 'listJobResults'
   | 'listJobs'
   | 'openCollectorLogin'

@@ -381,6 +381,19 @@ def _enqueue_job(job_id: str, workspace_id: str) -> None:
         return
 
 
+def _enqueue_analysis(job_id: str, workspace_id: str) -> None:
+    try:
+        from plugins.douyin_lead.domain.runner_runtime import (
+            get_collection_runner_coordinator,
+        )
+
+        coordinator = get_collection_runner_coordinator()
+        if coordinator is not None:
+            coordinator.enqueue_analysis(job_id=job_id, workspace_id=workspace_id)
+    except Exception:
+        return
+
+
 def _stop_external(job_id: str, workspace_id: str) -> None:
     try:
         from plugins.douyin_lead.domain.runner_runtime import (
@@ -560,6 +573,19 @@ def start_job(job_id: str, request: Request) -> dict[str, Any] | JSONResponse:
     except (DouyinLeadServiceError, SidecarRuntimeError) as exc:
         return _problem(exc)
     _enqueue_job(job.id, workspace_id)
+    return collection_job_to_dict(job)
+
+
+@router.post("/jobs/{job_id}/analyze", status_code=202, response_model=None)
+def analyze_existing_comments(
+    job_id: str, request: Request
+) -> dict[str, Any] | JSONResponse:
+    workspace_id = _workspace_id(request)
+    try:
+        job = _service().preflight_analyze_collection_job(workspace_id, job_id)
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    _enqueue_analysis(job.id, workspace_id)
     return collection_job_to_dict(job)
 
 

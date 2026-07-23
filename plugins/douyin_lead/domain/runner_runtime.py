@@ -44,6 +44,14 @@ class CollectionRunnerCoordinator:
             workspace_id=workspace_id,
         )
 
+    def enqueue_analysis(self, *, job_id: str, workspace_id: str) -> None:
+        key = (workspace_id, f"analysis:{job_id}")
+        with self._lock:
+            if self._closed or key in self._scheduled:
+                return
+            self._scheduled.add(key)
+        self._executor.submit(self._analyze, key, job_id)
+
     def recover(self) -> None:
         for job in self.runner.jobs.list_by_status("running", limit=100):
             self.enqueue(job_id=job.id, workspace_id=job.workspace_id)
@@ -70,6 +78,38 @@ class CollectionRunnerCoordinator:
             )
             timer.daemon = True
             timer.start()
+
+    def _analyze(self, key: tuple[str, str], job_id: str) -> None:
+        workspace_id, _analysis_key = key
+        try:
+            job = self.runner.jobs.get(job_id)
+            if job.workspace_id != workspace_id or job.status != "completed":
+                return
+            leads_created = self.runner.analyze_completed_job(job) if self.runner.analyze_completed_job else 0
+            refreshed = self.runner.jobs.get(job.id)
+            counts = dict(refreshed.counts)
+            counts["leads_created"] = counts.get("leads_created", 0) + leads_created
+            refreshed = self.runner.jobs.update_counts(refreshed.id, counts=counts)
+            self.runner._event(
+                refreshed,
+                "analysis.completed",
+                f"analysis-manual-completed:{refreshed.updated_at}",
+                {"leadsCreated": counts["leads_created"]},
+            )
+        except Exception:
+            try:
+                job = self.runner.jobs.get(job_id)
+                self.runner._event(
+                    job,
+                    "analysis.failed",
+                    f"analysis-manual-failed:{job.updated_at}",
+                    {"message": "线索分析未完成，请稍后重试。"},
+                )
+            except Exception:
+                pass
+        finally:
+            with self._lock:
+                self._scheduled.discard(key)
 
 
 _COORDINATORS: dict[tuple[str, str, str, bool], CollectionRunnerCoordinator] = {}

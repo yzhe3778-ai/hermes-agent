@@ -717,6 +717,64 @@ def test_ai_analysis_stays_candidate_until_user_confirms_or_dismisses(
     assert dismissed.json()["status"] == "dismissed"
 
 
+def test_completed_job_can_analyze_existing_comments_idempotently(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = client.post("/api/plugins/douyin-lead/jobs", json=_job_payload()).json()
+    database = DouyinLeadDatabase(
+        Path(os.environ["HERMES_HOME"]) / "douyin-lead" / "douyin_lead.db"
+    )
+    jobs = CollectionJobRepository(database)
+    jobs.transition(created["id"], expected="draft", target="queued")
+    jobs.transition(created["id"], expected="queued", target="running")
+    ingestion = IngestionService(
+        database,
+        RawEvidenceStore(Path(os.environ["HERMES_HOME"]) / "douyin-lead" / "raw"),
+    )
+    ingestion.ingest(
+        job_id=created["id"],
+        workspace_id="local-default",
+        records=[
+            RawContentItem(
+                platform_item_id="analysis-work-1",
+                url="https://www.douyin.com/video/analysis-work-1",
+                author_id="creator-1",
+                author_label="作者",
+                title="木门选择",
+                published_at=1752796800,
+                source_keyword="木门 装修",
+            ),
+            RawComment(
+                platform_comment_id="analysis-comment-1",
+                platform_item_id="analysis-work-1",
+                author_id="viewer-1",
+                author_label="求购用户",
+                text="我最近装修，想问一下价格",
+                published_at=1752796810,
+                parent_comment_id=None,
+            ),
+        ],
+        cursor="records:2",
+    )
+    jobs.transition(created["id"], expected="running", target="completed")
+
+    first = client.post(f"/api/plugins/douyin-lead/jobs/{created['id']}/analyze")
+    second = client.post(f"/api/plugins/douyin-lead/jobs/{created['id']}/analyze")
+
+    assert first.status_code == 202
+    assert first.json()["status"] == "completed"
+    assert second.status_code == 202
+
+
+def test_only_completed_job_can_analyze_existing_comments(client: TestClient) -> None:
+    created = client.post("/api/plugins/douyin-lead/jobs", json=_job_payload()).json()
+
+    response = client.post(f"/api/plugins/douyin-lead/jobs/{created['id']}/analyze")
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "INVALID_STATE_TRANSITION"
+
+
 class FakeDraftAdapter:
     def generate(self, request):
         return DraftGenerationResult(

@@ -48,6 +48,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.listJobResults('job/a?', 'comments', { cursor: 'comment cursor', limit: 50 })
     await client.listJobResults('job/a?', 'leads', { cursor: 'lead result cursor', limit: 60 })
     await client.exportJobResults('job/a?')
+    await client.analyzeJob('job/a?')
     await client.startJob('job/a?')
     await client.pauseJob('job/a?')
     await client.cancelJob('job/a?')
@@ -72,7 +73,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.executeReplyAction('action/a?')
     await client.verifyReplyAction('action/a?')
 
-    expect(api).toHaveBeenCalledTimes(35)
+    expect(api).toHaveBeenCalledTimes(36)
     const requests = api.mock.calls.map(([request]) => request)
 
     for (const request of requests) {
@@ -129,6 +130,11 @@ describe('DesktopDouyinLeadClient', () => {
     expect(requests).toContainEqual({
       method: 'POST',
       path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F/exports/xlsx',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F/analyze',
       profile: 'douyin-lead-agent'
     })
     expect(requests).toContainEqual({
