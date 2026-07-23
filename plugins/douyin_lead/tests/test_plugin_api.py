@@ -14,6 +14,7 @@ from plugins.douyin_lead.adapters.collector import RawComment, RawContentItem
 from plugins.douyin_lead.domain.drafts import DraftCandidate, DraftGenerationResult
 from plugins.douyin_lead.domain.ingestion import IngestionService
 from plugins.douyin_lead.domain.knowledge import KnowledgeStore
+from plugins.douyin_lead.domain.scoring import LeadAnalysis
 from plugins.douyin_lead.domain.service import DouyinLeadService
 from plugins.douyin_lead.domain.sidecar_runtime import SidecarRuntimeError, SidecarStatus
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
@@ -679,6 +680,41 @@ def test_lead_list_and_detail_include_public_evidence_without_raw_paths(
     serialized = detail.text.lower()
     assert "raw_ref" not in serialized
     assert "raw/job-1" not in serialized
+
+
+def test_ai_analysis_stays_candidate_until_user_confirms_or_dismisses(
+    client: TestClient,
+) -> None:
+    service, lead_id = _seed_lead()
+    lead = service.evidence.get_lead("local-default", lead_id)
+
+    analyzed = service.submit_analysis(
+        "local-default",
+        source_id=lead.source_id,
+        source_kind="comment",
+        analysis=LeadAnalysis.from_mapping(
+            {
+                "intentScore": 92,
+                "intentLabels": ["explicit_need", "budget_mentioned"],
+                "riskLabels": [],
+                "rationale": "用户明确表达购买需求和预算。",
+            }
+        ),
+    )
+    confirmed = client.patch(
+        f"/api/plugins/douyin-lead/leads/{lead_id}/status",
+        json={"status": "qualified"},
+    )
+    dismissed = client.patch(
+        f"/api/plugins/douyin-lead/leads/{lead_id}/status",
+        json={"status": "dismissed"},
+    )
+
+    assert analyzed.status == "candidate"
+    assert confirmed.status_code == 200
+    assert confirmed.json()["status"] == "qualified"
+    assert dismissed.status_code == 200
+    assert dismissed.json()["status"] == "dismissed"
 
 
 class FakeDraftAdapter:

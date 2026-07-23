@@ -503,6 +503,22 @@ class CollectionJobRepository:
             ).fetchone()
         return _collection_job(row)
 
+    def update_counts(
+        self, job_id: str, *, counts: dict[str, int]
+    ) -> CollectionJobRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                "UPDATE collection_jobs SET counts_json = ?, updated_at = ? WHERE id = ?",
+                (_json(counts), now, job_id),
+            )
+            if result.rowcount != 1:
+                raise KeyError(job_id)
+            row = conn.execute(
+                "SELECT * FROM collection_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+        return _collection_job(row)
+
 
 class CollectionEventRepository:
     def __init__(self, database: DouyinLeadDatabase) -> None:
@@ -877,6 +893,33 @@ class EvidenceRepository:
             ).fetchone()
         if row is None:
             raise KeyError(lead_id)
+        return _lead(row)
+
+    def get_lead_for_source(
+        self, workspace_id: str, *, source_kind: str, source_id: str
+    ) -> LeadRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM leads WHERE workspace_id = ? AND source_kind = ? AND source_id = ?",
+                (workspace_id, source_kind, source_id),
+            ).fetchone()
+        return _lead(row) if row is not None else None
+
+    def update_lead_status(
+        self, workspace_id: str, *, lead_id: str, status: str
+    ) -> LeadRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                "UPDATE leads SET status = ?, updated_at = ? WHERE workspace_id = ? AND id = ?",
+                (status, now, workspace_id, lead_id),
+            )
+            if result.rowcount != 1:
+                raise KeyError(lead_id)
+            row = conn.execute(
+                "SELECT * FROM leads WHERE workspace_id = ? AND id = ?",
+                (workspace_id, lead_id),
+            ).fetchone()
         return _lead(row)
 
     def list_leads(

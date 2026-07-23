@@ -14,6 +14,7 @@ import type {
   DouyinLeadHealth,
   GenerateDraftInput,
   Lead,
+  LeadReviewStatus,
   LeadDetail,
   ListJobsInput,
   ListLeadsInput,
@@ -50,6 +51,7 @@ export interface DouyinLeadClient {
     input: CursorPagination
   ): Promise<CursorPage<CollectionJobResultByKind[Kind]>>
   listLeads(input: ListLeadsInput): Promise<CursorPage<Lead>>
+  updateLeadStatus(leadId: string, status: LeadReviewStatus): Promise<Lead>
   listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<LiveEventPage>
   listReplyActions(input: ListReplyActionsInput): Promise<CursorPage<ReplyAction>>
   openCollectorLogin(): Promise<CollectorLoginResult>

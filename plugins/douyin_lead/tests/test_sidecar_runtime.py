@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -172,6 +173,112 @@ def test_external_healthy_service_is_usable_but_cannot_be_stopped(tmp_path: Path
     with pytest.raises(SidecarRuntimeError) as captured:
         runtime.stop()
     assert captured.value.code == "SIDECAR_NOT_OWNED"
+
+
+def test_restart_reclaims_registered_orphan_before_starting_fresh_sidecar(
+    tmp_path: Path,
+) -> None:
+    process = FakeProcess(pid=9876)
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    (state_root / "sidecar-owner.json").write_text(
+        json.dumps(
+            {
+                "ownerPid": 1111,
+                "pid": 2222,
+                "origin": "http://127.0.0.1:18080",
+            }
+        ),
+        encoding="utf-8",
+    )
+    probe_calls = 0
+    port_in_use = True
+    terminated: list[int] = []
+
+    def probe(_origin: str) -> SidecarProbe:
+        nonlocal probe_calls
+        probe_calls += 1
+        if port_in_use:
+            return SidecarProbe(True, "error")
+        return SidecarProbe(probe_calls >= 3, "idle" if probe_calls >= 3 else "unknown")
+
+    def terminate_orphan(pid: int) -> None:
+        nonlocal port_in_use
+        terminated.append(pid)
+        port_in_use = False
+
+    runtime = SidecarRuntime(
+        _config(tmp_path),
+        state_root=state_root,
+        checkout_verifier=lambda _checkout: _verified(),
+        port_probe=lambda _host, _port: port_in_use,
+        probe=probe,
+        process_launcher=lambda _command, **_kwargs: process,
+        orphan_terminator=terminate_orphan,
+        process_alive_probe=lambda _pid: False,
+        readiness_timeout_seconds=1,
+        poll_interval_seconds=0,
+    )
+
+    restarted = runtime.restart()
+
+    assert terminated == [2222]
+    assert restarted.service_state == "ready"
+    assert restarted.ownership == "owned"
+    assert restarted.pid == 9876
+
+
+def test_restart_never_kills_external_service_without_matching_owner_record(
+    tmp_path: Path,
+) -> None:
+    terminated: list[int] = []
+    runtime = SidecarRuntime(
+        _config(tmp_path),
+        state_root=tmp_path / "state",
+        checkout_verifier=lambda _checkout: _verified(),
+        port_probe=lambda _host, _port: True,
+        probe=lambda _origin: SidecarProbe(True, "idle"),
+        orphan_terminator=terminated.append,
+    )
+
+    with pytest.raises(SidecarRuntimeError) as captured:
+        runtime.restart()
+
+    assert captured.value.code == "SIDECAR_NOT_OWNED"
+    assert terminated == []
+
+
+def test_restart_does_not_reclaim_sidecar_while_recorded_owner_is_alive(
+    tmp_path: Path,
+) -> None:
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    (state_root / "sidecar-owner.json").write_text(
+        json.dumps(
+            {
+                "ownerPid": 1111,
+                "pid": 2222,
+                "origin": "http://127.0.0.1:18080",
+            }
+        ),
+        encoding="utf-8",
+    )
+    terminated: list[int] = []
+    runtime = SidecarRuntime(
+        _config(tmp_path),
+        state_root=state_root,
+        checkout_verifier=lambda _checkout: _verified(),
+        port_probe=lambda _host, _port: True,
+        probe=lambda _origin: SidecarProbe(True, "idle"),
+        orphan_terminator=terminated.append,
+        process_alive_probe=lambda pid: pid == 1111,
+    )
+
+    with pytest.raises(SidecarRuntimeError) as captured:
+        runtime.restart()
+
+    assert captured.value.code == "SIDECAR_NOT_OWNED"
+    assert terminated == []
 
 
 def test_stop_owned_sidecar_stops_active_crawler_before_parent_process(tmp_path: Path) -> None:

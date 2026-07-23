@@ -28,6 +28,7 @@ class CollectionRunner:
         lease_seconds: int = 60,
         on_collection_completed: Callable[[], None] | None = None,
         ensure_collector_ready: Callable[[], object] | None = None,
+        analyze_completed_job: Callable[[CollectionJobRecord], int] | None = None,
     ) -> None:
         if not owner_id.strip():
             raise ValueError("runner owner_id must not be empty")
@@ -39,6 +40,7 @@ class CollectionRunner:
         self.lease_seconds = lease_seconds
         self.on_collection_completed = on_collection_completed
         self.ensure_collector_ready = ensure_collector_ready
+        self.analyze_completed_job = analyze_completed_job
         self.jobs = CollectionJobRepository(database)
         self.events = CollectionEventRepository(database)
         self.ingestion = IngestionService(database, evidence)
@@ -164,6 +166,25 @@ class CollectionRunner:
                     f"collection-completed:{external_run_id}",
                     {"counts": completed.counts},
                 )
+                if self.analyze_completed_job is not None:
+                    try:
+                        leads_created = self.analyze_completed_job(completed)
+                        counts = dict(completed.counts)
+                        counts["leads_created"] = leads_created
+                        completed = self.jobs.update_counts(completed.id, counts=counts)
+                        self._event(
+                            completed,
+                            "analysis.completed",
+                            f"analysis-completed:{completed.updated_at}",
+                            {"leadsCreated": leads_created},
+                        )
+                    except Exception:
+                        self._event(
+                            completed,
+                            "analysis.failed",
+                            f"analysis-failed:{completed.updated_at}",
+                            {"message": "线索分析未完成，请稍后重试。"},
+                        )
                 if self.on_collection_completed is not None:
                     try:
                         self.on_collection_completed()

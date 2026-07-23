@@ -25,6 +25,7 @@ const listJobs = vi.fn()
 const listJobResults = vi.fn()
 const exportJobResults = vi.fn()
 const listLeads = vi.fn()
+const updateLeadStatus = vi.fn()
 const getLead = vi.fn()
 const listReplyActions = vi.fn()
 const getReplyAction = vi.fn()
@@ -225,6 +226,7 @@ function renderView() {
     listJobResults,
     listJobs,
     listLeads,
+    updateLeadStatus,
     listLiveEvents,
     listReplyActions,
     openCollectorLogin,
@@ -642,6 +644,67 @@ describe('DouyinLeadAgentView', () => {
     fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }))
     await waitFor(() => expect(exportJobResults).toHaveBeenCalledWith('job-completed'))
     expect(anchorClick).toHaveBeenCalledOnce()
+  })
+
+  it('lets the operator confirm or dismiss AI-scored high-value comments', async () => {
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      counts: { ...createdJob.counts, commentsAccepted: 1, leadsCreated: 1 },
+      id: 'job-completed',
+      status: 'completed'
+    }
+    const candidate = {
+      ...leadDetail,
+      lead: { ...leadDetail.lead, status: 'candidate' as const }
+    }
+
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+    listJobResults.mockImplementation(async (_jobId, kind) => ({
+      items: kind === 'leads' ? [candidate] : [leadDetail.evidence],
+      nextCursor: null
+    }))
+    updateLeadStatus.mockResolvedValue(candidate.lead)
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
+    fireEvent.click(screen.getByRole('button', { name: '需求线索 1' }))
+
+    expect(await screen.findByText(/AI 高意向.*意向 84/)).toBeTruthy()
+    expect(screen.getByText('用户明确表达装修需求并询问报价。')).toBeTruthy()
+    expect(screen.getByText('明确需求')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '确认高价值用户：准备装修的小林' }))
+    await waitFor(() => expect(updateLeadStatus).toHaveBeenCalledWith('lead-1', 'qualified'))
+
+  })
+
+  it('lets the operator explicitly dismiss an AI-scored comment', async () => {
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      counts: { ...createdJob.counts, commentsAccepted: 1, leadsCreated: 1 },
+      id: 'job-completed',
+      status: 'completed'
+    }
+    const candidate = {
+      ...leadDetail,
+      lead: { ...leadDetail.lead, status: 'candidate' as const }
+    }
+
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+    listJobResults.mockImplementation(async (_jobId, kind) => ({
+      items: kind === 'leads' ? [candidate] : [leadDetail.evidence],
+      nextCursor: null
+    }))
+    updateLeadStatus.mockResolvedValue({ ...candidate.lead, status: 'dismissed' })
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
+    fireEvent.click(screen.getByRole('button', { name: '需求线索 1' }))
+    fireEvent.click(await screen.findByRole('button', { name: '排除' }))
+
+    await waitFor(() => expect(updateLeadStatus).toHaveBeenCalledWith('lead-1', 'dismissed'))
   })
 
   it('loads additional result pages from the server cursor', async () => {

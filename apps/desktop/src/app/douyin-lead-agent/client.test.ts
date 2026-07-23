@@ -52,6 +52,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.pauseJob('job/a?')
     await client.cancelJob('job/a?')
     await client.listLeads({ cursor: 'lead cursor', limit: 25, minIntentScore: 70, status: 'qualified' })
+    await client.updateLeadStatus('lead/a?', 'qualified')
     await client.getLead('lead/a?')
     await client.generateDrafts('lead/a?', {
       knowledgeBaseIds: ['kb-1'],
@@ -71,7 +72,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.executeReplyAction('action/a?')
     await client.verifyReplyAction('action/a?')
 
-    expect(api).toHaveBeenCalledTimes(34)
+    expect(api).toHaveBeenCalledTimes(35)
     const requests = api.mock.calls.map(([request]) => request)
 
     for (const request of requests) {
@@ -128,6 +129,12 @@ describe('DesktopDouyinLeadClient', () => {
     expect(requests).toContainEqual({
       method: 'POST',
       path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F/exports/xlsx',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      body: { status: 'qualified' },
+      method: 'PATCH',
+      path: '/api/plugins/douyin-lead/leads/lead%2Fa%3F/status',
       profile: 'douyin-lead-agent'
     })
     expect(requests).toContainEqual({

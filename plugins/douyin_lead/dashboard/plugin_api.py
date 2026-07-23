@@ -162,6 +162,10 @@ class ReviseDraftRequest(ApiModel):
     text: str = Field(min_length=1, max_length=500)
 
 
+class UpdateLeadStatusRequest(ApiModel):
+    status: Literal["candidate", "qualified", "dismissed"]
+
+
 class CreateLiveSessionRequest(ApiModel):
     room_url: str = Field(min_length=1, max_length=2_000)
     keywords: list[str] = Field(default_factory=list, max_length=20)
@@ -612,6 +616,21 @@ def get_lead(lead_id: str, request: Request) -> dict[str, Any] | JSONResponse:
         return _service().get_lead_detail(_workspace_id(request), lead_id)
     except DouyinLeadServiceError as exc:
         return _problem(exc)
+
+
+@router.patch("/leads/{lead_id}/status", response_model=None)
+def update_lead_status(
+    lead_id: str,
+    body: UpdateLeadStatusRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    try:
+        lead = _service().update_lead_status(
+            _workspace_id(request), lead_id, status=body.status
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return lead_to_dict(lead)
 
 
 @router.post("/leads/{lead_id}/drafts", status_code=201, response_model=None)

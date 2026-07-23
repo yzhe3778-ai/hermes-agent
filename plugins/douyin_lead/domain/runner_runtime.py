@@ -13,6 +13,7 @@ from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.raw_evidence import RawEvidenceStore
 
 from .collection_runner import CollectionRunner
+from .service import DouyinLeadService
 from .sidecar_runtime import get_sidecar_runtime
 
 
@@ -105,6 +106,9 @@ def get_collection_runner_coordinator() -> CollectionRunnerCoordinator | None:
             owner_id=f"desktop-{os.getpid()}-{uuid.uuid4().hex}",
             on_collection_completed=sidecar.mark_login_verified,
             ensure_collector_ready=sidecar.ensure_collection_ready,
+            analyze_completed_job=DouyinLeadService(
+                database=database,
+            ).analyze_collection_job,
         )
         coordinator = CollectionRunnerCoordinator(runner)
         _COORDINATORS[key] = coordinator

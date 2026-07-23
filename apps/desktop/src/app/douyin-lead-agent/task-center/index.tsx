@@ -32,6 +32,7 @@ export type TaskCenterClient = Pick<
   | 'startCollectorService'
   | 'startJob'
   | 'stopCollectorService'
+  | 'updateLeadStatus'
 >
 
 interface TaskCenterProps {

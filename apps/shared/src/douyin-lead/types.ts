@@ -231,6 +231,8 @@ export interface Lead {
   workspaceId: string;
 }
 
+export type LeadReviewStatus = Lead["status"];
+
 export interface KnowledgeReference {
   id: string;
   label: string;

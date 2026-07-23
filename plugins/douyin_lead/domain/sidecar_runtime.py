@@ -145,6 +145,8 @@ ProcessLauncher = Callable[..., ManagedProcess]
 BrowserLauncher = Callable[..., object]
 ProfileBusyProbe = Callable[[Path], bool]
 CrawlerStopper = Callable[[str], bool]
+OrphanTerminator = Callable[[int], None]
+ProcessAliveProbe = Callable[[int], bool]
 
 
 def _default_port_probe(host: str, port: int) -> bool:
@@ -153,6 +155,18 @@ def _default_port_probe(host: str, port: int) -> bool:
             return True
     except OSError:
         return False
+
+
+def _default_process_alive_probe(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _default_profile_busy_probe(profile: Path) -> bool:
@@ -279,6 +293,8 @@ class SidecarRuntime:
         browser_launcher: BrowserLauncher = subprocess.Popen,
         profile_busy_probe: ProfileBusyProbe = _default_profile_busy_probe,
         crawler_stopper: CrawlerStopper = _default_crawler_stopper,
+        orphan_terminator: OrphanTerminator | None = None,
+        process_alive_probe: ProcessAliveProbe = _default_process_alive_probe,
         readiness_timeout_seconds: float = 15.0,
         shutdown_timeout_seconds: float = 5.0,
         poll_interval_seconds: float = 0.2,
@@ -293,6 +309,8 @@ class SidecarRuntime:
         self._browser_launcher = browser_launcher
         self._profile_busy_probe = profile_busy_probe
         self._crawler_stopper = crawler_stopper
+        self._orphan_terminator = orphan_terminator or self._terminate_orphan_process
+        self._process_alive_probe = process_alive_probe
         self._readiness_timeout_seconds = readiness_timeout_seconds
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._poll_interval_seconds = poll_interval_seconds
@@ -511,10 +529,25 @@ class SidecarRuntime:
         with self._lock:
             current = self.status()
             if current.ownership == "external":
-                raise SidecarRuntimeError(
-                    "SIDECAR_NOT_OWNED",
-                    "外部管理的 MediaCrawler Sidecar 不能由 Hermes 重启。",
-                )
+                orphan = self._orphan_record(self._origin())
+                if orphan is None:
+                    raise SidecarRuntimeError(
+                        "SIDECAR_NOT_OWNED",
+                        "外部管理的 MediaCrawler Sidecar 不能由 Hermes 重启。",
+                    )
+                self._require_crawler_stopped(current)
+                self._orphan_terminator(int(orphan["pid"]))
+                self._ownership_path.unlink(missing_ok=True)
+                host, port = self._managed_target()
+                deadline = time.monotonic() + self._shutdown_timeout_seconds
+                while self._port_probe(host, port) and time.monotonic() <= deadline:
+                    time.sleep(self._poll_interval_seconds)
+                if self._port_probe(host, port):
+                    raise SidecarRuntimeError(
+                        "SIDECAR_STOP_TIMEOUT",
+                        "上一 Hermes 留下的 MediaCrawler Sidecar 未能停止。",
+                        retryable=True,
+                    )
             if self._owned_alive():
                 self._require_crawler_stopped(current)
                 self._terminate_owned()
@@ -803,17 +836,99 @@ class SidecarRuntime:
         process = self._process
         return process is not None and process.poll() is None
 
-    def _orphan_record_matches(self, origin: str) -> bool:
+    def _orphan_record(self, origin: str) -> dict[str, int | str] | None:
         try:
             payload = json.loads(self._ownership_path.read_text(encoding="utf-8"))
         except (OSError, TypeError, ValueError):
-            return False
-        return (
+            return None
+        if not (
             isinstance(payload.get("pid"), int)
             and isinstance(payload.get("ownerPid"), int)
             and payload.get("ownerPid") != os.getpid()
+            and not self._process_alive_probe(int(payload["ownerPid"]))
             and payload.get("origin") == origin
+        ):
+            return None
+        return {
+            "pid": int(payload["pid"]),
+            "ownerPid": int(payload["ownerPid"]),
+            "origin": str(payload["origin"]),
+        }
+
+    def _orphan_record_matches(self, origin: str) -> bool:
+        return self._orphan_record(origin) is not None
+
+    def _terminate_orphan_process(self, pid: int) -> None:
+        if pid <= 1 or sys.platform == "win32":
+            raise SidecarRuntimeError(
+                "SIDECAR_NOT_OWNED",
+                "无法安全确认上一 Hermes 留下的 MediaCrawler Sidecar。",
+            )
+        try:
+            command = subprocess.run(
+                ["ps", "-p", str(pid), "-o", "command="],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=2,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise SidecarRuntimeError(
+                "SIDECAR_NOT_OWNED",
+                "无法安全确认上一 Hermes 留下的 MediaCrawler Sidecar。",
+            ) from exc
+
+        checkout = str(self._checkout())
+        _host, port = self._managed_target()
+        expected = (
+            checkout,
+            "-m uvicorn",
+            "api.main:app",
+            "--port",
+            str(port),
         )
+        if not command or any(fragment not in command for fragment in expected):
+            raise SidecarRuntimeError(
+                "SIDECAR_NOT_OWNED",
+                "残留进程与已登记的 MediaCrawler Sidecar 不一致，Hermes 不会终止它。",
+            )
+
+        try:
+            process_group = os.getpgid(pid)
+            if process_group != pid:
+                raise OSError("orphan sidecar is not its own process-group leader")
+            os.killpg(process_group, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        except OSError as exc:
+            raise SidecarRuntimeError(
+                "SIDECAR_STOP_FAILED",
+                "无法停止上一 Hermes 留下的 MediaCrawler Sidecar。",
+                retryable=True,
+            ) from exc
+
+        deadline = time.monotonic() + self._shutdown_timeout_seconds
+        while time.monotonic() <= deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError as exc:
+                raise SidecarRuntimeError(
+                    "SIDECAR_STOP_FAILED",
+                    "没有权限停止上一 Hermes 留下的 MediaCrawler Sidecar。",
+                ) from exc
+            time.sleep(self._poll_interval_seconds)
+        try:
+            os.killpg(process_group, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        except OSError as exc:
+            raise SidecarRuntimeError(
+                "SIDECAR_STOP_FAILED",
+                "残留 MediaCrawler Sidecar 未能强制停止。",
+                retryable=True,
+            ) from exc
 
     def _terminate_owned(self) -> None:
         process = self._process

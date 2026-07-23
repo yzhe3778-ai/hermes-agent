@@ -7,13 +7,15 @@ import type {
   CommentEvidence,
   ContentItemEvidence,
   CursorPage,
-  CursorPagination
+  CursorPagination,
+  Lead
 } from '@hermes/shared'
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
@@ -23,12 +25,22 @@ import { collectionJobLabel } from './jobs-table'
 type ResultTab = CollectionJobResultKind
 type ResultItem = CollectionJobResultByKind[ResultTab]
 
+const INTENT_LABELS: Record<string, string> = {
+  budget_mentioned: '提到预算',
+  comparison_intent: '正在比较',
+  contact_request: '希望联系',
+  explicit_need: '明确需求',
+  product_question: '产品咨询',
+  timeline_mentioned: '有时间要求'
+}
+
 export interface CollectionResultsClient {
   listJobResults<Kind extends ResultTab>(
     jobId: string,
     kind: Kind,
     input: CursorPagination
   ): Promise<CursorPage<CollectionJobResultByKind[Kind]>>
+  updateLeadStatus(leadId: string, status: Lead['status']): Promise<Lead>
 }
 
 interface CollectionResultsProps {
@@ -128,7 +140,15 @@ function CommentRows({ items }: { items: CommentEvidence[] }) {
   )
 }
 
-function LeadRows({ items }: { items: CollectionJobLeadResult[] }) {
+function LeadRows({
+  items,
+  onStatusChange,
+  updatingLeadId
+}: {
+  items: CollectionJobLeadResult[]
+  onStatusChange: (leadId: string, status: Lead['status']) => void
+  updatingLeadId: null | string
+}) {
   if (items.length === 0) {
     return <EmptyResults label="需求线索" />
   }
@@ -138,11 +158,48 @@ function LeadRows({ items }: { items: CollectionJobLeadResult[] }) {
       {items.map(item => (
         <article className="grid gap-2 px-4 py-3" key={item.lead.id}>
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={item.lead.intentScore >= 70 ? 'default' : 'muted'}>意向 {item.lead.intentScore}</Badge>
+            <Badge variant={item.lead.intentScore >= 70 ? 'default' : 'muted'}>
+              {item.lead.intentScore >= 70 ? 'AI 高意向' : 'AI 候选'} · 意向 {item.lead.intentScore}
+            </Badge>
             <span className="text-xs text-(--ui-text-secondary)">{item.evidence.authorLabel || '评论用户'}</span>
           </div>
           <p className="text-sm leading-5 text-(--ui-text-primary)">{item.evidence.text}</p>
           <p className="text-xs leading-5 text-(--ui-text-tertiary)">{item.lead.rationale}</p>
+          {item.lead.intentLabels.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {item.lead.intentLabels.map(label => (
+                <Badge key={label} variant="muted">
+                  {INTENT_LABELS[label] || label}
+                </Badge>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-3 border-t border-(--ui-stroke-tertiary) pt-2">
+            <label className="flex items-center gap-2 text-xs text-(--ui-text-secondary)">
+              <Checkbox
+                aria-label={`确认高价值用户：${item.evidence.authorLabel || item.lead.id}`}
+                checked={item.lead.status === 'qualified'}
+                disabled={item.lead.status === 'dismissed' || updatingLeadId === item.lead.id}
+                onCheckedChange={checked => {
+                  onStatusChange(item.lead.id, checked ? 'qualified' : 'candidate')
+                }}
+              />
+              确认高价值用户
+            </label>
+            {item.lead.status === 'qualified' && <Badge>已确认</Badge>}
+            {item.lead.status === 'dismissed' ? (
+              <Badge variant="warn">已排除</Badge>
+            ) : (
+              <Button
+                disabled={updatingLeadId === item.lead.id}
+                onClick={() => onStatusChange(item.lead.id, 'dismissed')}
+                size="xs"
+                variant="text"
+              >
+                排除
+              </Button>
+            )}
+          </div>
         </article>
       ))}
     </div>
@@ -151,6 +208,7 @@ function LeadRows({ items }: { items: CollectionJobLeadResult[] }) {
 
 export function CollectionResults({ className, client, job, onClose }: CollectionResultsProps) {
   const [tab, setTab] = useState<ResultTab>('comments')
+  const queryClient = useQueryClient()
 
   const resultQuery = useInfiniteQuery({
     getNextPageParam: (lastPage: CursorPage<ResultItem>) => lastPage.nextCursor,
@@ -164,6 +222,13 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
   })
 
   const resultItems = resultQuery.data?.pages.flatMap(page => page.items) ?? []
+  const reviewMutation = useMutation({
+    mutationFn: ({ leadId, status }: { leadId: string; status: Lead['status'] }) =>
+      client.updateLeadStatus(leadId, status),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'job-results', job.id, 'leads'] })
+    }
+  })
 
   const loadedCount = resultQuery.data ? `${resultItems.length}${resultQuery.hasNextPage ? '+' : ''}` : null
 
@@ -229,7 +294,20 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
         <>
           {tab === 'works' && <WorkRows items={resultItems as ContentItemEvidence[]} />}
           {tab === 'comments' && <CommentRows items={resultItems as CommentEvidence[]} />}
-          {tab === 'leads' && <LeadRows items={resultItems as CollectionJobLeadResult[]} />}
+          {tab === 'leads' && (
+            <>
+              {reviewMutation.error && (
+                <div className="border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-xs text-destructive">
+                  高价值用户状态保存失败，请重试。
+                </div>
+              )}
+              <LeadRows
+                items={resultItems as CollectionJobLeadResult[]}
+                onStatusChange={(leadId, status) => reviewMutation.mutate({ leadId, status })}
+                updatingLeadId={reviewMutation.variables?.leadId ?? null}
+              />
+            </>
+          )}
           {resultQuery.hasNextPage && (
             <div className="border-t border-(--ui-stroke-tertiary) px-4 py-2 text-center">
               <Button

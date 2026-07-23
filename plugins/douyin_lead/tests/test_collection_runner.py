@@ -174,6 +174,68 @@ def test_runner_completes_fixture_and_advances_event_cursor(
     assert second_page == []
 
 
+def test_completed_collection_automatically_analyzes_comments_and_updates_counts(
+    database: DouyinLeadDatabase, tmp_path: Path
+) -> None:
+    job_id = _queued_job(database)
+    collector = CountingCollector(complete_immediately=True)
+    analyzed: list[str] = []
+
+    def analyze(job) -> int:
+        analyzed.append(job.id)
+        return 2
+
+    runner = CollectionRunner(
+        database=database,
+        collector=collector,
+        evidence=RawEvidenceStore(tmp_path / "raw"),
+        owner_id="runner-analysis",
+        lease_seconds=60,
+        analyze_completed_job=analyze,
+    )
+
+    completed = runner.run_once(job_id=job_id, workspace_id=WORKSPACE_ID)
+
+    assert completed.status == "completed"
+    assert completed.counts["leads_created"] == 2
+    assert analyzed == [job_id]
+    event_types = [
+        event.event_type
+        for event in CollectionEventRepository(database).list_after(
+            WORKSPACE_ID, job_id, cursor=None, limit=100
+        )
+    ]
+    assert event_types[-1] == "analysis.completed"
+
+
+def test_analysis_failure_does_not_turn_successful_collection_into_failure(
+    database: DouyinLeadDatabase, tmp_path: Path
+) -> None:
+    job_id = _queued_job(database)
+
+    def fail_analysis(_job) -> int:
+        raise RuntimeError("model credential should not escape")
+
+    runner = CollectionRunner(
+        database=database,
+        collector=CountingCollector(complete_immediately=True),
+        evidence=RawEvidenceStore(tmp_path / "raw"),
+        owner_id="runner-analysis-failure",
+        lease_seconds=60,
+        analyze_completed_job=fail_analysis,
+    )
+
+    completed = runner.run_once(job_id=job_id, workspace_id=WORKSPACE_ID)
+
+    assert completed.status == "completed"
+    assert completed.counts["leads_created"] == 0
+    events = CollectionEventRepository(database).list_after(
+        WORKSPACE_ID, job_id, cursor=None, limit=100
+    )
+    assert events[-1].event_type == "analysis.failed"
+    assert "credential" not in str(events[-1].payload).lower()
+
+
 def test_queued_job_ensures_the_managed_sidecar_before_health_check(
     database: DouyinLeadDatabase, tmp_path: Path
 ) -> None:

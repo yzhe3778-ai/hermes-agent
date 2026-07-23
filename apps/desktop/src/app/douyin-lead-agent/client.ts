@@ -284,6 +284,10 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
     )
   }
 
+  updateLeadStatus(leadId: string, status: Lead['status']): Promise<Lead> {
+    return this.request(`/leads/${resourceId(leadId)}/status`, 'PATCH', { status })
+  }
+
   getLead(leadId: string): Promise<LeadDetail> {
     return this.request(`/leads/${resourceId(leadId)}`)
   }

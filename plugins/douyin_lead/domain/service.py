@@ -29,7 +29,12 @@ from plugins.douyin_lead.domain.models import (
     LeadRecord,
     ReplyDraftRecord,
 )
-from plugins.douyin_lead.domain.scoring import LeadAnalysis
+from plugins.douyin_lead.domain.scoring import (
+    DeterministicLeadIntelligenceAdapter,
+    LeadAnalysis,
+    LeadAnalysisInput,
+    runtime_analysis_adapter,
+)
 from plugins.douyin_lead.domain.state_machine import (
     InvalidStateTransition,
     require_collection_job_transition,
@@ -548,11 +553,7 @@ class DouyinLeadService:
             raise DouyinLeadServiceError(
                 "NOT_FOUND", "评论证据不存在。", status=404
             ) from exc
-        status = (
-            "qualified"
-            if analysis.intent_score >= 70 and not analysis.risk_labels
-            else "candidate"
-        )
+        status = "candidate"
         lead = self.evidence.upsert_lead(
             workspace_id=workspace_id,
             source_kind=source_kind,
@@ -577,6 +578,65 @@ class DouyinLeadService:
             },
         )
         return lead
+
+    def analyze_collection_job(self, job: CollectionJobRecord) -> int:
+        """Analyze newly collected comments; never grants outreach approval."""
+        adapter = runtime_analysis_adapter() or DeterministicLeadIntelligenceAdapter()
+        comments = self.evidence.list_job_comments(
+            job.workspace_id, job.id, limit=1000, offset=0
+        )[0]
+        target_keywords = tuple(
+            str(value) for value in job.query.get("keywords", []) if str(value).strip()
+        )
+        created = 0
+        for comment, content in comments:
+            existing = self.evidence.get_lead_for_source(
+                job.workspace_id, source_kind="comment", source_id=comment.id
+            )
+            if existing is not None:
+                continue
+            analysis = adapter.analyze(
+                LeadAnalysisInput(
+                    source_id=comment.id,
+                    source_kind="comment",
+                    source_text=comment.text,
+                    author_label=comment.author_label,
+                    content_title=content.title,
+                    content_url=content.url,
+                    target_keywords=target_keywords,
+                )
+            )
+            self.submit_analysis(
+                job.workspace_id,
+                source_id=comment.id,
+                source_kind="comment",
+                analysis=analysis,
+            )
+            created += 1
+        return created
+
+    def update_lead_status(
+        self, workspace_id: str, lead_id: str, *, status: str
+    ) -> LeadRecord:
+        if status not in {"qualified", "dismissed", "candidate"}:
+            raise DouyinLeadServiceError("INVALID_REQUEST", "线索状态无效。", status=422)
+        self.initialize()
+        try:
+            lead = self.evidence.get_lead(workspace_id, lead_id)
+        except KeyError as exc:
+            raise DouyinLeadServiceError("NOT_FOUND", "线索不存在。", status=404) from exc
+        updated = self.evidence.update_lead_status(
+            workspace_id, lead_id=lead.id, status=status
+        )
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="current-user",
+            action="lead.status_updated",
+            target=lead.id,
+            result="accepted",
+            payload={"from": lead.status, "to": status},
+        )
+        return updated
 
     def list_leads(
         self,
