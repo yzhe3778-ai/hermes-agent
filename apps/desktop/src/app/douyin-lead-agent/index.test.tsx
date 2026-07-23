@@ -677,6 +677,10 @@ describe('DouyinLeadAgentView', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: '确认高价值用户：准备装修的小林' }))
     await waitFor(() => expect(updateLeadStatus).toHaveBeenCalledWith('lead-1', 'qualified'))
 
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: '排除' }) as HTMLButtonElement).disabled).toBe(false)
+    })
+
   })
 
   it('lets the operator explicitly dismiss an AI-scored comment', async () => {

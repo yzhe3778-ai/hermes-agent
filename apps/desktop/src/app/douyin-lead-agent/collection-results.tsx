@@ -304,7 +304,7 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
               <LeadRows
                 items={resultItems as CollectionJobLeadResult[]}
                 onStatusChange={(leadId, status) => reviewMutation.mutate({ leadId, status })}
-                updatingLeadId={reviewMutation.variables?.leadId ?? null}
+                updatingLeadId={reviewMutation.isPending ? (reviewMutation.variables?.leadId ?? null) : null}
               />
             </>
           )}
