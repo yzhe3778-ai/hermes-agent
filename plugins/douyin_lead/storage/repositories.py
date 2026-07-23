@@ -22,6 +22,8 @@ from plugins.douyin_lead.domain.models import (
     LiveSessionRecord,
     ReplyActionRecord,
     ReplyDraftRecord,
+    ReportExportRecord,
+    ReportExportTemplateRecord,
 )
 from plugins.douyin_lead.domain.state_machine import (
     InvalidStateTransition,
@@ -237,6 +239,44 @@ def _reply_action(row: sqlite3.Row) -> ReplyActionRecord:
         updated_at=row["updated_at"],
     )
 
+
+
+
+def _report_export_template(row: sqlite3.Row) -> ReportExportTemplateRecord:
+    return ReportExportTemplateRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        name=row["name"],
+        sheet_names=json.loads(row["sheet_names_json"]),
+        field_keys=json.loads(row["field_keys_json"]),
+        privacy=json.loads(row["privacy_json"]),
+        is_default=bool(row["is_default"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _report_export(row: sqlite3.Row) -> ReportExportRecord:
+    return ReportExportRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        status=row["status"],
+        collection_job_ids=json.loads(row["collection_job_ids_json"]),
+        analysis_run_ids=json.loads(row["analysis_run_ids_json"]),
+        sheet_names=json.loads(row["sheet_names_json"]),
+        field_keys=json.loads(row["field_keys_json"]),
+        counts=json.loads(row["counts_json"]),
+        include_partial_analysis=bool(row["include_partial_analysis"]),
+        filename=row["filename"],
+        relative_path=row["relative_path"],
+        byte_size=row["byte_size"],
+        sha256=row["sha256"],
+        error_code=row["error_code"],
+        error_message=row["error_message"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        completed_at=row["completed_at"],
+    )
 
 
 def _analysis_run(row: sqlite3.Row) -> AnalysisRunRecord:
@@ -2300,4 +2340,162 @@ class InsightReviewRepository:
                 (workspace_id, comment_insight_id),
             ).fetchone()
         return _insight_review(row) if row is not None else None
+
+class ReportExportRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def create(
+        self,
+        *,
+        workspace_id: str,
+        status: str,
+        collection_job_ids: list[str],
+        analysis_run_ids: list[str],
+        sheet_names: list[str],
+        field_keys: list[str],
+        counts: dict[str, Any],
+        include_partial_analysis: bool,
+        filename: str,
+        relative_path: str | None = None,
+        byte_size: int | None = None,
+        sha256: str | None = None,
+        error_code: str | None = None,
+        error_message: str | None = None,
+        completed_at: str | None = None,
+    ) -> ReportExportRecord:
+        record_id = _id("export")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO report_exports(
+                    id, workspace_id, status, collection_job_ids_json,
+                    analysis_run_ids_json, sheet_names_json, field_keys_json,
+                    counts_json, include_partial_analysis, filename, relative_path,
+                    byte_size, sha256, error_code, error_message, created_at,
+                    updated_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    status,
+                    _json(collection_job_ids),
+                    _json(analysis_run_ids),
+                    _json(sheet_names),
+                    _json(field_keys),
+                    _json(counts),
+                    1 if include_partial_analysis else 0,
+                    filename,
+                    relative_path,
+                    byte_size,
+                    sha256,
+                    error_code,
+                    error_message,
+                    now,
+                    now,
+                    completed_at,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM report_exports WHERE id = ?", (record_id,)
+            ).fetchone()
+        return _report_export(row)
+
+    def get(self, workspace_id: str, export_id: str) -> ReportExportRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM report_exports WHERE workspace_id = ? AND id = ?",
+                (workspace_id, export_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(export_id)
+        return _report_export(row)
+
+    def list(self, workspace_id: str, *, limit: int = 50) -> list[ReportExportRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM report_exports
+                WHERE workspace_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (workspace_id, limit),
+            ).fetchall()
+        return [_report_export(row) for row in rows]
+
+    def mark_completed(
+        self,
+        workspace_id: str,
+        export_id: str,
+        *,
+        relative_path: str,
+        byte_size: int,
+        sha256: str,
+        counts: dict[str, Any],
+    ) -> ReportExportRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE report_exports
+                SET status = 'completed',
+                    relative_path = ?,
+                    byte_size = ?,
+                    sha256 = ?,
+                    counts_json = ?,
+                    error_code = NULL,
+                    error_message = NULL,
+                    completed_at = ?,
+                    updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    relative_path,
+                    byte_size,
+                    sha256,
+                    _json(counts),
+                    now,
+                    now,
+                    workspace_id,
+                    export_id,
+                ),
+            )
+            if result.rowcount != 1:
+                raise KeyError(export_id)
+            row = conn.execute(
+                "SELECT * FROM report_exports WHERE id = ?", (export_id,)
+            ).fetchone()
+        return _report_export(row)
+
+    def mark_failed(
+        self,
+        workspace_id: str,
+        export_id: str,
+        *,
+        error_code: str,
+        error_message: str,
+    ) -> ReportExportRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE report_exports
+                SET status = 'failed',
+                    error_code = ?,
+                    error_message = ?,
+                    completed_at = ?,
+                    updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (error_code, error_message, now, now, workspace_id, export_id),
+            )
+            if result.rowcount != 1:
+                raise KeyError(export_id)
+            row = conn.execute(
+                "SELECT * FROM report_exports WHERE id = ?", (export_id,)
+            ).fetchone()
+        return _report_export(row)
 

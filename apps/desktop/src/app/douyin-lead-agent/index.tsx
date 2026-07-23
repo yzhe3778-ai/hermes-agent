@@ -8,12 +8,15 @@ import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
 import { douyinLeadClient } from './client'
 import { CommentInsights } from './comment-insights'
+import { ReportExportPage } from './report-export'
 import { DeferredWorkspacePage } from './deferred-workspace-page'
 import { DOUYIN_LEAD_PROFILE_ID } from './profile'
 import { TaskCenter, type TaskCenterClient } from './task-center'
 import { DOUYIN_WORKSPACE_VIEWS, type DouyinWorkspaceView, WorkspaceNav } from './workspace-nav'
 
-export type DouyinLeadWorkspaceClient = TaskCenterClient & React.ComponentProps<typeof CommentInsights>['client']
+export type DouyinLeadWorkspaceClient = TaskCenterClient &
+  React.ComponentProps<typeof CommentInsights>['client'] &
+  React.ComponentProps<typeof ReportExportPage>['client']
 
 export interface LaunchDouyinLeadAgentRequest {
   cwd: string
@@ -68,6 +71,8 @@ export function DouyinLeadAgentView({
         <TaskCenter client={client} cwd={cwd} ensureProfile={ensureProfile} onLaunchAgent={onLaunchAgent} />
       ) : activeView === 'comments' ? (
         <CommentInsights client={client} />
+      ) : activeView === 'reports' ? (
+        <ReportExportPage client={client} />
       ) : (
         <DeferredWorkspacePage view={activeView} />
       )}

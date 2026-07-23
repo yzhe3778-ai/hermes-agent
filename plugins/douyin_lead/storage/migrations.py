@@ -372,6 +372,50 @@ END;
 """
 
 
+
+MIGRATION_9 = """
+CREATE TABLE report_export_templates (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    sheet_names_json TEXT NOT NULL,
+    field_keys_json TEXT NOT NULL,
+    privacy_json TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, name)
+);
+CREATE INDEX report_export_templates_workspace_idx
+    ON report_export_templates(workspace_id, updated_at DESC);
+
+CREATE TABLE report_exports (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (
+        status IN ('previewed', 'queued', 'running', 'completed', 'failed', 'cancelled')
+    ),
+    collection_job_ids_json TEXT NOT NULL,
+    analysis_run_ids_json TEXT NOT NULL,
+    sheet_names_json TEXT NOT NULL,
+    field_keys_json TEXT NOT NULL,
+    counts_json TEXT NOT NULL,
+    include_partial_analysis INTEGER NOT NULL DEFAULT 0,
+    filename TEXT NOT NULL,
+    relative_path TEXT,
+    byte_size INTEGER,
+    sha256 TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX report_exports_workspace_created_idx
+    ON report_exports(workspace_id, created_at DESC);
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -381,6 +425,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (6, MIGRATION_6),
     (7, MIGRATION_7),
     (8, MIGRATION_8),
+    (9, MIGRATION_9),
 )
 
 

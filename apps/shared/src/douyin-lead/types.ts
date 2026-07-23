@@ -507,3 +507,86 @@ export interface InsightReviewInput {
 export interface BatchInsightReviewInput extends InsightReviewInput {
   insightIds: string[];
 }
+
+export type ReportExportStatus =
+  | "previewed"
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface ReportPreviewIssue {
+  code: string;
+  jobId?: null | string;
+  level: "error" | "warning" | "info";
+  message: string;
+}
+
+export interface ReportPreview {
+  analysisRunIds: string[];
+  canExport: boolean;
+  collectionJobIds: string[];
+  counts: {
+    byJob?: Record<
+      string,
+      {
+        analysisStatus: string;
+        comments: number;
+        label: string;
+        leads: number;
+        status: string;
+        works: number;
+      }
+    >;
+    comments: number;
+    duplicates: number;
+    jobs: number;
+    leads: number;
+    unlinked: number;
+    works: number;
+  };
+  fieldKeys: string[];
+  includePartialAnalysis: boolean;
+  issues: ReportPreviewIssue[];
+  requiresPartialConfirmation: boolean;
+  sheetNames: string[];
+}
+
+export interface ReportExport {
+  analysisRunIds: string[];
+  byteSize: null | number;
+  collectionJobIds: string[];
+  completedAt: null | IsoDateTime;
+  counts: Record<string, unknown>;
+  createdAt: IsoDateTime;
+  errorCode: null | string;
+  errorMessage: null | string;
+  fieldKeys: string[];
+  filename: string;
+  id: string;
+  includePartialAnalysis: boolean;
+  relativePath: null | string;
+  sha256: null | string;
+  sheetNames: string[];
+  status: ReportExportStatus;
+  updatedAt: IsoDateTime;
+  workspaceId: string;
+}
+
+export interface CreateReportPreviewInput {
+  collectionJobIds: string[];
+  fieldKeys?: string[];
+  includePartialAnalysis?: boolean;
+}
+
+export interface CreateReportExportInput extends CreateReportPreviewInput {
+  confirmEmpty?: boolean;
+}
+
+export interface ReportExportDownload {
+  base64: string;
+  export: ReportExport;
+  filename: string;
+  mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+}

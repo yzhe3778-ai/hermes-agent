@@ -4,6 +4,8 @@ import type {
   CollectionJob,
   CollectionJobEvent,
   CollectionJobExport,
+  CreateReportExportInput,
+  CreateReportPreviewInput,
   CollectionJobResultByKind,
   CollectionJobResultKind,
   CollectorLoginResult,
@@ -33,6 +35,9 @@ import type {
   ReplyAction,
   ReplyActionResult,
   ReplyDraft,
+  ReportExport,
+  ReportExportDownload,
+  ReportPreview,
   RequestReplyApprovalInput,
   ReviseDraftInput,
   UpdateDouyinLeadConfigInput
@@ -80,7 +85,11 @@ export interface DouyinLeadClient {
   stopCollectorService(): Promise<CollectorServiceStatus>
   stopLiveSession(liveSessionId: string): Promise<LiveSession>
   updateConfig(input: UpdateDouyinLeadConfigInput): Promise<DouyinLeadConfig>
+  createReportExport(input: CreateReportExportInput): Promise<ReportExport>
+  createReportPreview(input: CreateReportPreviewInput): Promise<ReportPreview>
+  downloadReportExport(exportId: string): Promise<ReportExportDownload>
   exportJobResults(jobId: string): Promise<CollectionJobExport>
+  listReportExports(input?: { limit?: number }): Promise<CursorPage<ReportExport>>
   restartCollectorService(): Promise<CollectorServiceStatus>
   verifyReplyAction(actionId: string): Promise<ReplyActionResult>
 }

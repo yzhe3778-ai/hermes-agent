@@ -28,6 +28,10 @@ const exportJobResults = vi.fn()
 const listLeads = vi.fn()
 const updateLeadStatus = vi.fn()
 const analyzeJob = vi.fn()
+const downloadReportExport = vi.fn()
+const listReportExports = vi.fn()
+const createReportExport = vi.fn()
+const createReportPreview = vi.fn()
 const listAnalysisRuns = vi.fn()
 const createAnalysisRun = vi.fn()
 const listCommentInsights = vi.fn()
@@ -227,6 +231,10 @@ function renderView() {
     getCommentInsight,
     reviewCommentInsight,
     batchReviewCommentInsights,
+    createReportExport,
+    createReportPreview,
+    downloadReportExport,
+    listReportExports,
     approveDraft,
     cancelJob,
     createJob,
@@ -306,6 +314,20 @@ beforeEach(() => {
   stopCollectorService.mockResolvedValue(collectorService)
   openCollectorLogin.mockResolvedValue({ loginState: 'awaiting_user', message: '请扫码登录。' })
   listCommentInsights.mockResolvedValue({ items: [], nextCursor: null })
+  listReportExports.mockResolvedValue({ items: [], nextCursor: null })
+  createReportPreview.mockResolvedValue({
+    analysisRunIds: [],
+    canExport: false,
+    collectionJobIds: [],
+    counts: { comments: 0, duplicates: 0, jobs: 0, leads: 0, unlinked: 0, works: 0 },
+    fieldKeys: [],
+    includePartialAnalysis: false,
+    issues: [],
+    requiresPartialConfirmation: false,
+    sheetNames: ['任务摘要', '作品', '评论', '需求线索', '字段说明']
+  })
+  createReportExport.mockResolvedValue(null)
+  downloadReportExport.mockResolvedValue(null)
   getCommentInsight.mockResolvedValue(null)
   listAnalysisRuns.mockResolvedValue({ items: [], nextCursor: null })
   createAnalysisRun.mockResolvedValue(null)
@@ -356,11 +378,15 @@ describe('DouyinLeadAgentView', () => {
     expect(screen.getByText(/页面打开不会启动采集或发送回复/)).toBeTruthy()
     expect(window.location.search).toBe('?view=comments')
 
+    fireEvent.click(screen.getByRole('button', { name: '报告导出' }))
+    expect(await screen.findByRole('heading', { name: '报告导出' })).toBeTruthy()
+    expect(screen.getByText(/页面打开不会启动采集或发送回复/)).toBeTruthy()
+    expect(window.location.search).toBe('?view=reports')
+
     const deferredPages = [
       ['对标账号', 'benchmarks'],
       ['需求雷达', 'radar'],
-      ['回复审核', 'replies'],
-      ['报告导出', 'reports']
+      ['回复审核', 'replies']
     ] as const
 
     for (const [label, view] of deferredPages) {
@@ -391,6 +417,21 @@ describe('DouyinLeadAgentView', () => {
     expect(executeReplyAction).not.toHaveBeenCalled()
   })
 
+
+  it('opens report export without starting collector services', async () => {
+    listJobs.mockResolvedValue({ items: [], nextCursor: null })
+    listReportExports.mockResolvedValue({ items: [], nextCursor: null })
+
+    renderView()
+    fireEvent.click(screen.getByRole('button', { name: '报告导出' }))
+
+    expect(await screen.findByRole('heading', { name: '报告导出' })).toBeTruthy()
+    expect(screen.getByText(/先预检任务与分析状态/)).toBeTruthy()
+    expect(screen.queryByText('该模块将在后续单元接入真实数据')).toBeNull()
+    expect(startCollectorService).not.toHaveBeenCalled()
+    expect(openCollectorLogin).not.toHaveBeenCalled()
+    expect(startJob).not.toHaveBeenCalled()
+  })
 
   it('opens comment insights without starting collector services', async () => {
     const completedJob: CollectionJob = {

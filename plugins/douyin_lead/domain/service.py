@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 import hashlib
 from typing import Any
 
@@ -31,6 +32,7 @@ from plugins.douyin_lead.domain.models import (
     InsightReviewRecord,
     LeadRecord,
     ReplyDraftRecord,
+    ReportExportRecord,
 )
 from plugins.douyin_lead.domain.scoring import (
     DeterministicLeadIntelligenceAdapter,
@@ -42,6 +44,12 @@ from plugins.douyin_lead.domain.state_machine import (
     InvalidStateTransition,
     require_collection_job_transition,
 )
+from plugins.douyin_lead.domain.report_export import (
+    build_export_filename,
+    build_report_preview,
+    build_research_report_xlsx,
+    write_export_file,
+)
 from plugins.douyin_lead.domain.xlsx_export import build_collection_results_xlsx
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
@@ -52,6 +60,7 @@ from plugins.douyin_lead.storage.repositories import (
     CommentInsightRepository,
     EvidenceRepository,
     InsightReviewRepository,
+    ReportExportRepository,
 )
 
 
@@ -100,6 +109,7 @@ class DouyinLeadService:
         knowledge_store: KnowledgeStore | None = None,
     ) -> None:
         paths = resolve_douyin_lead_paths()
+        self.paths = paths
         self.database = database or DouyinLeadDatabase(paths.database)
         self.config = config or load_douyin_lead_config()
         self.jobs = CollectionJobRepository(self.database)
@@ -108,6 +118,7 @@ class DouyinLeadService:
         self.analysis_runs = AnalysisRunRepository(self.database)
         self.comment_insights = CommentInsightRepository(self.database)
         self.insight_reviews = InsightReviewRepository(self.database)
+        self.report_exports = ReportExportRepository(self.database)
         self.audit = AuditEventRepository(self.database)
         self.draft_adapter = draft_adapter
         self.knowledge = knowledge_store or KnowledgeStore.default()
@@ -410,113 +421,278 @@ class DouyinLeadService:
     def export_job_results_xlsx(
         self, workspace_id: str, job_id: str
     ) -> tuple[str, bytes]:
-        job = self.get_job(workspace_id, job_id)
-        if job.status != "completed":
+        """Compatibility single-job export entry used by task center."""
+        export = self.create_report_export(
+            workspace_id,
+            collection_job_ids=[job_id],
+            include_partial_analysis=True,
+            confirm_empty=True,
+        )
+        if export.status != "completed" or not export.relative_path:
             raise DouyinLeadServiceError(
+                export.error_code or "EXPORT_FAILED",
+                export.error_message or "导出失败。",
+                status=409 if (export.error_code or "") in {
+                    "INVALID_STATE_TRANSITION",
+                    "ANALYSIS_INCOMPLETE",
+                    "EXPORT_COUNT_MISMATCH",
+                    "EXPORT_PATH_UNAVAILABLE",
+                } else 422,
+            )
+        content = self.read_export_file(workspace_id, export.id)
+        return export.filename, content
+
+    def create_report_preview(
+        self,
+        workspace_id: str,
+        *,
+        collection_job_ids: list[str],
+        include_partial_analysis: bool = False,
+        field_keys: list[str] | None = None,
+    ) -> dict[str, Any]:
+        jobs, latest_runs, result_counts = self._load_export_scope(
+            workspace_id, collection_job_ids
+        )
+        preview = build_report_preview(
+            jobs=jobs,
+            latest_runs=latest_runs,
+            result_counts=result_counts,
+            include_partial_analysis=include_partial_analysis,
+            field_keys=field_keys,
+        )
+        return preview.to_dict()
+
+    def create_report_export(
+        self,
+        workspace_id: str,
+        *,
+        collection_job_ids: list[str],
+        include_partial_analysis: bool = False,
+        field_keys: list[str] | None = None,
+        confirm_empty: bool = False,
+    ) -> ReportExportRecord:
+        self.initialize()
+        self.paths.ensure()
+        jobs, latest_runs, result_counts = self._load_export_scope(
+            workspace_id, collection_job_ids
+        )
+        preview = build_report_preview(
+            jobs=jobs,
+            latest_runs=latest_runs,
+            result_counts=result_counts,
+            include_partial_analysis=include_partial_analysis,
+            field_keys=field_keys,
+        )
+        empty = (
+            int(preview.counts.get("works", 0)) == 0
+            and int(preview.counts.get("comments", 0)) == 0
+            and int(preview.counts.get("leads", 0)) == 0
+        )
+        if empty and not confirm_empty:
+            raise DouyinLeadServiceError(
+                "EXPORT_EMPTY",
+                "当前选择没有可导出数据。如需生成空表，请确认后重试。",
+                status=422,
+            )
+        if not preview.can_export:
+            if preview.requires_partial_confirmation:
+                raise DouyinLeadServiceError(
+                    "ANALYSIS_INCOMPLETE",
+                    "分析尚未完整完成。等待完整报告，或明确选择导出部分分析。",
+                    status=409,
+                )
+            blocking = next((issue for issue in preview.issues if issue.level == "error"), None)
+            code = blocking.code if blocking else "EXPORT_FAILED"
+            message = blocking.message if blocking else "当前选择无法导出。"
+            status = 409 if code in {
                 "INVALID_STATE_TRANSITION",
-                "采集任务完成后才能导出 Excel。",
+                "ANALYSIS_INCOMPLETE",
+                "EXPORT_COUNT_MISMATCH",
+            } else 422
+            # Keep compatibility for incomplete jobs.
+            if code == "EXPORT_FAILED" and blocking and "仍在采集" in blocking.message:
+                code = "INVALID_STATE_TRANSITION"
+                status = 409
+            raise DouyinLeadServiceError(code, message, status=status)
+
+        works_by_job: dict[str, list[dict[str, Any]]] = {}
+        comments_by_job: dict[str, list[dict[str, Any]]] = {}
+        leads_by_job: dict[str, list[dict[str, Any]]] = {}
+        for job in jobs:
+            works_by_job[job.id] = self._all_job_results(workspace_id, job.id, "works")
+            comments_by_job[job.id] = self._all_job_results(workspace_id, job.id, "comments")
+            leads_by_job[job.id] = self._all_job_results(workspace_id, job.id, "leads")
+
+        stamp = jobs[0].updated_at if jobs else "export"
+        filename = build_export_filename(jobs, stamp)
+        record = self.report_exports.create(
+            workspace_id=workspace_id,
+            status="running",
+            collection_job_ids=preview.collection_job_ids,
+            analysis_run_ids=preview.analysis_run_ids,
+            sheet_names=preview.sheet_names,
+            field_keys=preview.field_keys,
+            counts=preview.counts,
+            include_partial_analysis=include_partial_analysis,
+            filename=filename,
+        )
+        try:
+            workbook = build_research_report_xlsx(
+                jobs=jobs,
+                latest_runs=latest_runs,
+                works_by_job=works_by_job,
+                comments_by_job=comments_by_job,
+                leads_by_job=leads_by_job,
+                include_partial_analysis=include_partial_analysis,
+            )
+            lowered = workbook.lower()
+            for banned in (b"cookie", b"authorization:", b"bearer ", b"set-cookie"):
+                if banned in lowered:
+                    raise DouyinLeadServiceError(
+                        "EXPORT_FAILED",
+                        "导出内容未通过隐私检查。",
+                        status=500,
+                    )
+            relative_path, byte_size, sha256 = write_export_file(
+                exports_root=self.paths.exports_root,
+                filename=filename,
+                content=workbook,
+            )
+            completed = self.report_exports.mark_completed(
+                workspace_id,
+                record.id,
+                relative_path=relative_path,
+                byte_size=byte_size,
+                sha256=sha256,
+                counts={
+                    **preview.counts,
+                    "sheets": {
+                        "任务摘要": len(jobs),
+                        "作品": int(preview.counts.get("works", 0)),
+                        "评论": int(preview.counts.get("comments", 0)),
+                        "需求线索": int(preview.counts.get("leads", 0)),
+                        "字段说明": 15,
+                    },
+                },
+            )
+            self.audit.append(
+                workspace_id=workspace_id,
+                actor="current-user",
+                action="report_export.completed",
+                target=completed.id,
+                result="accepted",
+                payload={
+                    "collection_job_ids": completed.collection_job_ids,
+                    "filename": completed.filename,
+                    "relative_path": completed.relative_path,
+                    "byte_size": completed.byte_size,
+                    "sha256": completed.sha256,
+                },
+            )
+            return completed
+        except DouyinLeadServiceError as exc:
+            self.report_exports.mark_failed(
+                workspace_id,
+                record.id,
+                error_code=exc.code,
+                error_message=str(exc),
+            )
+            raise
+        except Exception:
+            self.report_exports.mark_failed(
+                workspace_id,
+                record.id,
+                error_code="EXPORT_FAILED",
+                error_message="导出失败，请稍后重试。",
+            )
+            raise DouyinLeadServiceError(
+                "EXPORT_FAILED", "导出失败，请稍后重试。", status=500
+            ) from None
+
+    def list_report_exports(
+        self, workspace_id: str, *, limit: int = 50
+    ) -> list[ReportExportRecord]:
+        self.initialize()
+        return self.report_exports.list(workspace_id, limit=limit)
+
+    def get_report_export(
+        self, workspace_id: str, export_id: str
+    ) -> ReportExportRecord:
+        self.initialize()
+        try:
+            return self.report_exports.get(workspace_id, export_id)
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "导出记录不存在。", status=404
+            ) from exc
+
+    def read_export_file(self, workspace_id: str, export_id: str) -> bytes:
+        export = self.get_report_export(workspace_id, export_id)
+        if export.status != "completed" or not export.relative_path:
+            raise DouyinLeadServiceError(
+                "EXPORT_PATH_UNAVAILABLE",
+                "导出文件尚不可用。",
                 status=409,
             )
-        works = self._all_job_results(workspace_id, job_id, "works")
-        comments = self._all_job_results(workspace_id, job_id, "comments")
-        leads = self._all_job_results(workspace_id, job_id, "leads")
-        workbook = build_collection_results_xlsx(
-            (
-                (
-                    "作品",
-                    ("作品ID", "平台作品ID", "标题", "作者", "发布时间", "链接"),
-                    (
-                        (
-                            item["id"],
-                            item["platformItemId"],
-                            item["title"],
-                            item["authorLabel"],
-                            item["publishedAt"],
-                            item["url"],
-                        )
-                        for item in works
-                    ),
-                ),
-                (
-                    "评论",
-                    (
-                        "评论ID",
-                        "平台评论ID",
-                        "评论作者",
-                        "评论内容",
-                        "发布时间",
-                        "作品标题",
-                        "作品链接",
-                    ),
-                    (
-                        (
-                            item["id"],
-                            item["platformCommentId"],
-                            item["authorLabel"],
-                            item["text"],
-                            item["publishedAt"],
-                            item["contentItem"]["title"],
-                            item["contentItem"]["url"],
-                        )
-                        for item in comments
-                    ),
-                ),
-                (
-                    "需求线索",
-                    (
-                        "线索ID",
-                        "状态",
-                        "意向分",
-                        "意向标签",
-                        "风险标签",
-                        "评分理由",
-                        "评论作者",
-                        "评论内容",
-                        "作品标题",
-                        "作品链接",
-                    ),
-                    (
-                        (
-                            item["lead"]["id"],
-                            item["lead"]["status"],
-                            item["lead"]["intentScore"],
-                            "、".join(item["lead"]["intentLabels"]),
-                            "、".join(item["lead"]["riskLabels"]),
-                            item["lead"]["rationale"],
-                            item["evidence"]["authorLabel"],
-                            item["evidence"]["text"],
-                            item["evidence"]["contentItem"]["title"],
-                            item["evidence"]["contentItem"]["url"],
-                        )
-                        for item in leads
-                    ),
-                ),
+        relative = Path(export.relative_path)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise DouyinLeadServiceError(
+                "EXPORT_PATH_UNAVAILABLE",
+                "导出路径不可用。",
+                status=409,
             )
-        )
-        if job.kind == "video_comments":
-            video_url = str(job.query.get("video_url", ""))
-            video_id = video_url.rstrip("/").rsplit("/", 1)[-1]
-            keyword = f"指定视频-{video_id}"
-        else:
-            keyword = "-".join(
-                str(value) for value in job.query.get("keywords", [])[:2]
+        path = (self.paths.exports_root / relative.name).resolve()
+        root = self.paths.exports_root.resolve()
+        if root not in path.parents and path != root:
+            raise DouyinLeadServiceError(
+                "EXPORT_PATH_UNAVAILABLE",
+                "导出路径不可用。",
+                status=409,
             )
-        safe_keyword = re.sub(r"[^\w\u4e00-\u9fff-]+", "-", keyword).strip("-") or job.id
-        filename = f"抖音采集-{safe_keyword}-{job.updated_at[:10]}.xlsx"
-        self.audit.append(
-            workspace_id=workspace_id,
-            actor="current-user",
-            action="collection_job.exported",
-            target=job.id,
-            result="accepted",
-            payload={
-                "comments": len(comments),
-                "format": "xlsx",
-                "leads": len(leads),
+        if not path.exists():
+            raise DouyinLeadServiceError(
+                "EXPORT_PATH_UNAVAILABLE",
+                "导出文件不存在或已被移动。",
+                status=404,
+            )
+        return path.read_bytes()
+
+    def _load_export_scope(
+        self, workspace_id: str, collection_job_ids: list[str]
+    ) -> tuple[
+        list[CollectionJobRecord],
+        dict[str, AnalysisRunRecord | None],
+        dict[str, dict[str, int]],
+    ]:
+        if not collection_job_ids:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "请至少选择一个采集任务。", status=422
+            )
+        if len(collection_job_ids) > 20:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "一次最多导出 20 个任务。", status=422
+            )
+        ordered_ids: list[str] = []
+        for job_id in collection_job_ids:
+            if job_id not in ordered_ids:
+                ordered_ids.append(job_id)
+        jobs: list[CollectionJobRecord] = []
+        latest_runs: dict[str, AnalysisRunRecord | None] = {}
+        result_counts: dict[str, dict[str, int]] = {}
+        for job_id in ordered_ids:
+            job = self.get_job(workspace_id, job_id)
+            jobs.append(job)
+            latest_runs[job.id] = self.analysis_runs.latest_for_job(workspace_id, job.id)
+            works = self._all_job_results(workspace_id, job.id, "works")
+            comments = self._all_job_results(workspace_id, job.id, "comments")
+            leads = self._all_job_results(workspace_id, job.id, "leads")
+            result_counts[job.id] = {
                 "works": len(works),
-            },
-        )
-        return filename, workbook
+                "comments": len(comments),
+                "leads": len(leads),
+            }
+        return jobs, latest_runs, result_counts
+
 
     def _all_job_results(
         self, workspace_id: str, job_id: str, kind: str
@@ -1650,5 +1826,28 @@ def insight_review_to_dict(review: InsightReviewRecord) -> dict[str, Any]:
         "previous": review.previous,
         "reviewer": review.reviewer,
         "workspaceId": review.workspace_id,
+    }
+
+
+def report_export_to_dict(export: ReportExportRecord) -> dict[str, Any]:
+    return {
+        "analysisRunIds": list(export.analysis_run_ids),
+        "byteSize": export.byte_size,
+        "collectionJobIds": list(export.collection_job_ids),
+        "completedAt": export.completed_at,
+        "counts": export.counts,
+        "createdAt": export.created_at,
+        "errorCode": export.error_code,
+        "errorMessage": export.error_message,
+        "fieldKeys": list(export.field_keys),
+        "filename": export.filename,
+        "id": export.id,
+        "includePartialAnalysis": export.include_partial_analysis,
+        "relativePath": export.relative_path,
+        "sha256": export.sha256,
+        "sheetNames": list(export.sheet_names),
+        "status": export.status,
+        "updatedAt": export.updated_at,
+        "workspaceId": export.workspace_id,
     }
 

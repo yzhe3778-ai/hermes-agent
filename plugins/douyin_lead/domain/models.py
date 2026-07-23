@@ -217,3 +217,38 @@ class InsightReviewRecord:
     note: str
     created_at: str
 
+
+@dataclass(frozen=True)
+class ReportExportTemplateRecord:
+    id: str
+    workspace_id: str
+    name: str
+    sheet_names: list[str]
+    field_keys: list[str]
+    privacy: dict[str, Any]
+    is_default: bool
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class ReportExportRecord:
+    id: str
+    workspace_id: str
+    status: str
+    collection_job_ids: list[str]
+    analysis_run_ids: list[str]
+    sheet_names: list[str]
+    field_keys: list[str]
+    counts: dict[str, Any]
+    include_partial_analysis: bool
+    filename: str
+    relative_path: str | None
+    byte_size: int | None
+    sha256: str | None
+    error_code: str | None
+    error_message: str | None
+    created_at: str
+    updated_at: str
+    completed_at: str | None
+

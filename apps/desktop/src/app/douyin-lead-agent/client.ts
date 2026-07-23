@@ -4,6 +4,8 @@ import {
   type CollectionJob,
   type CollectionJobEvent,
   type CollectionJobExport,
+  type CreateReportExportInput,
+  type CreateReportPreviewInput,
   type CollectionJobResultByKind,
   type CollectionJobResultKind,
   type CollectorLoginResult,
@@ -36,6 +38,9 @@ import {
   type ReplyAction,
   type ReplyActionResult,
   type ReplyDraft,
+  type ReportExport,
+  type ReportExportDownload,
+  type ReportPreview,
   type RequestReplyApprovalInput,
   type ReviseDraftInput,
   type UpdateDouyinLeadConfigInput
@@ -266,6 +271,22 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
 
   exportJobResults(jobId: string): Promise<CollectionJobExport> {
     return this.request(`/jobs/${resourceId(jobId)}/exports/xlsx`, 'POST')
+  }
+
+  createReportPreview(input: CreateReportPreviewInput): Promise<ReportPreview> {
+    return this.request('/report-previews', 'POST', input)
+  }
+
+  createReportExport(input: CreateReportExportInput): Promise<ReportExport> {
+    return this.request('/exports/xlsx', 'POST', input)
+  }
+
+  listReportExports(input: { limit?: number } = {}): Promise<CursorPage<ReportExport>> {
+    return this.request(withQuery('/exports', { limit: input.limit }))
+  }
+
+  downloadReportExport(exportId: string): Promise<ReportExportDownload> {
+    return this.request(`/exports/${resourceId(exportId)}/download`)
   }
 
   analyzeJob(jobId: string): Promise<CollectionJob> {

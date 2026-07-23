@@ -1,6 +1,6 @@
 import type { DouyinWorkspaceView } from './workspace-nav'
 
-const DEFERRED_PAGES: Record<Exclude<DouyinWorkspaceView, 'tasks' | 'comments'>, { description: string; title: string }> = {
+const DEFERRED_PAGES: Record<Exclude<DouyinWorkspaceView, 'tasks' | 'comments' | 'reports'>, { description: string; title: string }> = {
   benchmarks: {
     description: '公开账号快照、作品证据和研究摘要尚未接入；本页当前不会启动采集或生成账号结论。',
     title: '对标账号'
@@ -13,13 +13,9 @@ const DEFERRED_PAGES: Record<Exclude<DouyinWorkspaceView, 'tasks' | 'comments'>,
     description: '后续只会在现有审批、目标绑定、幂等和只核验安全协议上接入审核界面。',
     title: '回复审核'
   },
-  reports: {
-    description: '多任务预检、隐私字段检查和 Excel 导出历史尚未接入；当前不会生成虚假文件。',
-    title: '报告导出'
-  }
 }
 
-export function DeferredWorkspacePage({ view }: { view: Exclude<DouyinWorkspaceView, 'tasks' | 'comments'> }) {
+export function DeferredWorkspacePage({ view }: { view: Exclude<DouyinWorkspaceView, 'tasks' | 'comments' | 'reports'> }) {
   const page = DEFERRED_PAGES[view]
 
   return (

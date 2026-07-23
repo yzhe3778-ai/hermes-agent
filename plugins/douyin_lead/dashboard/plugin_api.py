@@ -37,6 +37,7 @@ from plugins.douyin_lead.domain.service import (
     collection_job_to_dict,
     lead_to_dict,
     reply_draft_to_dict,
+    report_export_to_dict,
 )
 from plugins.douyin_lead.domain.sidecar_runtime import (
     SidecarRuntimeError,
@@ -188,6 +189,19 @@ class BatchInsightReviewRequest(ApiModel):
     demand_type: str | None = Field(default=None, max_length=80)
     is_real_demand: bool | None = None
     note: str = Field(default="", max_length=2_000)
+
+
+class ReportPreviewRequest(ApiModel):
+    collection_job_ids: list[str] = Field(min_length=1, max_length=20)
+    include_partial_analysis: bool = False
+    field_keys: list[str] | None = Field(default=None, max_length=50)
+
+
+class CreateReportExportRequest(ApiModel):
+    collection_job_ids: list[str] = Field(min_length=1, max_length=20)
+    include_partial_analysis: bool = False
+    field_keys: list[str] | None = Field(default=None, max_length=50)
+    confirm_empty: bool = False
 
 
 class CreateLiveSessionRequest(ApiModel):
@@ -746,6 +760,69 @@ def batch_review_comment_insights(
     except DouyinLeadServiceError as exc:
         return _problem(exc)
     return {"items": items}
+
+
+
+@router.post("/report-previews", response_model=None)
+def create_report_preview(
+    body: ReportPreviewRequest, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        return _service().create_report_preview(
+            _workspace_id(request),
+            collection_job_ids=body.collection_job_ids,
+            include_partial_analysis=body.include_partial_analysis,
+            field_keys=body.field_keys,
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+
+
+@router.post("/exports/xlsx", status_code=201, response_model=None)
+def create_report_export(
+    body: CreateReportExportRequest, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        export = _service().create_report_export(
+            _workspace_id(request),
+            collection_job_ids=body.collection_job_ids,
+            include_partial_analysis=body.include_partial_analysis,
+            field_keys=body.field_keys,
+            confirm_empty=body.confirm_empty,
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return report_export_to_dict(export)
+
+
+@router.get("/exports", response_model=None)
+def list_report_exports(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any] | JSONResponse:
+    try:
+        items = _service().list_report_exports(_workspace_id(request), limit=limit)
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return {"items": [report_export_to_dict(item) for item in items], "nextCursor": None}
+
+
+@router.get("/exports/{export_id}/download", response_model=None)
+def download_report_export(
+    export_id: str, request: Request
+) -> dict[str, Any] | JSONResponse:
+    service = _service()
+    try:
+        export = service.get_report_export(_workspace_id(request), export_id)
+        content = service.read_export_file(_workspace_id(request), export_id)
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return {
+        "base64": base64.b64encode(content).decode("ascii"),
+        "filename": export.filename,
+        "mimeType": XLSX_MIME_TYPE,
+        "export": report_export_to_dict(export),
+    }
 
 @router.get("/leads", response_model=None)
 def list_leads(
