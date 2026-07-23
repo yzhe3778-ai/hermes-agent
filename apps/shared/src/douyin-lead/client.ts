@@ -1,9 +1,12 @@
 import type {
   AnalysisRun,
   BatchInsightReviewInput,
+  BenchmarkAccount,
+  BenchmarkAccountDetail,
   CollectionJob,
   CollectionJobEvent,
   CollectionJobExport,
+  CreateBenchmarkAccountInput,
   CreateReportExportInput,
   CreateReportPreviewInput,
   CollectionJobResultByKind,
@@ -45,6 +48,10 @@ import type {
 
 export interface DouyinLeadClient {
   analyzeJob(jobId: string): Promise<CollectionJob>
+  createBenchmarkAccount(input: CreateBenchmarkAccountInput): Promise<BenchmarkAccount>
+  getBenchmarkAccount(accountId: string): Promise<BenchmarkAccountDetail>
+  listBenchmarkAccounts(input?: { limit?: number }): Promise<CursorPage<BenchmarkAccount>>
+  startBenchmarkResearch(accountId: string): Promise<BenchmarkAccountDetail>
   batchReviewCommentInsights(input: BatchInsightReviewInput): Promise<CommentInsightDetail[]>
   createAnalysisRun(input: CreateAnalysisRunInput): Promise<AnalysisRun>
   getCommentInsight(insightId: string): Promise<CommentInsightDetail>

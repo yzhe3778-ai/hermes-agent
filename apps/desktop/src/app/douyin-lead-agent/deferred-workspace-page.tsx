@@ -1,10 +1,6 @@
 import type { DouyinWorkspaceView } from './workspace-nav'
 
-const DEFERRED_PAGES: Record<Exclude<DouyinWorkspaceView, 'tasks' | 'comments' | 'reports'>, { description: string; title: string }> = {
-  benchmarks: {
-    description: '公开账号快照、作品证据和研究摘要尚未接入；本页当前不会启动采集或生成账号结论。',
-    title: '对标账号'
-  },
+const DEFERRED_PAGES: Record<Exclude<DouyinWorkspaceView, 'tasks' | 'comments' | 'benchmarks' | 'reports'>, { description: string; title: string }> = {
   radar: {
     description: '可比较批次、支持数、支持率和趋势解释尚未接入；当前不展示推测性趋势。',
     title: '需求雷达'
@@ -15,7 +11,7 @@ const DEFERRED_PAGES: Record<Exclude<DouyinWorkspaceView, 'tasks' | 'comments' |
   },
 }
 
-export function DeferredWorkspacePage({ view }: { view: Exclude<DouyinWorkspaceView, 'tasks' | 'comments' | 'reports'> }) {
+export function DeferredWorkspacePage({ view }: { view: Exclude<DouyinWorkspaceView, 'tasks' | 'comments' | 'benchmarks' | 'reports'> }) {
   const page = DEFERRED_PAGES[view]
 
   return (

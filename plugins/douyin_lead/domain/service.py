@@ -25,6 +25,9 @@ from plugins.douyin_lead.domain.drafts import (
 from plugins.douyin_lead.domain.knowledge import KnowledgeError, KnowledgeStore
 from plugins.douyin_lead.domain.models import (
     AnalysisRunRecord,
+    BenchmarkAccountRecord,
+    BenchmarkItemSnapshotRecord,
+    BenchmarkSnapshotRecord,
     CollectionJobRecord,
     CommentInsightRecord,
     CommentRecord,
@@ -44,6 +47,13 @@ from plugins.douyin_lead.domain.state_machine import (
     InvalidStateTransition,
     require_collection_job_transition,
 )
+from plugins.douyin_lead.domain.benchmarks import (
+    BenchmarkValidationError,
+    canonical_public_douyin_profile_url,
+    collector_supports_public_creator_research,
+    draft_summary_from_public_evidence,
+    empty_public_metrics,
+)
 from plugins.douyin_lead.domain.report_export import (
     build_export_filename,
     build_report_preview,
@@ -60,6 +70,7 @@ from plugins.douyin_lead.storage.repositories import (
     CommentInsightRepository,
     EvidenceRepository,
     InsightReviewRepository,
+    BenchmarkRepository,
     ReportExportRepository,
 )
 
@@ -119,6 +130,7 @@ class DouyinLeadService:
         self.comment_insights = CommentInsightRepository(self.database)
         self.insight_reviews = InsightReviewRepository(self.database)
         self.report_exports = ReportExportRepository(self.database)
+        self.benchmarks = BenchmarkRepository(self.database)
         self.audit = AuditEventRepository(self.database)
         self.draft_adapter = draft_adapter
         self.knowledge = knowledge_store or KnowledgeStore.default()
@@ -608,6 +620,191 @@ class DouyinLeadService:
             raise DouyinLeadServiceError(
                 "EXPORT_FAILED", "导出失败，请稍后重试。", status=500
             ) from None
+
+
+    def list_benchmark_accounts(
+        self, workspace_id: str, *, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        self.initialize()
+        accounts = self.benchmarks.list_accounts(workspace_id, limit=limit)
+        items: list[dict[str, Any]] = []
+        for account in accounts:
+            latest = self.benchmarks.latest_snapshot(workspace_id, account.id)
+            items.append(benchmark_account_to_dict(account, latest_snapshot=latest))
+        return items
+
+    def create_benchmark_account(
+        self, workspace_id: str, *, profile_url: str, display_name: str | None = None
+    ) -> dict[str, Any]:
+        self.initialize()
+        try:
+            target = canonical_public_douyin_profile_url(profile_url)
+        except BenchmarkValidationError as exc:
+            raise DouyinLeadServiceError(exc.code, str(exc), status=422) from exc
+
+        existing = self.benchmarks.get_account_by_url(workspace_id, target.profile_url)
+        if existing is not None:
+            latest = self.benchmarks.latest_snapshot(workspace_id, existing.id)
+            return benchmark_account_to_dict(existing, latest_snapshot=latest)
+
+        account = self.benchmarks.create_account(
+            workspace_id=workspace_id,
+            profile_url=target.profile_url,
+            platform="douyin",
+            platform_account_id=target.platform_account_id,
+            display_name=(display_name or target.display_name_hint),
+            research_status="ready",
+        )
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="current-user",
+            action="benchmark_account.created",
+            target=account.id,
+            result="accepted",
+            payload={"profile_url": account.profile_url},
+        )
+        return benchmark_account_to_dict(account, latest_snapshot=None)
+
+    def get_benchmark_account_detail(
+        self, workspace_id: str, account_id: str
+    ) -> dict[str, Any]:
+        self.initialize()
+        try:
+            account = self.benchmarks.get_account(workspace_id, account_id)
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "对标账号不存在。", status=404
+            ) from exc
+        latest = self.benchmarks.latest_snapshot(workspace_id, account.id)
+        items: list[BenchmarkItemSnapshotRecord] = []
+        if latest is not None:
+            items = self.benchmarks.list_item_snapshots(workspace_id, latest.id)
+        supported, capability_code, capability_message = (
+            collector_supports_public_creator_research()
+        )
+        return {
+            "account": benchmark_account_to_dict(account, latest_snapshot=latest),
+            "capability": {
+                "code": capability_code,
+                "message": capability_message,
+                "supported": supported,
+            },
+            "items": [benchmark_item_snapshot_to_dict(item) for item in items],
+            "latestSnapshot": (
+                benchmark_snapshot_to_dict(latest) if latest is not None else None
+            ),
+            "representativeComments": (
+                list((latest.summary or {}).get("representativeComments") or [])
+                if latest is not None
+                else []
+            ),
+            "summaryDraft": (
+                (latest.summary or {}).get("draft") if latest is not None else None
+            ),
+        }
+
+    def start_benchmark_research(
+        self, workspace_id: str, account_id: str
+    ) -> dict[str, Any]:
+        """Start one restricted public research run for a single account.
+
+        Current collector capability is search/detail only. When creator research
+        is unsupported we still create an honest snapshot record and mark the
+        account unsupported, without inventing metrics.
+        """
+        self.initialize()
+        try:
+            account = self.benchmarks.get_account(workspace_id, account_id)
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "对标账号不存在。", status=404
+            ) from exc
+
+        supported, capability_code, capability_message = (
+            collector_supports_public_creator_research()
+        )
+        snapshot = self.benchmarks.create_snapshot(
+            workspace_id=workspace_id,
+            benchmark_account_id=account.id,
+            status="running",
+            source="mediacrawler",
+            capability_code=capability_code,
+            coverage={
+                "mode": "public_creator_profile",
+                "requested": True,
+                "worksLimit": 3 if not self.config.commercial_use_authorized else 20,
+                "commentsPerWork": 20 if not self.config.commercial_use_authorized else 50,
+            },
+            summary={},
+        )
+        self.benchmarks.update_account_status(
+            workspace_id,
+            account.id,
+            research_status="running",
+            last_error_code=None,
+            last_error_message=None,
+        )
+
+        if not supported:
+            metrics = empty_public_metrics()
+            draft = draft_summary_from_public_evidence(
+                display_name=account.display_name,
+                profile_url=account.profile_url,
+                works=[],
+                comments=[],
+                capability_code=capability_code,
+            )
+            finished = self.benchmarks.finish_snapshot(
+                workspace_id,
+                snapshot.id,
+                status="unsupported",
+                follower_count=None,
+                following_count=None,
+                total_favorited=None,
+                aweme_count=None,
+                works_collected=0,
+                comments_collected=0,
+                coverage={
+                    "mode": "public_creator_profile",
+                    "requested": True,
+                    "completed": False,
+                    "reason": capability_code,
+                },
+                summary={
+                    "draft": draft,
+                    "metrics": metrics,
+                    "representativeComments": [],
+                    "representativeWorks": [],
+                },
+                data_as_of=None,
+                error_code=capability_code,
+                error_message=capability_message,
+                capability_code=capability_code,
+            )
+            account = self.benchmarks.update_account_status(
+                workspace_id,
+                account.id,
+                research_status="unsupported",
+                last_error_code=capability_code,
+                last_error_message=capability_message,
+            )
+            self.audit.append(
+                workspace_id=workspace_id,
+                actor="current-user",
+                action="benchmark_research.unsupported",
+                target=account.id,
+                result="unsupported",
+                payload={"snapshot_id": finished.id, "code": capability_code},
+            )
+            return self.get_benchmark_account_detail(workspace_id, account.id)
+
+        # Future reviewed creator mode will collect real public works/comments here.
+        # Keep fail-closed until that adapter path exists.
+        raise DouyinLeadServiceError(
+            "BENCHMARK_UNSUPPORTED",
+            "公开创作者研究能力尚未接入。",
+            status=501,
+        )
 
     def list_report_exports(
         self, workspace_id: str, *, limit: int = 50
@@ -1849,5 +2046,76 @@ def report_export_to_dict(export: ReportExportRecord) -> dict[str, Any]:
         "status": export.status,
         "updatedAt": export.updated_at,
         "workspaceId": export.workspace_id,
+    }
+
+
+def benchmark_account_to_dict(
+    account: BenchmarkAccountRecord,
+    *,
+    latest_snapshot: BenchmarkSnapshotRecord | None = None,
+) -> dict[str, Any]:
+    return {
+        "createdAt": account.created_at,
+        "displayName": account.display_name,
+        "id": account.id,
+        "lastErrorCode": account.last_error_code,
+        "lastErrorMessage": account.last_error_message,
+        "latestSnapshot": (
+            benchmark_snapshot_to_dict(latest_snapshot)
+            if latest_snapshot is not None
+            else None
+        ),
+        "platform": account.platform,
+        "platformAccountId": account.platform_account_id,
+        "profileUrl": account.profile_url,
+        "researchStatus": account.research_status,
+        "updatedAt": account.updated_at,
+        "workspaceId": account.workspace_id,
+    }
+
+
+def benchmark_snapshot_to_dict(snapshot: BenchmarkSnapshotRecord) -> dict[str, Any]:
+    return {
+        "awemeCount": snapshot.aweme_count,
+        "benchmarkAccountId": snapshot.benchmark_account_id,
+        "capabilityCode": snapshot.capability_code,
+        "commentsCollected": snapshot.comments_collected,
+        "completedAt": snapshot.completed_at,
+        "coverage": snapshot.coverage,
+        "createdAt": snapshot.created_at,
+        "dataAsOf": snapshot.data_as_of,
+        "errorCode": snapshot.error_code,
+        "errorMessage": snapshot.error_message,
+        "followerCount": snapshot.follower_count,
+        "followingCount": snapshot.following_count,
+        "id": snapshot.id,
+        "source": snapshot.source,
+        "startedAt": snapshot.started_at,
+        "status": snapshot.status,
+        "summary": snapshot.summary,
+        "totalFavorited": snapshot.total_favorited,
+        "updatedAt": snapshot.updated_at,
+        "worksCollected": snapshot.works_collected,
+        "workspaceId": snapshot.workspace_id,
+    }
+
+
+def benchmark_item_snapshot_to_dict(
+    item: BenchmarkItemSnapshotRecord,
+) -> dict[str, Any]:
+    return {
+        "benchmarkSnapshotId": item.benchmark_snapshot_id,
+        "collectCount": item.collect_count,
+        "commentCount": item.comment_count,
+        "contentItemId": item.content_item_id,
+        "createdAt": item.created_at,
+        "diggCount": item.digg_count,
+        "id": item.id,
+        "platformItemId": item.platform_item_id,
+        "publishedAt": item.published_at,
+        "shareCount": item.share_count,
+        "title": item.title,
+        "url": item.url,
+        "workspaceId": item.workspace_id,
     }
 

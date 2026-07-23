@@ -204,6 +204,11 @@ class CreateReportExportRequest(ApiModel):
     confirm_empty: bool = False
 
 
+class CreateBenchmarkAccountRequest(ApiModel):
+    profile_url: str = Field(min_length=1, max_length=2_000)
+    display_name: str | None = Field(default=None, max_length=240)
+
+
 class CreateLiveSessionRequest(ApiModel):
     room_url: str = Field(min_length=1, max_length=2_000)
     keywords: list[str] = Field(default_factory=list, max_length=20)
@@ -762,6 +767,57 @@ def batch_review_comment_insights(
     return {"items": items}
 
 
+
+
+
+@router.get("/benchmark-accounts", response_model=None)
+def list_benchmark_accounts(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any] | JSONResponse:
+    try:
+        items = _service().list_benchmark_accounts(_workspace_id(request), limit=limit)
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return {"items": items, "nextCursor": None}
+
+
+@router.post("/benchmark-accounts", status_code=201, response_model=None)
+def create_benchmark_account(
+    body: CreateBenchmarkAccountRequest, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        return _service().create_benchmark_account(
+            _workspace_id(request),
+            profile_url=body.profile_url,
+            display_name=body.display_name,
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+
+
+@router.get("/benchmark-accounts/{account_id}", response_model=None)
+def get_benchmark_account(
+    account_id: str, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        return _service().get_benchmark_account_detail(
+            _workspace_id(request), account_id
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+
+
+@router.post("/benchmark-accounts/{account_id}/runs", status_code=202, response_model=None)
+def start_benchmark_account_research(
+    account_id: str, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        return _service().start_benchmark_research(
+            _workspace_id(request), account_id
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
 
 @router.post("/report-previews", response_model=None)
 def create_report_preview(

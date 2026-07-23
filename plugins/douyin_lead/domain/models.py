@@ -252,3 +252,61 @@ class ReportExportRecord:
     updated_at: str
     completed_at: str | None
 
+
+@dataclass(frozen=True)
+class BenchmarkAccountRecord:
+    id: str
+    workspace_id: str
+    platform: str
+    platform_account_id: str | None
+    profile_url: str
+    display_name: str | None
+    research_status: str
+    last_error_code: str | None
+    last_error_message: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class BenchmarkSnapshotRecord:
+    id: str
+    workspace_id: str
+    benchmark_account_id: str
+    status: str
+    source: str
+    capability_code: str | None
+    follower_count: int | None
+    following_count: int | None
+    total_favorited: int | None
+    aweme_count: int | None
+    works_collected: int
+    comments_collected: int
+    coverage: dict[str, Any]
+    summary: dict[str, Any]
+    data_as_of: str | None
+    error_code: str | None
+    error_message: str | None
+    started_at: str | None
+    completed_at: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class BenchmarkItemSnapshotRecord:
+    id: str
+    workspace_id: str
+    benchmark_snapshot_id: str
+    content_item_id: str | None
+    platform_item_id: str | None
+    title: str | None
+    url: str | None
+    digg_count: int | None
+    comment_count: int | None
+    share_count: int | None
+    collect_count: int | None
+    published_at: str | None
+    raw_ref: str | None
+    created_at: str
+

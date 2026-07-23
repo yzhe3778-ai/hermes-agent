@@ -55,6 +55,10 @@ const verifyReplyAction = vi.fn()
 const createLiveSession = vi.fn()
 const listLiveEvents = vi.fn()
 const stopLiveSession = vi.fn()
+const listBenchmarkAccounts = vi.fn()
+const createBenchmarkAccount = vi.fn()
+const getBenchmarkAccount = vi.fn()
+const startBenchmarkResearch = vi.fn()
 const ensureProfile = vi.fn()
 const onLaunchAgent = vi.fn()
 
@@ -264,6 +268,10 @@ function renderView() {
     restartCollectorService,
     stopCollectorService,
     stopLiveSession,
+    listBenchmarkAccounts,
+    createBenchmarkAccount,
+    getBenchmarkAccount,
+    startBenchmarkResearch,
     verifyReplyAction
   }
 
@@ -384,7 +392,6 @@ describe('DouyinLeadAgentView', () => {
     expect(window.location.search).toBe('?view=reports')
 
     const deferredPages = [
-      ['对标账号', 'benchmarks'],
       ['需求雷达', 'radar'],
       ['回复审核', 'replies']
     ] as const
@@ -448,6 +455,19 @@ describe('DouyinLeadAgentView', () => {
 
     expect(await screen.findByRole('heading', { name: '评论洞察' })).toBeTruthy()
     expect(screen.getByText(/页面打开不会启动采集或发送回复/)).toBeTruthy()
+    expect(screen.queryByText('该模块将在后续单元接入真实数据')).toBeNull()
+    expect(startCollectorService).not.toHaveBeenCalled()
+    expect(openCollectorLogin).not.toHaveBeenCalled()
+    expect(startJob).not.toHaveBeenCalled()
+  })
+  it('opens benchmark accounts without starting collector services', async () => {
+    listBenchmarkAccounts.mockResolvedValue({ items: [], nextCursor: null })
+
+    renderView()
+    fireEvent.click(screen.getByRole('button', { name: '对标账号' }))
+
+    expect(await screen.findByRole('heading', { name: '对标账号' })).toBeTruthy()
+    expect(screen.getByText(/一次深度研究一个公开账号/)).toBeTruthy()
     expect(screen.queryByText('该模块将在后续单元接入真实数据')).toBeNull()
     expect(startCollectorService).not.toHaveBeenCalled()
     expect(openCollectorLogin).not.toHaveBeenCalled()
@@ -849,4 +869,3 @@ describe('DouyinLeadAgentView', () => {
     })
   })
 })
-

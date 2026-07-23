@@ -590,3 +590,95 @@ export interface ReportExportDownload {
   filename: string;
   mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 }
+
+export type BenchmarkResearchStatus =
+  | "ready"
+  | "queued"
+  | "running"
+  | "completed"
+  | "partial"
+  | "failed"
+  | "unsupported";
+
+export type BenchmarkSnapshotStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "partial"
+  | "failed"
+  | "unsupported";
+
+export interface BenchmarkSnapshot {
+  awemeCount: null | number;
+  benchmarkAccountId: string;
+  capabilityCode: null | string;
+  commentsCollected: number;
+  completedAt: null | IsoDateTime;
+  coverage: Record<string, unknown>;
+  createdAt: IsoDateTime;
+  dataAsOf: null | IsoDateTime;
+  errorCode: null | string;
+  errorMessage: null | string;
+  followerCount: null | number;
+  followingCount: null | number;
+  id: string;
+  source: string;
+  startedAt: null | IsoDateTime;
+  status: BenchmarkSnapshotStatus;
+  summary: Record<string, unknown>;
+  totalFavorited: null | number;
+  updatedAt: IsoDateTime;
+  worksCollected: number;
+  workspaceId: string;
+}
+
+export interface BenchmarkAccount {
+  createdAt: IsoDateTime;
+  displayName: null | string;
+  id: string;
+  lastErrorCode: null | string;
+  lastErrorMessage: null | string;
+  latestSnapshot?: BenchmarkSnapshot | null;
+  platform: string;
+  platformAccountId: null | string;
+  profileUrl: string;
+  researchStatus: BenchmarkResearchStatus;
+  updatedAt: IsoDateTime;
+  workspaceId: string;
+}
+
+export interface BenchmarkItemSnapshot {
+  benchmarkSnapshotId: string;
+  collectCount: null | number;
+  commentCount: null | number;
+  contentItemId: null | string;
+  createdAt: IsoDateTime;
+  diggCount: null | number;
+  id: string;
+  platformItemId: null | string;
+  publishedAt: null | IsoDateTime;
+  shareCount: null | number;
+  title: null | string;
+  url: null | string;
+  workspaceId: string;
+}
+
+export interface BenchmarkCapability {
+  code: null | string;
+  message: string;
+  supported: boolean;
+}
+
+export interface BenchmarkAccountDetail {
+  account: BenchmarkAccount;
+  capability: BenchmarkCapability;
+  items: BenchmarkItemSnapshot[];
+  latestSnapshot: BenchmarkSnapshot | null;
+  representativeComments: Array<Record<string, unknown>>;
+  summaryDraft: null | Record<string, unknown>;
+}
+
+export interface CreateBenchmarkAccountInput {
+  displayName?: string;
+  profileUrl: string;
+}

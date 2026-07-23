@@ -1,6 +1,8 @@
 import {
   type AnalysisRun,
   type BatchInsightReviewInput,
+  type BenchmarkAccount,
+  type BenchmarkAccountDetail,
   type CollectionJob,
   type CollectionJobEvent,
   type CollectionJobExport,
@@ -13,6 +15,7 @@ import {
   type CommentInsightDetail,
   type CommentInsightSummary,
   type CreateAnalysisRunInput,
+  type CreateBenchmarkAccountInput,
   type CreateCollectionJobInput,
   type CreateLiveSessionInput,
   type CursorPage,
@@ -275,6 +278,22 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
 
   createReportPreview(input: CreateReportPreviewInput): Promise<ReportPreview> {
     return this.request('/report-previews', 'POST', input)
+  }
+
+  listBenchmarkAccounts(input: { limit?: number } = {}): Promise<CursorPage<BenchmarkAccount>> {
+    return this.request(withQuery('/benchmark-accounts', { limit: input.limit }))
+  }
+
+  createBenchmarkAccount(input: CreateBenchmarkAccountInput): Promise<BenchmarkAccount> {
+    return this.request('/benchmark-accounts', 'POST', input)
+  }
+
+  getBenchmarkAccount(accountId: string): Promise<BenchmarkAccountDetail> {
+    return this.request(`/benchmark-accounts/${resourceId(accountId)}`)
+  }
+
+  startBenchmarkResearch(accountId: string): Promise<BenchmarkAccountDetail> {
+    return this.request(`/benchmark-accounts/${resourceId(accountId)}/runs`, 'POST')
   }
 
   createReportExport(input: CreateReportExportInput): Promise<ReportExport> {

@@ -416,6 +416,78 @@ CREATE INDEX report_exports_workspace_created_idx
 """
 
 
+
+MIGRATION_10 = """
+CREATE TABLE benchmark_accounts (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    platform_account_id TEXT,
+    profile_url TEXT NOT NULL,
+    display_name TEXT,
+    research_status TEXT NOT NULL CHECK (
+        research_status IN (
+            'ready', 'queued', 'running', 'completed', 'partial', 'failed', 'unsupported'
+        )
+    ),
+    last_error_code TEXT,
+    last_error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, profile_url)
+);
+CREATE INDEX benchmark_accounts_workspace_updated_idx
+    ON benchmark_accounts(workspace_id, updated_at DESC);
+
+CREATE TABLE benchmark_snapshots (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    benchmark_account_id TEXT NOT NULL REFERENCES benchmark_accounts(id) ON DELETE RESTRICT,
+    status TEXT NOT NULL CHECK (
+        status IN ('queued', 'running', 'completed', 'partial', 'failed', 'unsupported')
+    ),
+    source TEXT NOT NULL,
+    capability_code TEXT,
+    follower_count INTEGER,
+    following_count INTEGER,
+    total_favorited INTEGER,
+    aweme_count INTEGER,
+    works_collected INTEGER NOT NULL DEFAULT 0,
+    comments_collected INTEGER NOT NULL DEFAULT 0,
+    coverage_json TEXT NOT NULL,
+    summary_json TEXT NOT NULL,
+    data_as_of TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    started_at TEXT,
+    completed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX benchmark_snapshots_account_created_idx
+    ON benchmark_snapshots(benchmark_account_id, created_at DESC);
+
+CREATE TABLE benchmark_item_snapshots (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    benchmark_snapshot_id TEXT NOT NULL REFERENCES benchmark_snapshots(id) ON DELETE RESTRICT,
+    content_item_id TEXT REFERENCES content_items(id) ON DELETE RESTRICT,
+    platform_item_id TEXT,
+    title TEXT,
+    url TEXT,
+    digg_count INTEGER,
+    comment_count INTEGER,
+    share_count INTEGER,
+    collect_count INTEGER,
+    published_at TEXT,
+    raw_ref TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX benchmark_item_snapshots_snapshot_idx
+    ON benchmark_item_snapshots(benchmark_snapshot_id, created_at DESC);
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -426,6 +498,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (7, MIGRATION_7),
     (8, MIGRATION_8),
     (9, MIGRATION_9),
+    (10, MIGRATION_10),
 )
 
 

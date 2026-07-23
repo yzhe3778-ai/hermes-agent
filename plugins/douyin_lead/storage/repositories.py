@@ -11,6 +11,9 @@ from typing import Any, List
 from plugins.douyin_lead.domain.models import (
     AnalysisRunRecord,
     AuditEventRecord,
+    BenchmarkAccountRecord,
+    BenchmarkItemSnapshotRecord,
+    BenchmarkSnapshotRecord,
     CollectionEventRecord,
     CollectionJobRecord,
     CommentInsightRecord,
@@ -240,6 +243,68 @@ def _reply_action(row: sqlite3.Row) -> ReplyActionRecord:
     )
 
 
+
+
+
+def _benchmark_account(row: sqlite3.Row) -> BenchmarkAccountRecord:
+    return BenchmarkAccountRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        platform=row["platform"],
+        platform_account_id=row["platform_account_id"],
+        profile_url=row["profile_url"],
+        display_name=row["display_name"],
+        research_status=row["research_status"],
+        last_error_code=row["last_error_code"],
+        last_error_message=row["last_error_message"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _benchmark_snapshot(row: sqlite3.Row) -> BenchmarkSnapshotRecord:
+    return BenchmarkSnapshotRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        benchmark_account_id=row["benchmark_account_id"],
+        status=row["status"],
+        source=row["source"],
+        capability_code=row["capability_code"],
+        follower_count=row["follower_count"],
+        following_count=row["following_count"],
+        total_favorited=row["total_favorited"],
+        aweme_count=row["aweme_count"],
+        works_collected=int(row["works_collected"] or 0),
+        comments_collected=int(row["comments_collected"] or 0),
+        coverage=json.loads(row["coverage_json"] or "{}"),
+        summary=json.loads(row["summary_json"] or "{}"),
+        data_as_of=row["data_as_of"],
+        error_code=row["error_code"],
+        error_message=row["error_message"],
+        started_at=row["started_at"],
+        completed_at=row["completed_at"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _benchmark_item_snapshot(row: sqlite3.Row) -> BenchmarkItemSnapshotRecord:
+    return BenchmarkItemSnapshotRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        benchmark_snapshot_id=row["benchmark_snapshot_id"],
+        content_item_id=row["content_item_id"],
+        platform_item_id=row["platform_item_id"],
+        title=row["title"],
+        url=row["url"],
+        digg_count=row["digg_count"],
+        comment_count=row["comment_count"],
+        share_count=row["share_count"],
+        collect_count=row["collect_count"],
+        published_at=row["published_at"],
+        raw_ref=row["raw_ref"],
+        created_at=row["created_at"],
+    )
 
 
 def _report_export_template(row: sqlite3.Row) -> ReportExportTemplateRecord:
@@ -2498,4 +2563,315 @@ class ReportExportRepository:
                 "SELECT * FROM report_exports WHERE id = ?", (export_id,)
             ).fetchone()
         return _report_export(row)
+
+class BenchmarkRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def create_account(
+        self,
+        *,
+        workspace_id: str,
+        profile_url: str,
+        platform: str = "douyin",
+        platform_account_id: str | None = None,
+        display_name: str | None = None,
+        research_status: str = "ready",
+    ) -> BenchmarkAccountRecord:
+        record_id = _id("benchmark")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO benchmark_accounts(
+                    id, workspace_id, platform, platform_account_id, profile_url,
+                    display_name, research_status, last_error_code, last_error_message,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    platform,
+                    platform_account_id,
+                    profile_url,
+                    display_name,
+                    research_status,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM benchmark_accounts WHERE id = ?", (record_id,)
+            ).fetchone()
+        return _benchmark_account(row)
+
+    def get_account(self, workspace_id: str, account_id: str) -> BenchmarkAccountRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM benchmark_accounts WHERE workspace_id = ? AND id = ?",
+                (workspace_id, account_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(account_id)
+        return _benchmark_account(row)
+
+    def get_account_by_url(
+        self, workspace_id: str, profile_url: str
+    ) -> BenchmarkAccountRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM benchmark_accounts
+                WHERE workspace_id = ? AND profile_url = ?
+                """,
+                (workspace_id, profile_url),
+            ).fetchone()
+        return _benchmark_account(row) if row is not None else None
+
+    def list_accounts(
+        self, workspace_id: str, *, limit: int = 50
+    ) -> list[BenchmarkAccountRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM benchmark_accounts
+                WHERE workspace_id = ?
+                ORDER BY updated_at DESC, id DESC
+                LIMIT ?
+                """,
+                (workspace_id, limit),
+            ).fetchall()
+        return [_benchmark_account(row) for row in rows]
+
+    def update_account_status(
+        self,
+        workspace_id: str,
+        account_id: str,
+        *,
+        research_status: str,
+        display_name: str | None = None,
+        platform_account_id: str | None = None,
+        last_error_code: str | None = None,
+        last_error_message: str | None = None,
+    ) -> BenchmarkAccountRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE benchmark_accounts
+                SET research_status = ?,
+                    display_name = COALESCE(?, display_name),
+                    platform_account_id = COALESCE(?, platform_account_id),
+                    last_error_code = ?,
+                    last_error_message = ?,
+                    updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    research_status,
+                    display_name,
+                    platform_account_id,
+                    last_error_code,
+                    last_error_message,
+                    now,
+                    workspace_id,
+                    account_id,
+                ),
+            )
+            if result.rowcount != 1:
+                raise KeyError(account_id)
+            row = conn.execute(
+                "SELECT * FROM benchmark_accounts WHERE id = ?", (account_id,)
+            ).fetchone()
+        return _benchmark_account(row)
+
+    def create_snapshot(
+        self,
+        *,
+        workspace_id: str,
+        benchmark_account_id: str,
+        status: str,
+        source: str,
+        capability_code: str | None = None,
+        coverage: dict[str, Any] | None = None,
+        summary: dict[str, Any] | None = None,
+    ) -> BenchmarkSnapshotRecord:
+        record_id = _id("bsnap")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO benchmark_snapshots(
+                    id, workspace_id, benchmark_account_id, status, source,
+                    capability_code, follower_count, following_count, total_favorited,
+                    aweme_count, works_collected, comments_collected, coverage_json,
+                    summary_json, data_as_of, error_code, error_message, started_at,
+                    completed_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 0, 0, ?, ?, NULL, NULL, NULL, ?, NULL, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    benchmark_account_id,
+                    status,
+                    source,
+                    capability_code,
+                    _json(coverage or {}),
+                    _json(summary or {}),
+                    now if status in {"running", "queued"} else None,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM benchmark_snapshots WHERE id = ?", (record_id,)
+            ).fetchone()
+        return _benchmark_snapshot(row)
+
+    def finish_snapshot(
+        self,
+        workspace_id: str,
+        snapshot_id: str,
+        *,
+        status: str,
+        follower_count: int | None = None,
+        following_count: int | None = None,
+        total_favorited: int | None = None,
+        aweme_count: int | None = None,
+        works_collected: int = 0,
+        comments_collected: int = 0,
+        coverage: dict[str, Any] | None = None,
+        summary: dict[str, Any] | None = None,
+        data_as_of: str | None = None,
+        error_code: str | None = None,
+        error_message: str | None = None,
+        capability_code: str | None = None,
+    ) -> BenchmarkSnapshotRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE benchmark_snapshots
+                SET status = ?,
+                    capability_code = COALESCE(?, capability_code),
+                    follower_count = ?,
+                    following_count = ?,
+                    total_favorited = ?,
+                    aweme_count = ?,
+                    works_collected = ?,
+                    comments_collected = ?,
+                    coverage_json = ?,
+                    summary_json = ?,
+                    data_as_of = ?,
+                    error_code = ?,
+                    error_message = ?,
+                    completed_at = ?,
+                    updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    status,
+                    capability_code,
+                    follower_count,
+                    following_count,
+                    total_favorited,
+                    aweme_count,
+                    works_collected,
+                    comments_collected,
+                    _json(coverage or {}),
+                    _json(summary or {}),
+                    data_as_of,
+                    error_code,
+                    error_message,
+                    now,
+                    now,
+                    workspace_id,
+                    snapshot_id,
+                ),
+            )
+            if result.rowcount != 1:
+                raise KeyError(snapshot_id)
+            row = conn.execute(
+                "SELECT * FROM benchmark_snapshots WHERE id = ?", (snapshot_id,)
+            ).fetchone()
+        return _benchmark_snapshot(row)
+
+    def latest_snapshot(
+        self, workspace_id: str, account_id: str
+    ) -> BenchmarkSnapshotRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM benchmark_snapshots
+                WHERE workspace_id = ? AND benchmark_account_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (workspace_id, account_id),
+            ).fetchone()
+        return _benchmark_snapshot(row) if row is not None else None
+
+    def list_item_snapshots(
+        self, workspace_id: str, snapshot_id: str
+    ) -> list[BenchmarkItemSnapshotRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM benchmark_item_snapshots
+                WHERE workspace_id = ? AND benchmark_snapshot_id = ?
+                ORDER BY created_at DESC, id DESC
+                """,
+                (workspace_id, snapshot_id),
+            ).fetchall()
+        return [_benchmark_item_snapshot(row) for row in rows]
+
+    def create_item_snapshot(
+        self,
+        *,
+        workspace_id: str,
+        benchmark_snapshot_id: str,
+        content_item_id: str | None = None,
+        platform_item_id: str | None = None,
+        title: str | None = None,
+        url: str | None = None,
+        digg_count: int | None = None,
+        comment_count: int | None = None,
+        share_count: int | None = None,
+        collect_count: int | None = None,
+        published_at: str | None = None,
+        raw_ref: str | None = None,
+    ) -> BenchmarkItemSnapshotRecord:
+        record_id = _id("bitem")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO benchmark_item_snapshots(
+                    id, workspace_id, benchmark_snapshot_id, content_item_id,
+                    platform_item_id, title, url, digg_count, comment_count,
+                    share_count, collect_count, published_at, raw_ref, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    benchmark_snapshot_id,
+                    content_item_id,
+                    platform_item_id,
+                    title,
+                    url,
+                    digg_count,
+                    comment_count,
+                    share_count,
+                    collect_count,
+                    published_at,
+                    raw_ref,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM benchmark_item_snapshots WHERE id = ?", (record_id,)
+            ).fetchone()
+        return _benchmark_item_snapshot(row)
 

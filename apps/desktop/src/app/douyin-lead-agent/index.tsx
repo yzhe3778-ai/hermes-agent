@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
+import { BenchmarkAccountsPage, type BenchmarkAccountsClient } from './benchmark-accounts'
 import { douyinLeadClient } from './client'
 import { CommentInsights } from './comment-insights'
 import { ReportExportPage } from './report-export'
@@ -14,7 +15,7 @@ import { DOUYIN_LEAD_PROFILE_ID } from './profile'
 import { TaskCenter, type TaskCenterClient } from './task-center'
 import { DOUYIN_WORKSPACE_VIEWS, type DouyinWorkspaceView, WorkspaceNav } from './workspace-nav'
 
-export type DouyinLeadWorkspaceClient = TaskCenterClient &
+export type DouyinLeadWorkspaceClient = TaskCenterClient & BenchmarkAccountsClient &
   React.ComponentProps<typeof CommentInsights>['client'] &
   React.ComponentProps<typeof ReportExportPage>['client']
 
@@ -71,6 +72,8 @@ export function DouyinLeadAgentView({
         <TaskCenter client={client} cwd={cwd} ensureProfile={ensureProfile} onLaunchAgent={onLaunchAgent} />
       ) : activeView === 'comments' ? (
         <CommentInsights client={client} />
+      ) : activeView === 'benchmarks' ? (
+        <BenchmarkAccountsPage client={client} />
       ) : activeView === 'reports' ? (
         <ReportExportPage client={client} />
       ) : (
