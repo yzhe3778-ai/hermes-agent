@@ -14,6 +14,7 @@ from plugins.douyin_lead.storage.raw_evidence import RawEvidenceStore
 from plugins.douyin_lead.storage.repositories import (
     CollectionEventRepository,
     CollectionJobRepository,
+    EvidenceRepository,
 )
 
 
@@ -28,7 +29,7 @@ class CollectionRunner:
         lease_seconds: int = 60,
         on_collection_completed: Callable[[], None] | None = None,
         ensure_collector_ready: Callable[[], object] | None = None,
-        analyze_completed_job: Callable[[CollectionJobRecord], int] | None = None,
+        analyze_completed_job: Callable[..., int] | None = None,
     ) -> None:
         if not owner_id.strip():
             raise ValueError("runner owner_id must not be empty")
@@ -43,6 +44,7 @@ class CollectionRunner:
         self.analyze_completed_job = analyze_completed_job
         self.jobs = CollectionJobRepository(database)
         self.events = CollectionEventRepository(database)
+        self.evidence_repository = EvidenceRepository(database)
         self.ingestion = IngestionService(database, evidence)
 
     def run_once(self, *, job_id: str, workspace_id: str) -> CollectionJobRecord:

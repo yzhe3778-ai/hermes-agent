@@ -62,6 +62,19 @@ def test_deterministic_adapter_returns_the_same_explainable_score() -> None:
     assert first.rationale
 
 
+def test_explicit_need_with_budget_crosses_the_high_intent_threshold() -> None:
+    analysis = DeterministicLeadIntelligenceAdapter().analyze(
+        LeadAnalysisInput(
+            source_id="comment-strong-buying-intent",
+            source_kind="comment",
+            source_text="预算三万元，送老婆，想买一个，求推荐什么款合适？",
+        )
+    )
+
+    assert analysis.intent_score >= 70
+    assert {"explicit_need", "budget_mentioned"}.issubset(analysis.intent_labels)
+
+
 class FakePluginLlm:
     def __init__(self) -> None:
         self.kwargs = None

@@ -866,6 +866,23 @@ class EvidenceRepository:
         ]
         return items, offset + limit if has_more else None
 
+    def count_job_leads(self, workspace_id: str, collection_job_id: str) -> int:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM collection_job_comments
+                JOIN leads
+                  ON leads.workspace_id = collection_job_comments.workspace_id
+                 AND leads.source_kind = 'comment'
+                 AND leads.source_id = collection_job_comments.comment_id
+                WHERE collection_job_comments.workspace_id = ?
+                  AND collection_job_comments.collection_job_id = ?
+                """,
+                (workspace_id, collection_job_id),
+            ).fetchone()
+        return int(row["count"])
+
     def list_unscored_comments(
         self, workspace_id: str, *, limit: int
     ) -> list[CommentRecord]:

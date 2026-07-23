@@ -211,8 +211,8 @@ function LeadRows({
 export function CollectionResults({ className, client, job, onClose }: CollectionResultsProps) {
   const [tab, setTab] = useState<ResultTab>('comments')
   const [analysisRequested, setAnalysisRequested] = useState(false)
+  const [analysisRequestedAt, setAnalysisRequestedAt] = useState<string | null>(null)
   const queryClient = useQueryClient()
-  const expectedLeadCount = job.counts.commentsAccepted + job.counts.commentsDuplicate
 
   const resultQuery = useInfiniteQuery({
     getNextPageParam: (lastPage: CursorPage<ResultItem>) => lastPage.nextCursor,
@@ -235,8 +235,9 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
   })
   const analyzeMutation = useMutation({
     mutationFn: () => client.analyzeJob(job.id),
-    onSuccess: async () => {
+    onSuccess: async acceptedJob => {
       setAnalysisRequested(true)
+      setAnalysisRequestedAt(acceptedJob.updatedAt)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'job-results', job.id, 'leads'] }),
         queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'jobs'] })
@@ -249,12 +250,16 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
     queryKey: ['douyin-lead', 'job-analysis-status', job.id],
     refetchInterval: query => {
       const current = query.state.data
-      return current && current.counts.leadsCreated >= expectedLeadCount ? false : 2_000
+      return current && analysisRequestedAt && current.updatedAt !== analysisRequestedAt ? false : 2_000
     }
   })
   const analysisComplete =
     analysisRequested &&
-    (analysisStatusQuery.data?.counts.leadsCreated ?? job.counts.leadsCreated) >= expectedLeadCount
+    Boolean(
+      analysisRequestedAt &&
+        analysisStatusQuery.data &&
+        analysisStatusQuery.data.updatedAt !== analysisRequestedAt
+    )
 
   useEffect(() => {
     if (!analysisComplete) {

@@ -579,7 +579,9 @@ class DouyinLeadService:
         )
         return lead
 
-    def analyze_collection_job(self, job: CollectionJobRecord) -> int:
+    def analyze_collection_job(
+        self, job: CollectionJobRecord, *, refresh_candidates: bool = False
+    ) -> int:
         """Analyze newly collected comments; never grants outreach approval."""
         adapter = runtime_analysis_adapter() or DeterministicLeadIntelligenceAdapter()
         fallback = DeterministicLeadIntelligenceAdapter()
@@ -596,7 +598,9 @@ class DouyinLeadService:
                 existing = self.evidence.get_lead_for_source(
                     job.workspace_id, source_kind="comment", source_id=comment.id
                 )
-                if existing is not None:
+                if existing is not None and not (
+                    refresh_candidates and existing.status == "candidate"
+                ):
                     continue
                 evidence = LeadAnalysisInput(
                     source_id=comment.id,

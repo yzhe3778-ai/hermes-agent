@@ -254,6 +254,9 @@ class DeterministicLeadIntelligenceAdapter:
             score += 20
             labels.append("budget_mentioned")
             reasons.append("提到预算或价格")
+        if _EXPLICIT_NEED.search(text) and _BUDGET.search(text):
+            score += 15
+            reasons.append("同时表达明确需求并给出预算，购买意向更强")
         if _TIMELINE.search(text):
             score += 15
             labels.append("timeline_mentioned")

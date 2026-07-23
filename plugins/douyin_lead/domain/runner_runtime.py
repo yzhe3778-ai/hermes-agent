@@ -85,10 +85,16 @@ class CollectionRunnerCoordinator:
             job = self.runner.jobs.get(job_id)
             if job.workspace_id != workspace_id or job.status != "completed":
                 return
-            leads_created = self.runner.analyze_completed_job(job) if self.runner.analyze_completed_job else 0
+            _processed = (
+                self.runner.analyze_completed_job(job, refresh_candidates=True)
+                if self.runner.analyze_completed_job
+                else 0
+            )
             refreshed = self.runner.jobs.get(job.id)
             counts = dict(refreshed.counts)
-            counts["leads_created"] = counts.get("leads_created", 0) + leads_created
+            counts["leads_created"] = self.runner.evidence_repository.count_job_leads(
+                workspace_id, job.id
+            )
             refreshed = self.runner.jobs.update_counts(refreshed.id, counts=counts)
             self.runner._event(
                 refreshed,
