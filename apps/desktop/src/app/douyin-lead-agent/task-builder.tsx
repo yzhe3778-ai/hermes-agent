@@ -1,4 +1,4 @@
-import type { CreateCollectionJobInput, DouyinLeadConfig } from '@hermes/shared'
+import type { CreateCollectionJobInput, DouyinLeadConfig, ResearchMode } from '@hermes/shared'
 import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -83,6 +83,7 @@ export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
   const maxWorks = poc ? config.pocLimits.works : 100
   const maxComments = poc ? config.pocLimits.commentsPerWork : 1_000
   const [mode, setMode] = useState<CollectionMode>('keyword_search')
+  const [researchMode, setResearchMode] = useState<ResearchMode>('collect_and_analyze')
   const [keywordsText, setKeywordsText] = useState('')
   const [excludedText, setExcludedText] = useState('')
   const [videoUrl, setVideoUrl] = useState('')
@@ -130,6 +131,7 @@ export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
             language,
             poc,
             replyTone,
+            researchMode,
             targetAudience: targetAudience.trim().replace(/\s+/g, ' '),
             videoUrl: normalizedVideoUrl,
             worksLimit: 1
@@ -174,6 +176,7 @@ export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
           language,
           poc,
           replyTone,
+          researchMode,
           targetAudience: targetAudience.trim().replace(/\s+/g, ' '),
           worksLimit: boundedNumber(worksLimit, maxWorks)
         }
@@ -196,6 +199,37 @@ export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
         <span className="rounded-[3px] bg-amber-500/10 px-1.5 py-0.5 text-[0.65rem] font-medium text-amber-600 dark:text-amber-300">
           {poc ? 'POC 模式' : '商业授权'}
         </span>
+      </div>
+
+      <div className="mt-4 grid gap-2">
+        <p className="text-xs font-medium text-(--ui-text-secondary)">研究模式</p>
+        <div
+          aria-label="研究模式"
+          className="flex w-fit gap-1 rounded-md bg-(--ui-surface-secondary) p-1"
+          role="group"
+        >
+          <Button
+            aria-pressed={researchMode === 'collect_and_analyze'}
+            onClick={() => setResearchMode('collect_and_analyze')}
+            size="xs"
+            variant={researchMode === 'collect_and_analyze' ? 'secondary' : 'text'}
+          >
+            采集并分析
+          </Button>
+          <Button
+            aria-pressed={researchMode === 'collect_only'}
+            onClick={() => setResearchMode('collect_only')}
+            size="xs"
+            variant={researchMode === 'collect_only' ? 'secondary' : 'text'}
+          >
+            只采集
+          </Button>
+        </div>
+        <p className="text-xs leading-5 text-(--ui-text-tertiary)">
+          {researchMode === 'collect_and_analyze'
+            ? '创建并开始后，采集成功会自动进入本地分析批次；不会自动发送回复。'
+            : '只采集公开证据。任务停在“已采集”，需要你手动开始分析。'}
+        </p>
       </div>
 
       <div

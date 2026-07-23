@@ -291,6 +291,87 @@ PRAGMA writable_schema = OFF;
 """
 
 
+
+MIGRATION_8 = """
+CREATE TABLE analysis_runs (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    collection_job_id TEXT NOT NULL REFERENCES collection_jobs(id) ON DELETE RESTRICT,
+    status TEXT NOT NULL CHECK (
+        status IN ('queued', 'running', 'completed', 'partial', 'failed', 'cancelled')
+    ),
+    model_ref TEXT NOT NULL,
+    taxonomy_version TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    trigger_kind TEXT NOT NULL CHECK (
+        trigger_kind IN ('after_collection', 'manual', 'reanalysis')
+    ),
+    comparison_key TEXT NOT NULL,
+    eligible_for_trend INTEGER NOT NULL DEFAULT 0,
+    input_count INTEGER NOT NULL DEFAULT 0,
+    analyzed_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    error_code TEXT,
+    error_message TEXT,
+    started_at TEXT,
+    completed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX analysis_runs_workspace_job_idx
+    ON analysis_runs(workspace_id, collection_job_id, created_at DESC);
+CREATE INDEX analysis_runs_workspace_status_idx
+    ON analysis_runs(workspace_id, status, updated_at DESC);
+
+CREATE TABLE comment_insights (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    analysis_run_id TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE RESTRICT,
+    comment_id TEXT NOT NULL REFERENCES comments(id) ON DELETE RESTRICT,
+    demand_type TEXT NOT NULL,
+    intent_score INTEGER NOT NULL CHECK (intent_score BETWEEN 0 AND 100),
+    is_real_demand INTEGER NOT NULL CHECK (is_real_demand IN (0, 1)),
+    confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+    evidence_spans_json TEXT NOT NULL,
+    rationale TEXT NOT NULL,
+    intent_labels_json TEXT NOT NULL,
+    risk_labels_json TEXT NOT NULL,
+    model_ref TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(analysis_run_id, comment_id)
+);
+CREATE INDEX comment_insights_workspace_run_idx
+    ON comment_insights(workspace_id, analysis_run_id, created_at DESC);
+CREATE INDEX comment_insights_workspace_comment_idx
+    ON comment_insights(workspace_id, comment_id, created_at DESC);
+
+CREATE TABLE insight_reviews (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    comment_insight_id TEXT NOT NULL REFERENCES comment_insights(id) ON DELETE RESTRICT,
+    reviewer TEXT NOT NULL,
+    previous_json TEXT NOT NULL,
+    next_json TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX insight_reviews_insight_created_idx
+    ON insight_reviews(comment_insight_id, created_at DESC);
+
+CREATE TRIGGER insight_reviews_no_update
+BEFORE UPDATE ON insight_reviews
+BEGIN
+    SELECT RAISE(ABORT, 'insight_reviews are append-only');
+END;
+
+CREATE TRIGGER insight_reviews_no_delete
+BEFORE DELETE ON insight_reviews
+BEGIN
+    SELECT RAISE(ABORT, 'insight_reviews are append-only');
+END;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -299,6 +380,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (5, MIGRATION_5),
     (6, MIGRATION_6),
     (7, MIGRATION_7),
+    (8, MIGRATION_8),
 )
 
 

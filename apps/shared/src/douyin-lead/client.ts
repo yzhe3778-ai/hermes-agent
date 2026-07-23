@@ -1,4 +1,6 @@
 import type {
+  AnalysisRun,
+  BatchInsightReviewInput,
   CollectionJob,
   CollectionJobEvent,
   CollectionJobExport,
@@ -6,6 +8,9 @@ import type {
   CollectionJobResultKind,
   CollectorLoginResult,
   CollectorServiceStatus,
+  CommentInsightDetail,
+  CommentInsightSummary,
+  CreateAnalysisRunInput,
   CreateCollectionJobInput,
   CreateLiveSessionInput,
   CursorPage,
@@ -13,9 +18,12 @@ import type {
   DouyinLeadConfig,
   DouyinLeadHealth,
   GenerateDraftInput,
+  InsightReviewInput,
   Lead,
   LeadReviewStatus,
   LeadDetail,
+  ListAnalysisRunsInput,
+  ListCommentInsightsInput,
   ListJobsInput,
   ListLeadsInput,
   ListLiveEventsInput,
@@ -32,6 +40,12 @@ import type {
 
 export interface DouyinLeadClient {
   analyzeJob(jobId: string): Promise<CollectionJob>
+  batchReviewCommentInsights(input: BatchInsightReviewInput): Promise<CommentInsightDetail[]>
+  createAnalysisRun(input: CreateAnalysisRunInput): Promise<AnalysisRun>
+  getCommentInsight(insightId: string): Promise<CommentInsightDetail>
+  listAnalysisRuns(input?: ListAnalysisRunsInput): Promise<CursorPage<AnalysisRun>>
+  listCommentInsights(input: ListCommentInsightsInput): Promise<CursorPage<CommentInsightSummary>>
+  reviewCommentInsight(insightId: string, input: InsightReviewInput): Promise<CommentInsightDetail>
   approveDraft(draftId: string): Promise<ReplyDraft>
   cancelJob(jobId: string): Promise<CollectionJob>
   getCollectorService(): Promise<CollectorServiceStatus>

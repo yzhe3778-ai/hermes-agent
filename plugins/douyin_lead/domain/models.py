@@ -163,3 +163,57 @@ class AuditEventRecord:
     result: str
     payload: dict[str, Any]
     created_at: str
+
+
+@dataclass(frozen=True)
+class AnalysisRunRecord:
+    id: str
+    workspace_id: str
+    collection_job_id: str
+    status: str
+    model_ref: str
+    taxonomy_version: str
+    prompt_version: str
+    trigger_kind: str
+    comparison_key: str
+    eligible_for_trend: bool
+    input_count: int
+    analyzed_count: int
+    failed_count: int
+    error_code: str | None
+    error_message: str | None
+    started_at: str | None
+    completed_at: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class CommentInsightRecord:
+    id: str
+    workspace_id: str
+    analysis_run_id: str
+    comment_id: str
+    demand_type: str
+    intent_score: int
+    is_real_demand: bool
+    confidence: float
+    evidence_spans: list[str]
+    rationale: str
+    intent_labels: list[str]
+    risk_labels: list[str]
+    model_ref: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class InsightReviewRecord:
+    id: str
+    workspace_id: str
+    comment_insight_id: str
+    reviewer: str
+    previous: dict[str, Any]
+    next: dict[str, Any]
+    note: str
+    created_at: str
+

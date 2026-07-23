@@ -33,6 +33,7 @@ from plugins.douyin_lead.domain.reply_actions import (
 from plugins.douyin_lead.domain.service import (
     DouyinLeadService,
     DouyinLeadServiceError,
+    analysis_run_to_dict,
     collection_job_to_dict,
     lead_to_dict,
     reply_draft_to_dict,
@@ -69,6 +70,7 @@ class KeywordCollectionQuery(ApiModel):
     language: str = Field(default="zh-CN", min_length=2, max_length=20)
     reply_tone: str = Field(default="helpful", min_length=1, max_length=80)
     poc: bool = False
+    research_mode: Literal["collect_and_analyze", "collect_only"] = "collect_and_analyze"
 
     @field_validator("keywords", "excluded_keywords")
     @classmethod
@@ -120,6 +122,7 @@ class VideoCommentCollectionQuery(ApiModel):
     language: str = Field(default="zh-CN", min_length=2, max_length=20)
     reply_tone: str = Field(default="helpful", min_length=1, max_length=80)
     poc: bool = False
+    research_mode: Literal["collect_and_analyze", "collect_only"] = "collect_and_analyze"
 
     @field_validator("video_url")
     @classmethod
@@ -164,6 +167,27 @@ class ReviseDraftRequest(ApiModel):
 
 class UpdateLeadStatusRequest(ApiModel):
     status: Literal["candidate", "qualified", "dismissed"]
+
+
+class CreateAnalysisRunRequest(ApiModel):
+    collection_job_id: str = Field(min_length=1, max_length=120)
+    trigger_kind: Literal["manual", "reanalysis"] = "manual"
+    model_ref: str | None = Field(default=None, max_length=200)
+    taxonomy_version: str | None = Field(default=None, max_length=80)
+    prompt_version: str | None = Field(default=None, max_length=80)
+
+
+class InsightReviewRequest(ApiModel):
+    demand_type: str | None = Field(default=None, max_length=80)
+    is_real_demand: bool | None = None
+    note: str = Field(default="", max_length=2_000)
+
+
+class BatchInsightReviewRequest(ApiModel):
+    insight_ids: list[str] = Field(min_length=1, max_length=100)
+    demand_type: str | None = Field(default=None, max_length=80)
+    is_real_demand: bool | None = None
+    note: str = Field(default="", max_length=2_000)
 
 
 class CreateLiveSessionRequest(ApiModel):
@@ -474,14 +498,15 @@ def create_job(
     body: CreateJobRequest, request: Request
 ) -> dict[str, Any] | JSONResponse:
     try:
-        job = _service().create_job(
+        service = _service()
+        job = service.create_job(
             _workspace_id(request),
             kind=body.kind,
             query=body.query.model_dump(),
         )
     except DouyinLeadServiceError as exc:
         return _problem(exc)
-    return collection_job_to_dict(job)
+    return service.job_to_dict(job)
 
 
 @router.get("/jobs")
@@ -491,17 +516,19 @@ def list_jobs(
     cursor: str | None = Query(default=None, max_length=500),
 ) -> dict[str, Any]:
     del cursor  # Cursor pagination is introduced with the collection runner.
-    jobs = _service().list_jobs(_workspace_id(request), limit=limit)
-    return {"items": [collection_job_to_dict(job) for job in jobs], "nextCursor": None}
+    service = _service()
+    jobs = service.list_jobs(_workspace_id(request), limit=limit)
+    return {"items": [service.job_to_dict(job) for job in jobs], "nextCursor": None}
 
 
 @router.get("/jobs/{job_id}", response_model=None)
 def get_job(job_id: str, request: Request) -> dict[str, Any] | JSONResponse:
     try:
-        job = _service().get_job(_workspace_id(request), job_id)
+        service = _service()
+        job = service.get_job(_workspace_id(request), job_id)
     except DouyinLeadServiceError as exc:
         return _problem(exc)
-    return collection_job_to_dict(job)
+    return service.job_to_dict(job)
 
 
 @router.get("/jobs/{job_id}/events", response_model=None)
@@ -586,7 +613,7 @@ def analyze_existing_comments(
     except DouyinLeadServiceError as exc:
         return _problem(exc)
     _enqueue_analysis(job.id, workspace_id)
-    return collection_job_to_dict(job)
+    return _service().job_to_dict(job)
 
 
 @router.post("/jobs/{job_id}/pause", response_model=None)
@@ -610,6 +637,115 @@ def cancel_job(job_id: str, request: Request) -> dict[str, Any] | JSONResponse:
     _stop_external(job.id, workspace_id)
     return collection_job_to_dict(job)
 
+
+
+
+@router.post("/analysis-runs", status_code=201, response_model=None)
+def create_analysis_run(
+    body: CreateAnalysisRunRequest, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        run = _service().create_analysis_run(
+            _workspace_id(request),
+            body.collection_job_id,
+            trigger_kind=body.trigger_kind,
+            model_ref=body.model_ref,
+            taxonomy_version=body.taxonomy_version,
+            prompt_version=body.prompt_version,
+        )
+        finished = _service().execute_analysis_run(_workspace_id(request), run.id)
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return analysis_run_to_dict(finished)
+
+
+@router.get("/analysis-runs", response_model=None)
+def list_analysis_runs(
+    request: Request,
+    collection_job_id: str | None = Query(default=None, alias="collectionJobId", max_length=120),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any] | JSONResponse:
+    try:
+        runs = _service().list_analysis_runs(
+            _workspace_id(request),
+            collection_job_id=collection_job_id,
+            limit=limit,
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return {"items": [analysis_run_to_dict(run) for run in runs], "nextCursor": None}
+
+
+@router.get("/comment-insights", response_model=None)
+def list_comment_insights(
+    request: Request,
+    analysis_run_id: str | None = Query(default=None, alias="analysisRunId", max_length=120),
+    collection_job_id: str | None = Query(default=None, alias="collectionJobId", max_length=120),
+    demand_type: str | None = Query(default=None, alias="demandType", max_length=80),
+    min_confidence: float | None = Query(default=None, alias="minConfidence", ge=0, le=1),
+    review_status: Literal["reviewed", "unreviewed"] | None = Query(
+        default=None, alias="reviewStatus"
+    ),
+    cursor: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any] | JSONResponse:
+    try:
+        items, next_cursor = _service().list_comment_insights(
+            _workspace_id(request),
+            analysis_run_id=analysis_run_id,
+            collection_job_id=collection_job_id,
+            demand_type=demand_type,
+            min_confidence=min_confidence,
+            review_status=review_status,
+            cursor=cursor,
+            limit=limit,
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return {"items": items, "nextCursor": next_cursor}
+
+
+@router.get("/comment-insights/{insight_id}", response_model=None)
+def get_comment_insight(
+    insight_id: str, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        return _service().get_comment_insight_detail(_workspace_id(request), insight_id)
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+
+
+@router.post("/comment-insights/{insight_id}/reviews", response_model=None)
+def review_comment_insight(
+    insight_id: str, body: InsightReviewRequest, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        return _service().append_insight_review(
+            _workspace_id(request),
+            insight_id,
+            demand_type=body.demand_type,
+            is_real_demand=body.is_real_demand,
+            note=body.note,
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+
+
+@router.post("/comment-insights/reviews", response_model=None)
+def batch_review_comment_insights(
+    body: BatchInsightReviewRequest, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        items = _service().batch_append_insight_reviews(
+            _workspace_id(request),
+            insight_ids=body.insight_ids,
+            demand_type=body.demand_type,
+            is_real_demand=body.is_real_demand,
+            note=body.note,
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return {"items": items}
 
 @router.get("/leads", response_model=None)
 def list_leads(

@@ -23,9 +23,12 @@ from plugins.douyin_lead.domain.drafts import (
 )
 from plugins.douyin_lead.domain.knowledge import KnowledgeError, KnowledgeStore
 from plugins.douyin_lead.domain.models import (
+    AnalysisRunRecord,
     CollectionJobRecord,
+    CommentInsightRecord,
     CommentRecord,
     ContentItemRecord,
+    InsightReviewRecord,
     LeadRecord,
     ReplyDraftRecord,
 )
@@ -42,10 +45,13 @@ from plugins.douyin_lead.domain.state_machine import (
 from plugins.douyin_lead.domain.xlsx_export import build_collection_results_xlsx
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
+    AnalysisRunRepository,
     AuditEventRepository,
     CollectionEventRepository,
     CollectionJobRepository,
+    CommentInsightRepository,
     EvidenceRepository,
+    InsightReviewRepository,
 )
 
 
@@ -56,6 +62,10 @@ _DEFAULT_PROHIBITED_PHRASES = (
     "保证有效",
     "绝对治愈",
 )
+
+_DEFAULT_TAXONOMY_VERSION = "demand-v1"
+_DEFAULT_PROMPT_VERSION = "analysis-rules-v1"
+_RESEARCH_MODES = frozenset({"collect_and_analyze", "collect_only"})
 
 
 def _camel(key: str) -> str:
@@ -95,6 +105,9 @@ class DouyinLeadService:
         self.jobs = CollectionJobRepository(self.database)
         self.collection_events = CollectionEventRepository(self.database)
         self.evidence = EvidenceRepository(self.database)
+        self.analysis_runs = AnalysisRunRepository(self.database)
+        self.comment_insights = CommentInsightRepository(self.database)
+        self.insight_reviews = InsightReviewRepository(self.database)
         self.audit = AuditEventRepository(self.database)
         self.draft_adapter = draft_adapter
         self.knowledge = knowledge_store or KnowledgeStore.default()
@@ -245,15 +258,35 @@ class DouyinLeadService:
         self, workspace_id: str, *, kind: str, query: dict[str, Any]
     ) -> CollectionJobRecord:
         self.initialize()
-        self._validate_license(query)
-        job = self.jobs.create(workspace_id=workspace_id, kind=kind, query=query)
+        normalized_query = dict(query)
+        research_mode = str(
+            normalized_query.get("research_mode")
+            or normalized_query.get("researchMode")
+            or "collect_and_analyze"
+        )
+        if research_mode not in _RESEARCH_MODES:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST",
+                "研究模式无效，仅支持 collect_and_analyze 或 collect_only。",
+                status=422,
+            )
+        normalized_query["research_mode"] = research_mode
+        normalized_query.pop("researchMode", None)
+        self._validate_license(normalized_query)
+        job = self.jobs.create(
+            workspace_id=workspace_id, kind=kind, query=normalized_query
+        )
         self.audit.append(
             workspace_id=workspace_id,
             actor="current-user",
             action="collection_job.created",
             target=job.id,
             result="accepted",
-            payload={"kind": kind, "poc": bool(query.get("poc"))},
+            payload={
+                "kind": kind,
+                "poc": bool(normalized_query.get("poc")),
+                "research_mode": research_mode,
+            },
         )
         return job
 
@@ -274,6 +307,11 @@ class DouyinLeadService:
     def list_jobs(self, workspace_id: str, *, limit: int) -> list[CollectionJobRecord]:
         self.initialize()
         return self.jobs.list(workspace_id, limit=limit)
+
+    def job_to_dict(self, job: CollectionJobRecord) -> dict[str, Any]:
+        latest = self.analysis_runs.latest_for_job(job.workspace_id, job.id)
+        return collection_job_to_dict(job, latest_analysis_run=latest)
+
 
     def get_job(self, workspace_id: str, job_id: str) -> CollectionJobRecord:
         self.initialize()
@@ -580,27 +618,163 @@ class DouyinLeadService:
         return lead
 
     def analyze_collection_job(
-        self, job: CollectionJobRecord, *, refresh_candidates: bool = False
+        self,
+        job: CollectionJobRecord,
+        *,
+        refresh_candidates: bool = False,
+        trigger_kind: str | None = None,
+        model_ref: str | None = None,
+        taxonomy_version: str | None = None,
+        prompt_version: str | None = None,
     ) -> int:
-        """Analyze newly collected comments; never grants outreach approval."""
+        """Analyze comments into a versioned run and project current leads."""
+        del refresh_candidates  # historical projection is owned by insight runs.
+        resolved_trigger = trigger_kind or (
+            "after_collection"
+            if str(job.query.get("research_mode") or "collect_and_analyze")
+            == "collect_and_analyze"
+            else "manual"
+        )
+        if resolved_trigger == "after_collection":
+            research_mode = str(job.query.get("research_mode") or "collect_and_analyze")
+            if research_mode == "collect_only":
+                return 0
+        run = self.create_analysis_run(
+            job.workspace_id,
+            job.id,
+            trigger_kind=resolved_trigger,
+            model_ref=model_ref,
+            taxonomy_version=taxonomy_version,
+            prompt_version=prompt_version,
+        )
+        self.execute_analysis_run(job.workspace_id, run.id)
+        return self.evidence.count_job_leads(job.workspace_id, job.id)
+
+    def preflight_analyze_collection_job(
+        self, workspace_id: str, job_id: str
+    ) -> CollectionJobRecord:
+        job = self.get_job(workspace_id, job_id)
+        if job.status != "completed":
+            raise DouyinLeadServiceError(
+                "INVALID_STATE_TRANSITION",
+                "采集任务完成后才能分析已有评论。",
+                status=409,
+            )
+        return job
+
+    def create_analysis_run(
+        self,
+        workspace_id: str,
+        collection_job_id: str,
+        *,
+        trigger_kind: str = "manual",
+        model_ref: str | None = None,
+        taxonomy_version: str | None = None,
+        prompt_version: str | None = None,
+    ) -> AnalysisRunRecord:
+        job = self.get_job(workspace_id, collection_job_id)
+        if job.status != "completed":
+            raise DouyinLeadServiceError(
+                "INVALID_STATE_TRANSITION",
+                "采集任务完成后才能创建分析批次。",
+                status=409,
+            )
+        if trigger_kind not in {"after_collection", "manual", "reanalysis"}:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "分析触发类型无效。", status=422
+            )
+        adapter = runtime_analysis_adapter()
+        resolved_model = model_ref or (
+            getattr(adapter, "model_ref", None)
+            if adapter is not None
+            else None
+        ) or "deterministic/v1"
+        resolved_taxonomy = taxonomy_version or _DEFAULT_TAXONOMY_VERSION
+        resolved_prompt = prompt_version or _DEFAULT_PROMPT_VERSION
+        comparison_key = self._comparison_key(
+            job,
+            taxonomy_version=resolved_taxonomy,
+            prompt_version=resolved_prompt,
+            model_ref=resolved_model,
+        )
+        input_count = self._count_job_comments(workspace_id, job.id)
+        run = self.analysis_runs.create(
+            workspace_id=workspace_id,
+            collection_job_id=job.id,
+            model_ref=resolved_model,
+            taxonomy_version=resolved_taxonomy,
+            prompt_version=resolved_prompt,
+            trigger_kind=trigger_kind,
+            comparison_key=comparison_key,
+            input_count=input_count,
+            status="queued",
+        )
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="current-user" if trigger_kind != "after_collection" else "runner",
+            action="analysis_run.created",
+            target=run.id,
+            result="accepted",
+            payload={
+                "collection_job_id": job.id,
+                "trigger_kind": trigger_kind,
+                "input_count": input_count,
+            },
+        )
+        return run
+
+    def list_analysis_runs(
+        self,
+        workspace_id: str,
+        *,
+        collection_job_id: str | None = None,
+        limit: int = 50,
+    ) -> list[AnalysisRunRecord]:
+        self.initialize()
+        return self.analysis_runs.list(
+            workspace_id, collection_job_id=collection_job_id, limit=limit
+        )
+
+    def get_analysis_run(
+        self, workspace_id: str, analysis_run_id: str
+    ) -> AnalysisRunRecord:
+        self.initialize()
+        try:
+            return self.analysis_runs.get(workspace_id, analysis_run_id)
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "分析批次不存在。", status=404
+            ) from exc
+
+    def execute_analysis_run(
+        self, workspace_id: str, analysis_run_id: str
+    ) -> AnalysisRunRecord:
+        run = self.get_analysis_run(workspace_id, analysis_run_id)
+        if run.status in {"completed", "partial", "failed", "cancelled"}:
+            return run
+        job = self.get_job(workspace_id, run.collection_job_id)
+        input_count = self._count_job_comments(workspace_id, job.id)
+        run = self.analysis_runs.mark_running(
+            workspace_id, run.id, input_count=input_count
+        )
         adapter = runtime_analysis_adapter() or DeterministicLeadIntelligenceAdapter()
         fallback = DeterministicLeadIntelligenceAdapter()
         target_keywords = tuple(
             str(value) for value in job.query.get("keywords", []) if str(value).strip()
         )
-        created = 0
+        analyzed = 0
+        failed = 0
         offset = 0
         while True:
             comments, next_offset = self.evidence.list_job_comments(
-                job.workspace_id, job.id, limit=200, offset=offset
+                workspace_id, job.id, limit=200, offset=offset
             )
             for comment, content in comments:
-                existing = self.evidence.get_lead_for_source(
-                    job.workspace_id, source_kind="comment", source_id=comment.id
+                existing = self.comment_insights.get_for_run_comment(
+                    workspace_id, run.id, comment.id
                 )
-                if existing is not None and not (
-                    refresh_candidates and existing.status == "candidate"
-                ):
+                if existing is not None:
+                    analyzed += 1
                     continue
                 evidence = LeadAnalysisInput(
                     source_id=comment.id,
@@ -614,29 +788,400 @@ class DouyinLeadService:
                 try:
                     analysis = adapter.analyze(evidence)
                 except Exception:
-                    analysis = fallback.analyze(evidence)
-                self.submit_analysis(
-                    job.workspace_id,
-                    source_id=comment.id,
-                    source_kind="comment",
+                    try:
+                        analysis = fallback.analyze(evidence)
+                    except Exception:
+                        failed += 1
+                        continue
+                insight = self._persist_comment_insight(
+                    workspace_id=workspace_id,
+                    analysis_run_id=run.id,
+                    comment=comment,
                     analysis=analysis,
                 )
-                created += 1
+                self._project_lead_from_insight(
+                    workspace_id=workspace_id,
+                    insight=insight,
+                    analysis=analysis,
+                )
+                analyzed += 1
             if next_offset is None:
-                return created
+                break
+            offset = next_offset
+        if analyzed == 0 and failed > 0:
+            status = "failed"
+            error_code = "ANALYSIS_INCOMPLETE"
+            error_message = "分析批次未能生成任何有效洞察。"
+            eligible = False
+        elif failed > 0:
+            status = "partial"
+            error_code = "ANALYSIS_INCOMPLETE"
+            error_message = "部分评论分析失败，已保留成功结果。"
+            eligible = False
+        else:
+            status = "completed"
+            error_code = None
+            error_message = None
+            eligible = input_count > 0 and analyzed == input_count
+        finished = self.analysis_runs.finish(
+            workspace_id,
+            run.id,
+            status=status,
+            analyzed_count=analyzed,
+            failed_count=failed,
+            eligible_for_trend=eligible,
+            error_code=error_code,
+            error_message=error_message,
+        )
+        counts = dict(job.counts)
+        counts["leads_created"] = self.evidence.count_job_leads(workspace_id, job.id)
+        self.jobs.update_counts(job.id, counts=counts)
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="douyin-lead-agent",
+            action="analysis_run.finished",
+            target=finished.id,
+            result=status,
+            payload={
+                "analyzed_count": analyzed,
+                "failed_count": failed,
+                "eligible_for_trend": eligible,
+            },
+        )
+        return finished
+
+    def list_comment_insights(
+        self,
+        workspace_id: str,
+        *,
+        analysis_run_id: str | None = None,
+        collection_job_id: str | None = None,
+        demand_type: str | None = None,
+        min_confidence: float | None = None,
+        review_status: str | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        self.initialize()
+        try:
+            offset = int(cursor) if cursor is not None else 0
+        except (TypeError, ValueError) as exc:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "评论洞察游标无效。", status=422
+            ) from exc
+        if offset < 0:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "评论洞察游标无效。", status=422
+            )
+        if review_status is not None and review_status not in {"reviewed", "unreviewed"}:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "复核状态筛选无效。", status=422
+            )
+        records, next_offset = self.comment_insights.list(
+            workspace_id,
+            analysis_run_id=analysis_run_id,
+            collection_job_id=collection_job_id,
+            demand_type=demand_type,
+            min_confidence=min_confidence,
+            review_status=review_status,
+            limit=limit,
+            offset=offset,
+        )
+        items = [self._comment_insight_summary(workspace_id, record) for record in records]
+        return items, str(next_offset) if next_offset is not None else None
+
+    def get_comment_insight_detail(
+        self, workspace_id: str, insight_id: str
+    ) -> dict[str, Any]:
+        self.initialize()
+        try:
+            insight = self.comment_insights.get(workspace_id, insight_id)
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "评论洞察不存在。", status=404
+            ) from exc
+        comment = self.evidence.get_comment(workspace_id, insight.comment_id)
+        content = self.evidence.get_content_item(workspace_id, comment.content_item_id)
+        reviews = self.insight_reviews.list_for_insight(workspace_id, insight.id)
+        latest = reviews[0] if reviews else None
+        effective = self._effective_insight_view(insight, latest)
+        lead = self.evidence.get_lead_for_source(
+            workspace_id, source_kind="comment", source_id=comment.id
+        )
+        return {
+            "aiInsight": comment_insight_to_dict(insight),
+            "effectiveInsight": effective,
+            "evidence": comment_evidence_to_dict(comment, content),
+            "id": insight.id,
+            "lead": lead_to_dict(lead) if lead is not None else None,
+            "reviews": [insight_review_to_dict(review) for review in reviews],
+            "runId": insight.analysis_run_id,
+        }
+
+    def append_insight_review(
+        self,
+        workspace_id: str,
+        insight_id: str,
+        *,
+        demand_type: str | None = None,
+        is_real_demand: bool | None = None,
+        note: str = "",
+        reviewer: str = "current-user",
+    ) -> dict[str, Any]:
+        detail = self.get_comment_insight_detail(workspace_id, insight_id)
+        insight = self.comment_insights.get(workspace_id, insight_id)
+        latest = self.insight_reviews.latest_for_insight(workspace_id, insight.id)
+        current = self._effective_insight_view(insight, latest)
+        next_value = {
+            "demandType": demand_type if demand_type is not None else current["demandType"],
+            "isRealDemand": (
+                is_real_demand
+                if is_real_demand is not None
+                else current["isRealDemand"]
+            ),
+            "note": note,
+        }
+        previous = {
+            "demandType": current["demandType"],
+            "isRealDemand": current["isRealDemand"],
+            "note": current.get("reviewNote") or "",
+        }
+        if (
+            previous["demandType"] == next_value["demandType"]
+            and previous["isRealDemand"] == next_value["isRealDemand"]
+            and not note.strip()
+        ):
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "人工复核需要至少修改一个字段或填写备注。", status=422
+            )
+        review = self.insight_reviews.append(
+            workspace_id=workspace_id,
+            comment_insight_id=insight.id,
+            reviewer=reviewer,
+            previous=previous,
+            next_value=next_value,
+            note=note,
+        )
+        # Keep the current lead projection aligned with the latest human decision.
+        lead = self.evidence.get_lead_for_source(
+            workspace_id, source_kind="comment", source_id=insight.comment_id
+        )
+        if lead is not None:
+            if next_value["isRealDemand"] is False:
+                self.evidence.update_lead_status(
+                    workspace_id, lead_id=lead.id, status="dismissed"
+                )
+            elif lead.status == "dismissed" and next_value["isRealDemand"] is True:
+                self.evidence.update_lead_status(
+                    workspace_id, lead_id=lead.id, status="candidate"
+                )
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor=reviewer,
+            action="comment_insight.reviewed",
+            target=insight.id,
+            result="accepted",
+            payload={"review_id": review.id},
+        )
+        return self.get_comment_insight_detail(workspace_id, insight.id)
+
+    def batch_append_insight_reviews(
+        self,
+        workspace_id: str,
+        *,
+        insight_ids: list[str],
+        demand_type: str | None = None,
+        is_real_demand: bool | None = None,
+        note: str = "",
+        reviewer: str = "current-user",
+    ) -> list[dict[str, Any]]:
+        if not insight_ids:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "批量复核至少需要一条洞察。", status=422
+            )
+        if len(insight_ids) > 100:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "批量复核一次最多 100 条。", status=422
+            )
+        results = []
+        for insight_id in insight_ids:
+            results.append(
+                self.append_insight_review(
+                    workspace_id,
+                    insight_id,
+                    demand_type=demand_type,
+                    is_real_demand=is_real_demand,
+                    note=note,
+                    reviewer=reviewer,
+                )
+            )
+        return results
+
+    def _count_job_comments(self, workspace_id: str, job_id: str) -> int:
+        total = 0
+        offset = 0
+        while True:
+            comments, next_offset = self.evidence.list_job_comments(
+                workspace_id, job_id, limit=500, offset=offset
+            )
+            total += len(comments)
+            if next_offset is None:
+                return total
             offset = next_offset
 
-    def preflight_analyze_collection_job(
-        self, workspace_id: str, job_id: str
-    ) -> CollectionJobRecord:
-        job = self.get_job(workspace_id, job_id)
-        if job.status != "completed":
-            raise DouyinLeadServiceError(
-                "INVALID_STATE_TRANSITION",
-                "采集任务完成后才能分析已有评论。",
-                status=409,
-            )
-        return job
+    def _comparison_key(
+        self,
+        job: CollectionJobRecord,
+        *,
+        taxonomy_version: str,
+        prompt_version: str,
+        model_ref: str,
+    ) -> str:
+        keywords = sorted(
+            str(value).strip()
+            for value in job.query.get("keywords", [])
+            if str(value).strip()
+        )
+        payload = {
+            "comments_per_work": job.query.get("comments_per_work"),
+            "kind": job.kind,
+            "keywords": keywords,
+            "model_ref": model_ref,
+            "prompt_version": prompt_version,
+            "taxonomy_version": taxonomy_version,
+            "video_url": job.query.get("video_url"),
+            "works_limit": job.query.get("works_limit"),
+        }
+        digest = hashlib.sha256(
+            repr(sorted(payload.items())).encode("utf-8")
+        ).hexdigest()
+        return digest[:24]
+
+    def _persist_comment_insight(
+        self,
+        *,
+        workspace_id: str,
+        analysis_run_id: str,
+        comment: CommentRecord,
+        analysis: LeadAnalysis,
+    ) -> CommentInsightRecord:
+        demand_type = self._demand_type_from_analysis(analysis)
+        is_real_demand = analysis.intent_score >= 40 and "insufficient_evidence" not in analysis.risk_labels
+        confidence = min(1.0, max(0.05, analysis.intent_score / 100))
+        evidence_spans = [comment.text[:120]] if comment.text else []
+        return self.comment_insights.create(
+            workspace_id=workspace_id,
+            analysis_run_id=analysis_run_id,
+            comment_id=comment.id,
+            demand_type=demand_type,
+            intent_score=analysis.intent_score,
+            is_real_demand=is_real_demand,
+            confidence=confidence,
+            evidence_spans=evidence_spans,
+            rationale=analysis.rationale,
+            intent_labels=list(analysis.intent_labels),
+            risk_labels=list(analysis.risk_labels),
+            model_ref=analysis.model_ref,
+        )
+
+    def _project_lead_from_insight(
+        self,
+        *,
+        workspace_id: str,
+        insight: CommentInsightRecord,
+        analysis: LeadAnalysis,
+    ) -> LeadRecord:
+        existing = self.evidence.get_lead_for_source(
+            workspace_id, source_kind="comment", source_id=insight.comment_id
+        )
+        if existing is not None and existing.status in {"qualified", "dismissed"}:
+            status = existing.status
+        else:
+            status = "candidate"
+        lead = self.evidence.upsert_lead(
+            workspace_id=workspace_id,
+            source_kind="comment",
+            source_id=insight.comment_id,
+            intent_score=insight.intent_score,
+            intent_labels=list(insight.intent_labels),
+            risk_labels=list(insight.risk_labels),
+            rationale=insight.rationale,
+            status=status,
+        )
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="douyin-lead-agent",
+            action="lead.analysis_submitted",
+            target=lead.id,
+            result="accepted",
+            payload={
+                "intent_score": analysis.intent_score,
+                "model_ref": analysis.model_ref,
+                "source_id": insight.comment_id,
+                "source_kind": "comment",
+                "analysis_run_id": insight.analysis_run_id,
+                "comment_insight_id": insight.id,
+            },
+        )
+        return lead
+
+    @staticmethod
+    def _demand_type_from_analysis(analysis: LeadAnalysis) -> str:
+        labels = set(analysis.intent_labels)
+        if "budget_mentioned" in labels:
+            return "budget_inquiry"
+        if "timeline_mentioned" in labels:
+            return "timeline_need"
+        if "comparison_intent" in labels:
+            return "comparison"
+        if "contact_request" in labels:
+            return "contact_request"
+        if "product_question" in labels:
+            return "product_question"
+        if "explicit_need" in labels:
+            return "explicit_need"
+        return "unclear"
+
+    def _comment_insight_summary(
+        self, workspace_id: str, insight: CommentInsightRecord
+    ) -> dict[str, Any]:
+        comment = self.evidence.get_comment(workspace_id, insight.comment_id)
+        content = self.evidence.get_content_item(workspace_id, comment.content_item_id)
+        latest = self.insight_reviews.latest_for_insight(workspace_id, insight.id)
+        effective = self._effective_insight_view(insight, latest)
+        return {
+            "aiInsight": comment_insight_to_dict(insight),
+            "effectiveInsight": effective,
+            "evidence": comment_evidence_to_dict(comment, content),
+            "id": insight.id,
+            "reviewed": latest is not None,
+            "runId": insight.analysis_run_id,
+        }
+
+    @staticmethod
+    def _effective_insight_view(
+        insight: CommentInsightRecord, latest: InsightReviewRecord | None
+    ) -> dict[str, Any]:
+        base = {
+            "confidence": insight.confidence,
+            "demandType": insight.demand_type,
+            "evidenceSpans": list(insight.evidence_spans),
+            "intentLabels": list(insight.intent_labels),
+            "intentScore": insight.intent_score,
+            "isRealDemand": insight.is_real_demand,
+            "rationale": insight.rationale,
+            "reviewNote": "",
+            "riskLabels": list(insight.risk_labels),
+        }
+        if latest is None:
+            return base
+        next_value = latest.next
+        base["demandType"] = str(next_value.get("demandType", base["demandType"]))
+        base["isRealDemand"] = bool(
+            next_value.get("isRealDemand", base["isRealDemand"])
+        )
+        base["reviewNote"] = str(next_value.get("note") or latest.note or "")
+        return base
 
     def update_lead_status(
         self, workspace_id: str, lead_id: str, *, status: str
@@ -969,8 +1514,12 @@ class DouyinLeadService:
         return updated
 
 
-def collection_job_to_dict(job: CollectionJobRecord) -> dict[str, Any]:
-    return {
+def collection_job_to_dict(
+    job: CollectionJobRecord,
+    *,
+    latest_analysis_run: AnalysisRunRecord | None = None,
+) -> dict[str, Any]:
+    payload = {
         "counts": _camelize(job.counts),
         "createdAt": job.created_at,
         "cursor": job.cursor,
@@ -979,11 +1528,17 @@ def collection_job_to_dict(job: CollectionJobRecord) -> dict[str, Any]:
         "externalRunId": job.external_run_id,
         "id": job.id,
         "kind": job.kind,
+        "latestAnalysisRun": (
+            analysis_run_to_dict(latest_analysis_run)
+            if latest_analysis_run is not None
+            else None
+        ),
         "query": _camelize(job.query),
         "status": job.status,
         "updatedAt": job.updated_at,
         "workspaceId": job.workspace_id,
     }
+    return payload
 
 
 def lead_to_dict(lead: LeadRecord) -> dict[str, Any]:
@@ -1041,3 +1596,59 @@ def comment_evidence_to_dict(
         "publishedAt": comment.published_at,
         "text": comment.text,
     }
+
+def analysis_run_to_dict(run: AnalysisRunRecord) -> dict[str, Any]:
+    return {
+        "analyzedCount": run.analyzed_count,
+        "collectionJobId": run.collection_job_id,
+        "comparisonKey": run.comparison_key,
+        "completedAt": run.completed_at,
+        "createdAt": run.created_at,
+        "eligibleForTrend": run.eligible_for_trend,
+        "errorCode": run.error_code,
+        "errorMessage": run.error_message,
+        "failedCount": run.failed_count,
+        "id": run.id,
+        "inputCount": run.input_count,
+        "modelRef": run.model_ref,
+        "promptVersion": run.prompt_version,
+        "startedAt": run.started_at,
+        "status": run.status,
+        "taxonomyVersion": run.taxonomy_version,
+        "triggerKind": run.trigger_kind,
+        "updatedAt": run.updated_at,
+        "workspaceId": run.workspace_id,
+    }
+
+
+def comment_insight_to_dict(insight: CommentInsightRecord) -> dict[str, Any]:
+    return {
+        "analysisRunId": insight.analysis_run_id,
+        "commentId": insight.comment_id,
+        "confidence": insight.confidence,
+        "createdAt": insight.created_at,
+        "demandType": insight.demand_type,
+        "evidenceSpans": list(insight.evidence_spans),
+        "id": insight.id,
+        "intentLabels": list(insight.intent_labels),
+        "intentScore": insight.intent_score,
+        "isRealDemand": insight.is_real_demand,
+        "modelRef": insight.model_ref,
+        "rationale": insight.rationale,
+        "riskLabels": list(insight.risk_labels),
+        "workspaceId": insight.workspace_id,
+    }
+
+
+def insight_review_to_dict(review: InsightReviewRecord) -> dict[str, Any]:
+    return {
+        "commentInsightId": review.comment_insight_id,
+        "createdAt": review.created_at,
+        "id": review.id,
+        "next": review.next,
+        "note": review.note,
+        "previous": review.previous,
+        "reviewer": review.reviewer,
+        "workspaceId": review.workspace_id,
+    }
+

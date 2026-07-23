@@ -9,11 +9,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, List
 
 from plugins.douyin_lead.domain.models import (
+    AnalysisRunRecord,
     AuditEventRecord,
     CollectionEventRecord,
     CollectionJobRecord,
+    CommentInsightRecord,
     CommentRecord,
     ContentItemRecord,
+    InsightReviewRecord,
     LeadRecord,
     LiveEventRecord,
     LiveSessionRecord,
@@ -232,6 +235,63 @@ def _reply_action(row: sqlite3.Row) -> ReplyActionRecord:
         else None,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+
+def _analysis_run(row: sqlite3.Row) -> AnalysisRunRecord:
+    return AnalysisRunRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        collection_job_id=row["collection_job_id"],
+        status=row["status"],
+        model_ref=row["model_ref"],
+        taxonomy_version=row["taxonomy_version"],
+        prompt_version=row["prompt_version"],
+        trigger_kind=row["trigger_kind"],
+        comparison_key=row["comparison_key"],
+        eligible_for_trend=bool(row["eligible_for_trend"]),
+        input_count=int(row["input_count"]),
+        analyzed_count=int(row["analyzed_count"]),
+        failed_count=int(row["failed_count"]),
+        error_code=row["error_code"],
+        error_message=row["error_message"],
+        started_at=row["started_at"],
+        completed_at=row["completed_at"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _comment_insight(row: sqlite3.Row) -> CommentInsightRecord:
+    return CommentInsightRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        analysis_run_id=row["analysis_run_id"],
+        comment_id=row["comment_id"],
+        demand_type=row["demand_type"],
+        intent_score=int(row["intent_score"]),
+        is_real_demand=bool(row["is_real_demand"]),
+        confidence=float(row["confidence"]),
+        evidence_spans=json.loads(row["evidence_spans_json"]),
+        rationale=row["rationale"],
+        intent_labels=json.loads(row["intent_labels_json"]),
+        risk_labels=json.loads(row["risk_labels_json"]),
+        model_ref=row["model_ref"],
+        created_at=row["created_at"],
+    )
+
+
+def _insight_review(row: sqlite3.Row) -> InsightReviewRecord:
+    return InsightReviewRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        comment_insight_id=row["comment_insight_id"],
+        reviewer=row["reviewer"],
+        previous=json.loads(row["previous_json"]),
+        next=json.loads(row["next_json"]),
+        note=row["note"] or "",
+        created_at=row["created_at"],
     )
 
 
@@ -1851,3 +1911,393 @@ class AuditEventRepository:
                 (workspace_id, target),
             ).fetchall()
         return [_audit_event(row) for row in rows]
+
+class AnalysisRunRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def create(
+        self,
+        *,
+        workspace_id: str,
+        collection_job_id: str,
+        model_ref: str,
+        taxonomy_version: str,
+        prompt_version: str,
+        trigger_kind: str,
+        comparison_key: str,
+        input_count: int = 0,
+        status: str = "queued",
+    ) -> AnalysisRunRecord:
+        record_id = _id("analysis")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO analysis_runs(
+                    id, workspace_id, collection_job_id, status, model_ref,
+                    taxonomy_version, prompt_version, trigger_kind, comparison_key,
+                    eligible_for_trend, input_count, analyzed_count, failed_count,
+                    error_code, error_message, started_at, completed_at,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, NULL, NULL, NULL, NULL, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    collection_job_id,
+                    status,
+                    model_ref,
+                    taxonomy_version,
+                    prompt_version,
+                    trigger_kind,
+                    comparison_key,
+                    input_count,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM analysis_runs WHERE id = ?", (record_id,)
+            ).fetchone()
+        return _analysis_run(row)
+
+    def get(self, workspace_id: str, analysis_run_id: str) -> AnalysisRunRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM analysis_runs WHERE workspace_id = ? AND id = ?",
+                (workspace_id, analysis_run_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(analysis_run_id)
+        return _analysis_run(row)
+
+    def list(
+        self,
+        workspace_id: str,
+        *,
+        collection_job_id: str | None = None,
+        limit: int = 50,
+    ) -> list[AnalysisRunRecord]:
+        clauses = ["workspace_id = ?"]
+        params: list[Any] = [workspace_id]
+        if collection_job_id is not None:
+            clauses.append("collection_job_id = ?")
+            params.append(collection_job_id)
+        params.append(limit)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM analysis_runs
+                WHERE {" AND ".join(clauses)}
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [_analysis_run(row) for row in rows]
+
+    def latest_for_job(
+        self, workspace_id: str, collection_job_id: str
+    ) -> AnalysisRunRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM analysis_runs
+                WHERE workspace_id = ? AND collection_job_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (workspace_id, collection_job_id),
+            ).fetchone()
+        return _analysis_run(row) if row is not None else None
+
+    def mark_running(
+        self, workspace_id: str, analysis_run_id: str, *, input_count: int
+    ) -> AnalysisRunRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE analysis_runs
+                SET status = 'running',
+                    input_count = ?,
+                    started_at = COALESCE(started_at, ?),
+                    updated_at = ?
+                WHERE workspace_id = ? AND id = ? AND status IN ('queued', 'running')
+                """,
+                (input_count, now, now, workspace_id, analysis_run_id),
+            )
+            if result.rowcount != 1:
+                raise KeyError(analysis_run_id)
+            row = conn.execute(
+                "SELECT * FROM analysis_runs WHERE id = ?", (analysis_run_id,)
+            ).fetchone()
+        return _analysis_run(row)
+
+    def finish(
+        self,
+        workspace_id: str,
+        analysis_run_id: str,
+        *,
+        status: str,
+        analyzed_count: int,
+        failed_count: int,
+        eligible_for_trend: bool,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> AnalysisRunRecord:
+        if status not in {"completed", "partial", "failed", "cancelled"}:
+            raise ValueError("unsupported analysis run finish status")
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE analysis_runs
+                SET status = ?,
+                    analyzed_count = ?,
+                    failed_count = ?,
+                    eligible_for_trend = ?,
+                    error_code = ?,
+                    error_message = ?,
+                    completed_at = ?,
+                    updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    status,
+                    analyzed_count,
+                    failed_count,
+                    1 if eligible_for_trend else 0,
+                    error_code,
+                    error_message,
+                    now,
+                    now,
+                    workspace_id,
+                    analysis_run_id,
+                ),
+            )
+            if result.rowcount != 1:
+                raise KeyError(analysis_run_id)
+            row = conn.execute(
+                "SELECT * FROM analysis_runs WHERE id = ?", (analysis_run_id,)
+            ).fetchone()
+        return _analysis_run(row)
+
+
+class CommentInsightRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def create(
+        self,
+        *,
+        workspace_id: str,
+        analysis_run_id: str,
+        comment_id: str,
+        demand_type: str,
+        intent_score: int,
+        is_real_demand: bool,
+        confidence: float,
+        evidence_spans: list[str],
+        rationale: str,
+        intent_labels: list[str],
+        risk_labels: list[str],
+        model_ref: str,
+    ) -> CommentInsightRecord:
+        record_id = _id("insight")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO comment_insights(
+                    id, workspace_id, analysis_run_id, comment_id, demand_type,
+                    intent_score, is_real_demand, confidence, evidence_spans_json,
+                    rationale, intent_labels_json, risk_labels_json, model_ref,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    analysis_run_id,
+                    comment_id,
+                    demand_type,
+                    intent_score,
+                    1 if is_real_demand else 0,
+                    confidence,
+                    _json(evidence_spans),
+                    rationale,
+                    _json(intent_labels),
+                    _json(risk_labels),
+                    model_ref,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM comment_insights WHERE id = ?", (record_id,)
+            ).fetchone()
+        return _comment_insight(row)
+
+    def get(self, workspace_id: str, insight_id: str) -> CommentInsightRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM comment_insights WHERE workspace_id = ? AND id = ?",
+                (workspace_id, insight_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(insight_id)
+        return _comment_insight(row)
+
+    def get_for_run_comment(
+        self, workspace_id: str, analysis_run_id: str, comment_id: str
+    ) -> CommentInsightRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM comment_insights
+                WHERE workspace_id = ? AND analysis_run_id = ? AND comment_id = ?
+                """,
+                (workspace_id, analysis_run_id, comment_id),
+            ).fetchone()
+        return _comment_insight(row) if row is not None else None
+
+    def list(
+        self,
+        workspace_id: str,
+        *,
+        analysis_run_id: str | None = None,
+        collection_job_id: str | None = None,
+        demand_type: str | None = None,
+        min_confidence: float | None = None,
+        review_status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[CommentInsightRecord], int | None]:
+        clauses = ["comment_insights.workspace_id = ?"]
+        params: list[Any] = [workspace_id]
+        joins = ""
+        if analysis_run_id is not None:
+            clauses.append("comment_insights.analysis_run_id = ?")
+            params.append(analysis_run_id)
+        if collection_job_id is not None:
+            joins += """
+                JOIN analysis_runs
+                  ON analysis_runs.id = comment_insights.analysis_run_id
+                 AND analysis_runs.workspace_id = comment_insights.workspace_id
+            """
+            clauses.append("analysis_runs.collection_job_id = ?")
+            params.append(collection_job_id)
+        if demand_type is not None:
+            clauses.append("comment_insights.demand_type = ?")
+            params.append(demand_type)
+        if min_confidence is not None:
+            clauses.append("comment_insights.confidence >= ?")
+            params.append(min_confidence)
+        if review_status == "reviewed":
+            clauses.append(
+                """
+                EXISTS (
+                    SELECT 1 FROM insight_reviews
+                    WHERE insight_reviews.comment_insight_id = comment_insights.id
+                )
+                """
+            )
+        elif review_status == "unreviewed":
+            clauses.append(
+                """
+                NOT EXISTS (
+                    SELECT 1 FROM insight_reviews
+                    WHERE insight_reviews.comment_insight_id = comment_insights.id
+                )
+                """
+            )
+        params.extend([limit + 1, offset])
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT comment_insights.*
+                FROM comment_insights
+                {joins}
+                WHERE {" AND ".join(clauses)}
+                ORDER BY comment_insights.intent_score DESC,
+                         comment_insights.created_at DESC,
+                         comment_insights.id DESC
+                LIMIT ? OFFSET ?
+                """,
+                params,
+            ).fetchall()
+        has_more = len(rows) > limit
+        items = [_comment_insight(row) for row in rows[:limit]]
+        return items, offset + limit if has_more else None
+
+
+class InsightReviewRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def append(
+        self,
+        *,
+        workspace_id: str,
+        comment_insight_id: str,
+        reviewer: str,
+        previous: dict[str, Any],
+        next_value: dict[str, Any],
+        note: str = "",
+    ) -> InsightReviewRecord:
+        record_id = _id("review")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO insight_reviews(
+                    id, workspace_id, comment_insight_id, reviewer,
+                    previous_json, next_json, note, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    comment_insight_id,
+                    reviewer,
+                    _json(previous),
+                    _json(next_value),
+                    note,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM insight_reviews WHERE id = ?", (record_id,)
+            ).fetchone()
+        return _insight_review(row)
+
+    def list_for_insight(
+        self, workspace_id: str, comment_insight_id: str
+    ) -> list[InsightReviewRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM insight_reviews
+                WHERE workspace_id = ? AND comment_insight_id = ?
+                ORDER BY created_at DESC, id DESC
+                """,
+                (workspace_id, comment_insight_id),
+            ).fetchall()
+        return [_insight_review(row) for row in rows]
+
+    def latest_for_insight(
+        self, workspace_id: str, comment_insight_id: str
+    ) -> InsightReviewRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM insight_reviews
+                WHERE workspace_id = ? AND comment_insight_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (workspace_id, comment_insight_id),
+            ).fetchone()
+        return _insight_review(row) if row is not None else None
+

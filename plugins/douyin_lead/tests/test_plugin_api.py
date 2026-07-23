@@ -866,3 +866,75 @@ def test_draft_review_revision_and_rejection_are_content_only(
     assert rejected.json()["status"] == "rejected"
     with service.database.connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM reply_actions").fetchone()[0] == 0
+
+
+def test_analysis_run_api_creates_insights_and_reviews(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    created = client.post("/api/plugins/douyin-lead/jobs", json=_job_payload()).json()
+    database = DouyinLeadDatabase(
+        Path(os.environ["HERMES_HOME"]) / "douyin-lead" / "douyin_lead.db"
+    )
+    jobs = CollectionJobRepository(database)
+    jobs.transition(created["id"], expected="draft", target="queued")
+    jobs.transition(created["id"], expected="queued", target="running")
+    ingestion = IngestionService(
+        database,
+        RawEvidenceStore(Path(os.environ["HERMES_HOME"]) / "douyin-lead" / "raw"),
+    )
+    ingestion.ingest(
+        job_id=created["id"],
+        workspace_id="local-default",
+        records=[
+            RawContentItem(
+                platform_item_id="api-analysis-work-1",
+                url="https://www.douyin.com/video/api-analysis-work-1",
+                author_id="creator-1",
+                author_label="作者",
+                title="木门选择",
+                published_at=1752796800,
+                source_keyword="木门 装修",
+            ),
+            RawComment(
+                platform_comment_id="api-analysis-comment-1",
+                platform_item_id="api-analysis-work-1",
+                author_id="viewer-1",
+                author_label="求购用户",
+                text="预算三万元，想买一个，求推荐",
+                published_at=1752796810,
+                parent_comment_id=None,
+            ),
+        ],
+        cursor="records:2",
+    )
+    jobs.transition(created["id"], expected="running", target="completed")
+
+    run_response = client.post(
+        "/api/plugins/douyin-lead/analysis-runs",
+        json={"collectionJobId": created["id"], "triggerKind": "manual"},
+    )
+    assert run_response.status_code == 201
+    run = run_response.json()
+    assert run["status"] in {"completed", "partial"}
+    assert run["analyzedCount"] >= 1
+
+    insights = client.get(
+        "/api/plugins/douyin-lead/comment-insights",
+        params={"collectionJobId": created["id"]},
+    )
+    assert insights.status_code == 200
+    items = insights.json()["items"]
+    assert len(items) >= 1
+    insight_id = items[0]["id"]
+
+    detail = client.get(f"/api/plugins/douyin-lead/comment-insights/{insight_id}")
+    assert detail.status_code == 200
+    assert "cookie" not in detail.text.lower()
+
+    reviewed = client.post(
+        f"/api/plugins/douyin-lead/comment-insights/{insight_id}/reviews",
+        json={"isRealDemand": True, "note": "人工确认"},
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["effectiveInsight"]["isRealDemand"] is True
+    assert reviewed.json()["aiInsight"]["id"] == insight_id

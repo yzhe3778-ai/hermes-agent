@@ -45,6 +45,8 @@ describe('douyin lead error contracts', () => {
     expect(isDouyinLeadErrorCode('COLLECTOR_RECOVERY_REQUIRED')).toBe(true)
     expect(isDouyinLeadErrorCode('LIVE_ROOM_NOT_READY')).toBe(true)
     expect(isDouyinLeadErrorCode('ACTION_ALREADY_DISPATCHED')).toBe(true)
+    expect(isDouyinLeadErrorCode('ANALYSIS_INCOMPLETE')).toBe(true)
+    expect(isDouyinLeadErrorCode('ANALYSIS_VERSION_MISMATCH')).toBe(true)
     expect(isDouyinLeadErrorCode('APPROVAL_REQUIRED')).toBe(true)
     expect(isDouyinLeadErrorCode('some upstream message')).toBe(false)
   })

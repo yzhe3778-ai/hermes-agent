@@ -28,6 +28,12 @@ const exportJobResults = vi.fn()
 const listLeads = vi.fn()
 const updateLeadStatus = vi.fn()
 const analyzeJob = vi.fn()
+const listAnalysisRuns = vi.fn()
+const createAnalysisRun = vi.fn()
+const listCommentInsights = vi.fn()
+const getCommentInsight = vi.fn()
+const reviewCommentInsight = vi.fn()
+const batchReviewCommentInsights = vi.fn()
 const getLead = vi.fn()
 const listReplyActions = vi.fn()
 const getReplyAction = vi.fn()
@@ -215,6 +221,12 @@ const pendingActionResult: ReplyActionResult = {
 function renderView() {
   const client = {
     analyzeJob,
+    listAnalysisRuns,
+    createAnalysisRun,
+    listCommentInsights,
+    getCommentInsight,
+    reviewCommentInsight,
+    batchReviewCommentInsights,
     approveDraft,
     cancelJob,
     createJob,
@@ -293,6 +305,12 @@ beforeEach(() => {
   })
   stopCollectorService.mockResolvedValue(collectorService)
   openCollectorLogin.mockResolvedValue({ loginState: 'awaiting_user', message: '请扫码登录。' })
+  listCommentInsights.mockResolvedValue({ items: [], nextCursor: null })
+  getCommentInsight.mockResolvedValue(null)
+  listAnalysisRuns.mockResolvedValue({ items: [], nextCursor: null })
+  createAnalysisRun.mockResolvedValue(null)
+  reviewCommentInsight.mockResolvedValue(null)
+  batchReviewCommentInsights.mockResolvedValue([])
   listJobs.mockResolvedValue({ items: [], nextCursor: null })
   listJobResults.mockResolvedValue({ items: [], nextCursor: null })
   exportJobResults.mockResolvedValue({
@@ -333,8 +351,12 @@ describe('DouyinLeadAgentView', () => {
 
     expect((await screen.findByRole('button', { name: '任务中心' })).getAttribute('aria-current')).toBe('page')
 
+    fireEvent.click(screen.getByRole('button', { name: '评论洞察' }))
+    expect(await screen.findByRole('heading', { name: '评论洞察' })).toBeTruthy()
+    expect(screen.getByText(/页面打开不会启动采集或发送回复/)).toBeTruthy()
+    expect(window.location.search).toBe('?view=comments')
+
     const deferredPages = [
-      ['评论洞察', 'comments'],
       ['对标账号', 'benchmarks'],
       ['需求雷达', 'radar'],
       ['回复审核', 'replies'],
@@ -369,6 +391,27 @@ describe('DouyinLeadAgentView', () => {
     expect(executeReplyAction).not.toHaveBeenCalled()
   })
 
+
+  it('opens comment insights without starting collector services', async () => {
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      id: 'job-completed',
+      status: 'completed'
+    }
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+    listCommentInsights.mockResolvedValue({ items: [], nextCursor: null })
+
+    renderView()
+
+    fireEvent.click(screen.getByRole('button', { name: '评论洞察' }))
+
+    expect(await screen.findByRole('heading', { name: '评论洞察' })).toBeTruthy()
+    expect(screen.getByText(/页面打开不会启动采集或发送回复/)).toBeTruthy()
+    expect(screen.queryByText('该模块将在后续单元接入真实数据')).toBeNull()
+    expect(startCollectorService).not.toHaveBeenCalled()
+    expect(openCollectorLogin).not.toHaveBeenCalled()
+    expect(startJob).not.toHaveBeenCalled()
+  })
   it('keeps checking health while the operator browser login is not ready', () => {
     expect(resolveHealthRefetchInterval(health)).toBe(2_000)
     expect(
@@ -765,3 +808,4 @@ describe('DouyinLeadAgentView', () => {
     })
   })
 })
+

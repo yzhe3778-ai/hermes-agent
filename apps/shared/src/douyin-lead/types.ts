@@ -14,6 +14,20 @@ export type CollectionJobStatus =
   | "failed"
   | "cancelled";
 
+export type ResearchMode = "collect_and_analyze" | "collect_only";
+
+export type AnalysisRunStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "partial"
+  | "failed"
+  | "cancelled";
+
+export type AnalysisTriggerKind = "after_collection" | "manual" | "reanalysis";
+
+export type InsightReviewStatusFilter = "reviewed" | "unreviewed";
+
 export type ReplyDraftStatus =
   | "generated"
   | "needs_review"
@@ -136,6 +150,7 @@ export interface KeywordCollectionSpec {
   language: string;
   poc: boolean;
   replyTone: string;
+  researchMode?: ResearchMode;
   targetAudience: string;
   worksLimit: number;
 }
@@ -145,6 +160,7 @@ export interface VideoCommentCollectionSpec {
   language: string;
   poc: boolean;
   replyTone: string;
+  researchMode?: ResearchMode;
   targetAudience: string;
   videoUrl: string;
   worksLimit: 1;
@@ -168,6 +184,28 @@ export interface CollectionJobCounts {
   worksDuplicate: number;
 }
 
+export interface AnalysisRun {
+  analyzedCount: number;
+  collectionJobId: string;
+  comparisonKey: string;
+  completedAt: null | IsoDateTime;
+  createdAt: IsoDateTime;
+  eligibleForTrend: boolean;
+  errorCode: null | string;
+  errorMessage: null | string;
+  failedCount: number;
+  id: string;
+  inputCount: number;
+  modelRef: string;
+  promptVersion: string;
+  startedAt: null | IsoDateTime;
+  status: AnalysisRunStatus;
+  taxonomyVersion: string;
+  triggerKind: AnalysisTriggerKind;
+  updatedAt: IsoDateTime;
+  workspaceId: string;
+}
+
 export interface CollectionJob {
   counts: CollectionJobCounts;
   createdAt: IsoDateTime;
@@ -177,6 +215,7 @@ export interface CollectionJob {
   externalRunId: null | string;
   id: string;
   kind: CollectionJobKind;
+  latestAnalysisRun?: AnalysisRun | null;
   query: CollectionQuery;
   status: CollectionJobStatus;
   updatedAt: IsoDateTime;
@@ -377,4 +416,94 @@ export interface RequestReplyApprovalInput {
 export interface ReplyActionResult {
   action: ReplyAction;
   auditEvents: AuditEvent[];
+}
+
+export interface InsightJudgement {
+  confidence: number;
+  demandType: string;
+  evidenceSpans: string[];
+  intentLabels: string[];
+  intentScore: number;
+  isRealDemand: boolean;
+  rationale: string;
+  reviewNote?: string;
+  riskLabels: string[];
+}
+
+export interface CommentInsight {
+  analysisRunId: string;
+  commentId: string;
+  confidence: number;
+  createdAt: IsoDateTime;
+  demandType: string;
+  evidenceSpans: string[];
+  id: string;
+  intentLabels: string[];
+  intentScore: number;
+  isRealDemand: boolean;
+  modelRef: string;
+  rationale: string;
+  riskLabels: string[];
+  workspaceId: string;
+}
+
+export interface InsightReview {
+  commentInsightId: string;
+  createdAt: IsoDateTime;
+  id: string;
+  next: Record<string, unknown>;
+  note: string;
+  previous: Record<string, unknown>;
+  reviewer: string;
+  workspaceId: string;
+}
+
+export interface CommentInsightSummary {
+  aiInsight: CommentInsight;
+  effectiveInsight: InsightJudgement;
+  evidence: CommentEvidence;
+  id: string;
+  reviewed: boolean;
+  runId: string;
+}
+
+export interface CommentInsightDetail {
+  aiInsight: CommentInsight;
+  effectiveInsight: InsightJudgement;
+  evidence: CommentEvidence;
+  id: string;
+  lead: Lead | null;
+  reviews: InsightReview[];
+  runId: string;
+}
+
+export interface CreateAnalysisRunInput {
+  collectionJobId: string;
+  modelRef?: string;
+  promptVersion?: string;
+  taxonomyVersion?: string;
+  triggerKind?: Exclude<AnalysisTriggerKind, "after_collection">;
+}
+
+export interface ListAnalysisRunsInput {
+  collectionJobId?: string;
+  limit?: number;
+}
+
+export interface ListCommentInsightsInput extends CursorPagination {
+  analysisRunId?: string;
+  collectionJobId?: string;
+  demandType?: string;
+  minConfidence?: number;
+  reviewStatus?: InsightReviewStatusFilter;
+}
+
+export interface InsightReviewInput {
+  demandType?: string;
+  isRealDemand?: boolean;
+  note?: string;
+}
+
+export interface BatchInsightReviewInput extends InsightReviewInput {
+  insightIds: string[];
 }

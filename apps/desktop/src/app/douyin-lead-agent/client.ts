@@ -1,4 +1,6 @@
 import {
+  type AnalysisRun,
+  type BatchInsightReviewInput,
   type CollectionJob,
   type CollectionJobEvent,
   type CollectionJobExport,
@@ -6,6 +8,9 @@ import {
   type CollectionJobResultKind,
   type CollectorLoginResult,
   type CollectorServiceStatus,
+  type CommentInsightDetail,
+  type CommentInsightSummary,
+  type CreateAnalysisRunInput,
   type CreateCollectionJobInput,
   type CreateLiveSessionInput,
   type CursorPage,
@@ -16,9 +21,12 @@ import {
   type DouyinLeadErrorPayload,
   type DouyinLeadHealth,
   type GenerateDraftInput,
+  type InsightReviewInput,
   isDouyinLeadErrorCode,
   type Lead,
   type LeadDetail,
+  type ListAnalysisRunsInput,
+  type ListCommentInsightsInput,
   type ListJobsInput,
   type ListLeadsInput,
   type ListLiveEventsInput,
@@ -262,6 +270,46 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
 
   analyzeJob(jobId: string): Promise<CollectionJob> {
     return this.request(`/jobs/${resourceId(jobId)}/analyze`, 'POST')
+  }
+
+  createAnalysisRun(input: CreateAnalysisRunInput): Promise<AnalysisRun> {
+    return this.request('/analysis-runs', 'POST', input)
+  }
+
+  listAnalysisRuns(input: ListAnalysisRunsInput = {}): Promise<CursorPage<AnalysisRun>> {
+    return this.request(
+      withQuery('/analysis-runs', {
+        collectionJobId: input.collectionJobId,
+        limit: input.limit
+      })
+    )
+  }
+
+  listCommentInsights(input: ListCommentInsightsInput): Promise<CursorPage<CommentInsightSummary>> {
+    return this.request(
+      withQuery('/comment-insights', {
+        analysisRunId: input.analysisRunId,
+        collectionJobId: input.collectionJobId,
+        cursor: input.cursor,
+        demandType: input.demandType,
+        limit: input.limit,
+        minConfidence: input.minConfidence,
+        reviewStatus: input.reviewStatus
+      })
+    )
+  }
+
+  getCommentInsight(insightId: string): Promise<CommentInsightDetail> {
+    return this.request(`/comment-insights/${resourceId(insightId)}`)
+  }
+
+  reviewCommentInsight(insightId: string, input: InsightReviewInput): Promise<CommentInsightDetail> {
+    return this.request(`/comment-insights/${resourceId(insightId)}/reviews`, 'POST', input)
+  }
+
+  async batchReviewCommentInsights(input: BatchInsightReviewInput): Promise<CommentInsightDetail[]> {
+    const payload = await this.request<{ items: CommentInsightDetail[] }>('/comment-insights/reviews', 'POST', input)
+    return payload.items
   }
 
   startJob(jobId: string): Promise<CollectionJob> {

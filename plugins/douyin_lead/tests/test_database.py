@@ -7,13 +7,16 @@ from plugins.douyin_lead.storage.repositories import CollectionJobRepository
 
 
 EXPECTED_TABLES = {
+    "analysis_runs",
     "audit_events",
     "collection_events",
     "collection_job_comments",
     "collection_job_content_items",
     "collection_jobs",
+    "comment_insights",
     "comments",
     "content_items",
+    "insight_reviews",
     "leads",
     "live_events",
     "live_sessions",
@@ -60,7 +63,7 @@ def test_fresh_database_enables_safety_pragmas_and_schema(tmp_path: Path) -> Non
     assert journal_mode.lower() == "wal"
     assert foreign_keys == 1
     assert tables == EXPECTED_TABLES
-    assert versions == [1, 2, 3, 4, 5, 6, 7]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
     assert "author_label" in content_columns
     assert "author_label" in comment_columns
     assert {
@@ -94,7 +97,7 @@ def test_database_initialization_is_idempotent(tmp_path: Path) -> None:
             "SELECT COUNT(*) FROM schema_migrations"
         ).fetchone()[0]
 
-    assert migration_count == 7
+    assert migration_count == 8
 
 
 def test_existing_version_one_database_is_upgraded_without_data_loss(
@@ -172,7 +175,7 @@ def test_existing_version_one_database_is_upgraded_without_data_loss(
     assert existing == "job_existing"
     assert content_links == 1
     assert comment_links == 1
-    assert versions == [1, 2, 3, 4, 5, 6, 7]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
 
 
 def test_collection_jobs_accept_video_comment_kind(tmp_path: Path) -> None:
@@ -263,4 +266,4 @@ def test_existing_version_six_database_expands_collection_job_kind_check(
 
     assert existing == "keyword_search"
     assert created.kind == "video_comments"
-    assert versions == [1, 2, 3, 4, 5, 6, 7]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8]

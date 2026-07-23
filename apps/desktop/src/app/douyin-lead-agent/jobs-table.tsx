@@ -19,12 +19,42 @@ interface JobsTableProps {
   selectedJobId: string | null
 }
 
+export function analysisCoverageLabel(job: CollectionJob): string | null {
+  const run = job.latestAnalysisRun
+  if (!run) {
+    if (job.status === 'completed' && (job.query.researchMode || 'collect_and_analyze') === 'collect_only') {
+      return '已采集，待分析'
+    }
+    return null
+  }
+  if (run.status === 'running' || run.status === 'queued') {
+    return `分析中 ${run.analyzedCount}/${run.inputCount || '?'}`
+  }
+  if (run.status === 'partial') {
+    return `部分分析 ${run.analyzedCount}/${run.inputCount}`
+  }
+  if (run.status === 'completed') {
+    return `分析完成 ${run.analyzedCount}/${run.inputCount}`
+  }
+  if (run.status === 'failed') {
+    return '分析失败'
+  }
+  return run.status
+}
+
 function jobState(job: CollectionJob): { label: string; variant: 'default' | 'destructive' | 'muted' | 'warn' } {
   if (job.status === 'failed' && job.errorCode === 'COLLECTOR_EMPTY_RESULT') {
     return { label: '采集完成但无数据', variant: 'warn' }
   }
 
   if (job.status === 'completed') {
+    const coverage = analysisCoverageLabel(job)
+    if (coverage) {
+      return {
+        label: coverage,
+        variant: coverage.startsWith('分析完成') ? 'default' : 'warn'
+      }
+    }
     return job.counts.leadsCreated > 0
       ? { label: '线索评分已完成', variant: 'default' }
       : { label: '采集已完成，待评分', variant: 'warn' }
