@@ -9,6 +9,7 @@ import {
 } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { BrowserRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DouyinLeadAgentView, resolveHealthRefetchInterval } from './index'
@@ -245,14 +246,16 @@ function renderView() {
   })
 
   return render(
-    <QueryClientProvider client={queryClient}>
-      <DouyinLeadAgentView
-        client={client}
-        cwd="/workspaces/hermes"
-        ensureProfile={ensureProfile}
-        onLaunchAgent={onLaunchAgent}
-      />
-    </QueryClientProvider>
+    <BrowserRouter>
+      <QueryClientProvider client={queryClient}>
+        <DouyinLeadAgentView
+          client={client}
+          cwd="/workspaces/hermes"
+          ensureProfile={ensureProfile}
+          onLaunchAgent={onLaunchAgent}
+        />
+      </QueryClientProvider>
+    </BrowserRouter>
   )
 }
 
@@ -264,6 +267,7 @@ function expectReadiness(label: string, value: string) {
 }
 
 beforeEach(() => {
+  window.history.replaceState({}, '', '/douyin-lead-agent')
   getHealth.mockResolvedValue(health)
   getConfig.mockResolvedValue(config)
   getCollectorService.mockResolvedValue(collectorService)
@@ -318,6 +322,47 @@ afterEach(() => {
 })
 
 describe('DouyinLeadAgentView', () => {
+  it('provides six URL-backed workspace pages and labels unfinished modules honestly', async () => {
+    renderView()
+
+    expect((await screen.findByRole('button', { name: '任务中心' })).getAttribute('aria-current')).toBe('page')
+
+    const deferredPages = [
+      ['评论洞察', 'comments'],
+      ['对标账号', 'benchmarks'],
+      ['需求雷达', 'radar'],
+      ['回复审核', 'replies'],
+      ['报告导出', 'reports']
+    ] as const
+
+    for (const [label, view] of deferredPages) {
+      fireEvent.click(screen.getByRole('button', { name: label }))
+      expect(await screen.findByRole('heading', { name: label })).toBeTruthy()
+      expect(screen.getByText('该模块将在后续单元接入真实数据')).toBeTruthy()
+      expect(window.location.search).toBe(`?view=${view}`)
+    }
+  })
+
+  it('opens a deferred page without provisioning a profile or reading business data', async () => {
+    window.history.replaceState({}, '', '/douyin-lead-agent?view=radar')
+
+    renderView()
+
+    expect(await screen.findByRole('heading', { name: '需求雷达' })).toBeTruthy()
+    expect(screen.getByText('该模块将在后续单元接入真实数据')).toBeTruthy()
+    expect(ensureProfile).not.toHaveBeenCalled()
+    expect(getHealth).not.toHaveBeenCalled()
+    expect(getConfig).not.toHaveBeenCalled()
+    expect(listJobs).not.toHaveBeenCalled()
+    expect(listLeads).not.toHaveBeenCalled()
+    expect(listReplyActions).not.toHaveBeenCalled()
+    expect(startCollectorService).not.toHaveBeenCalled()
+    expect(openCollectorLogin).not.toHaveBeenCalled()
+    expect(startJob).not.toHaveBeenCalled()
+    expect(createLiveSession).not.toHaveBeenCalled()
+    expect(executeReplyAction).not.toHaveBeenCalled()
+  })
+
   it('keeps checking health while the operator browser login is not ready', () => {
     expect(resolveHealthRefetchInterval(health)).toBe(2_000)
     expect(
@@ -353,17 +398,18 @@ describe('DouyinLeadAgentView', () => {
     expectReadiness('使用范围', '仅 POC')
     expect(screen.getByText(/最多 3 个作品，每个作品 20 条评论/)).toBeTruthy()
     expect(screen.getByText('还没有采集任务')).toBeTruthy()
-    expect(screen.getByText('还没有候选线索')).toBeTruthy()
     expect(screen.getAllByText('未连接').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText('操作浏览器未连接')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '开始只读监听' })).toBeTruthy()
-    expect(screen.getByText('没有待审核回复')).toBeTruthy()
+    expect(screen.getByText('采集服务状态')).toBeTruthy()
+    expect(screen.getByText('采集账号登录状态')).toBeTruthy()
+    expect(screen.getByText('操作浏览器状态')).toBeTruthy()
+    expect(screen.getByText('采集任务状态')).toBeTruthy()
+    expect(screen.getByText(/采集完成不等于线索\/分析完成/)).toBeTruthy()
 
     expect(getHealth).toHaveBeenCalledTimes(1)
     expect(getConfig).toHaveBeenCalledTimes(1)
     expect(listJobs).toHaveBeenCalledWith({ limit: 20 })
-    expect(listLeads).toHaveBeenCalledWith({ limit: 50 })
-    expect(listReplyActions).toHaveBeenCalledWith({ limit: 50 })
+    expect(listLeads).not.toHaveBeenCalled()
+    expect(listReplyActions).not.toHaveBeenCalled()
     expect(startJob).not.toHaveBeenCalled()
     expect(getCollectorService).not.toHaveBeenCalled()
     expect(startCollectorService).not.toHaveBeenCalled()
@@ -389,8 +435,7 @@ describe('DouyinLeadAgentView', () => {
 
     renderView()
 
-    expect(await screen.findByText('服务已就绪')).toBeTruthy()
-    expect(screen.getByText('当前空闲')).toBeTruthy()
+    expect((await screen.findAllByText('已就绪 / 当前空闲')).length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('外部运行')).toBeTruthy()
   })
 
@@ -407,7 +452,7 @@ describe('DouyinLeadAgentView', () => {
 
     renderView()
 
-    expect(await screen.findByText('登录已保存')).toBeTruthy()
+    expect((await screen.findAllByText('登录已保存 / 待任务验证')).length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText(/关闭并重新打开后会继续复用/)).toBeTruthy()
     expect(screen.getByText(/当前凭据有效期参考/)).toBeTruthy()
   })
@@ -449,6 +494,28 @@ describe('DouyinLeadAgentView', () => {
     expect(screen.getByText(/完全退出 Google Chrome for Testing/)).toBeTruthy()
     expect(screen.getByRole('button', { name: '我已退出，重新检查' })).toBeTruthy()
     expect(screen.queryByText('工作台数据加载失败')).toBeNull()
+  })
+
+  it('renders an empty-result failure as completed without data and reveals the reason on demand', async () => {
+    const emptyResultJob: CollectionJob = {
+      ...createdJob,
+      errorCode: 'COLLECTOR_EMPTY_RESULT',
+      errorMessage: 'MediaCrawler 未返回可导入的公开作品或评论，请检查关键词、登录态或平台页面。',
+      id: 'job-empty-result',
+      status: 'failed'
+    }
+
+    listJobs.mockResolvedValueOnce({ items: [emptyResultJob], nextCursor: null })
+
+    renderView()
+
+    expect(await screen.findByText('采集完成但无数据')).toBeTruthy()
+    expect(screen.queryByText('采集失败')).toBeNull()
+    expect(screen.queryByText(emptyResultJob.errorMessage as string)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '查看原因' }))
+
+    expect(screen.getByText(emptyResultJob.errorMessage as string)).toBeTruthy()
   })
 
   it('starts the sidecar and opens the collection login only after explicit clicks', async () => {
@@ -539,7 +606,7 @@ describe('DouyinLeadAgentView', () => {
       query: expect.objectContaining({ commentsPerWork: 20, poc: true, worksLimit: 3 })
     })
     await waitFor(() => expect(listJobs.mock.calls.length).toBeGreaterThan(1))
-    expect(listLeads.mock.calls.length).toBeGreaterThan(1)
+    expect(listLeads).not.toHaveBeenCalled()
     expect(startJob).not.toHaveBeenCalled()
   })
 
@@ -607,84 +674,5 @@ describe('DouyinLeadAgentView', () => {
       cursor: 'comment-1',
       limit: 500
     })
-  })
-
-  it('approves reply content without creating or executing an external action', async () => {
-    listLeads.mockResolvedValue({ items: [leadDetail.lead], nextCursor: null })
-    getLead.mockResolvedValue(leadDetail)
-
-    renderView()
-
-    fireEvent.click(await screen.findByRole('button', { name: '批准文案' }))
-
-    await waitFor(() => expect(approveDraft).toHaveBeenCalledWith('draft-1'))
-    await waitFor(() => expect(listLeads.mock.calls.length).toBeGreaterThan(1))
-    expect(startJob).not.toHaveBeenCalled()
-    expect(createJob).not.toHaveBeenCalled()
-  })
-
-  it('wires action creation and external approval as two separate mutations', async () => {
-    const approvedLead = {
-      ...leadDetail,
-      drafts: [{ ...leadDetail.drafts[0], status: 'approved' as const }]
-    }
-
-    listLeads.mockResolvedValue({ items: [approvedLead.lead], nextCursor: null })
-    getLead.mockResolvedValue(approvedLead)
-    prepareReplyAction.mockResolvedValue(pendingActionResult.action)
-
-    const first = renderView()
-    fireEvent.click(await screen.findByRole('button', { name: '创建外部回复动作' }))
-    await waitFor(() => expect(prepareReplyAction).toHaveBeenCalledWith('draft-1'))
-    expect(requestReplyApproval).not.toHaveBeenCalled()
-    expect(executeReplyAction).not.toHaveBeenCalled()
-    first.unmount()
-
-    listReplyActions.mockResolvedValue({ items: [pendingActionResult.action], nextCursor: null })
-    getReplyAction.mockResolvedValue(pendingActionResult)
-    requestReplyApproval.mockResolvedValue({
-      ...pendingActionResult.action,
-      approvalExpiresAt: '2099-07-18T08:12:00Z',
-      approvalId: 'approval-1',
-      status: 'approved'
-    })
-
-    renderView()
-    fireEvent.click(await screen.findByRole('button', { name: '批准本次外部回复（5 分钟）' }))
-    await waitFor(() => expect(requestReplyApproval).toHaveBeenCalledWith('action-1', { expiresInSeconds: 300 }))
-    expect(executeReplyAction).not.toHaveBeenCalled()
-  })
-
-  it('routes ambiguous post-dispatch states only to read-only verification', async () => {
-    const approvedLead = {
-      ...leadDetail,
-      drafts: [{ ...leadDetail.drafts[0], status: 'approved' as const }]
-    }
-
-    const unknownResult: ReplyActionResult = {
-      ...pendingActionResult,
-      action: { ...pendingActionResult.action, status: 'unknown' }
-    }
-
-    listLeads.mockResolvedValue({ items: [approvedLead.lead], nextCursor: null })
-    getLead.mockResolvedValue(approvedLead)
-    listReplyActions.mockResolvedValue({ items: [unknownResult.action], nextCursor: null })
-    getReplyAction.mockResolvedValue(unknownResult)
-    getHealth.mockResolvedValue({
-      ...health,
-      checks: {
-        ...health.checks,
-        operatorBrowser: { code: 'OPERATOR_BROWSER_READY', message: '内置浏览器已连接。', state: 'ready' }
-      }
-    })
-    verifyReplyAction.mockResolvedValue(unknownResult)
-
-    renderView()
-    expect(await screen.findByRole('button', { name: '只核验，不重发' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '核对目标并发送一次' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '只核验，不重发' }))
-
-    await waitFor(() => expect(verifyReplyAction).toHaveBeenCalledWith('action-1'))
-    expect(executeReplyAction).not.toHaveBeenCalled()
   })
 })

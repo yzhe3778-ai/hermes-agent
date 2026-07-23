@@ -1,4 +1,5 @@
 import type { CollectionJob } from '@hermes/shared'
+import { useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,6 +20,10 @@ interface JobsTableProps {
 }
 
 function jobState(job: CollectionJob): { label: string; variant: 'default' | 'destructive' | 'muted' | 'warn' } {
+  if (job.status === 'failed' && job.errorCode === 'COLLECTOR_EMPTY_RESULT') {
+    return { label: '采集完成但无数据', variant: 'warn' }
+  }
+
   if (job.status === 'completed') {
     return job.counts.leadsCreated > 0
       ? { label: '线索评分已完成', variant: 'default' }
@@ -48,6 +53,23 @@ export function collectionJobLabel(job: CollectionJob): string {
   }
 
   return job.query.keywords.join('、')
+}
+
+function EmptyResultReason({ job }: { job: CollectionJob }) {
+  const [expanded, setExpanded] = useState(false)
+
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+      <Button onClick={() => setExpanded(value => !value)} size="inline" variant="textStrong">
+        {expanded ? '收起原因' : '查看原因'}
+      </Button>
+      {expanded && (
+        <p className="basis-full leading-5 text-(--ui-text-secondary)">
+          {job.errorMessage || '采集器没有返回可导入的公开作品或评论，请检查关键词、登录态或平台页面后再决定是否重试。'}
+        </p>
+      )}
+    </div>
+  )
 }
 
 function JobActions({
@@ -128,6 +150,7 @@ export function JobsTable({
         <div className="grid gap-px bg-(--ui-stroke-tertiary)">
           {jobs.map(job => {
             const state = jobState(job)
+            const emptyResult = job.status === 'failed' && job.errorCode === 'COLLECTOR_EMPTY_RESULT'
             const maximumComments = job.query.worksLimit * job.query.commentsPerWork
             const collectedWorks = job.counts.worksAccepted + job.counts.worksDuplicate
             const collectedComments = job.counts.commentsAccepted + job.counts.commentsDuplicate
@@ -146,7 +169,11 @@ export function JobsTable({
                     作品 {collectedWorks}/{job.query.worksLimit}，评论 {collectedComments}/{maximumComments}，候选线索{' '}
                     {job.counts.leadsCreated}
                   </p>
-                  {job.errorMessage && <p className="mt-1 text-xs text-destructive">{job.errorMessage}</p>}
+                  {emptyResult ? (
+                    <EmptyResultReason job={job} />
+                  ) : (
+                    job.errorMessage && <p className="mt-1 text-xs text-destructive">{job.errorMessage}</p>
+                  )}
                 </div>
                 <span className="font-mono text-[0.68rem] text-(--ui-text-tertiary)">
                   {job.updatedAt.replace('T', ' ').slice(0, 16)}
