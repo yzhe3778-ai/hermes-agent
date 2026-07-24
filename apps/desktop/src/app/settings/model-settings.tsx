@@ -19,8 +19,8 @@ import {
   getHermesConfigRecord,
   getMoaModels,
   getRecommendedDefaultModel,
-  saveHermesConfig,
   saveCustomProvider,
+  saveHermesConfig,
   saveMoaModels,
   setEnvVar,
   setModelAssignment,
@@ -163,9 +163,11 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
   const [customName, setCustomName] = useState('')
   const [customUrl, setCustomUrl] = useState('')
   const [customKey, setCustomKey] = useState('')
+
   const [customMode, setCustomMode] = useState<'anthropic_messages' | 'chat_completions' | 'codex_responses'>(
     'chat_completions'
   )
+
   const [customModels, setCustomModels] = useState<string[]>([])
   const [customModel, setCustomModel] = useState('')
   const [customScope, setCustomScope] = useState<'all' | 'current'>('current')
@@ -440,6 +442,7 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
   const testCustomProvider = useCallback(async () => {
     if (!customUrl.trim() || !customKey.trim()) {
       setCustomError(m.connectionFailed)
+
       return
     }
 
@@ -449,10 +452,13 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
 
     try {
       const result = await validateProviderCredential('OPENAI_BASE_URL', customUrl.trim(), customKey.trim())
+
       if (!result.reachable || !result.ok) {
         setCustomError(result.message || m.connectionFailed)
+
         return
       }
+
       const discovered = [...new Set(result.models ?? [])].sort((a, b) => a.localeCompare(b))
       setCustomModels(discovered)
       setCustomModel(prev => prev || discovered[0] || '')
@@ -467,6 +473,7 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
   const saveThirdPartyProvider = useCallback(async () => {
     if (!customName.trim() || !customUrl.trim() || !customKey.trim() || !customModel.trim()) {
       setCustomError(m.connectionFailed)
+
       return
     }
 
@@ -482,6 +489,7 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
         model: customModel.trim(),
         apply_to: customScope
       })
+
       setCustomStatus(m.providerSaved(result.profiles.length))
       setMainModel({ provider: result.provider, model: result.model })
       onMainModelChanged?.(result.provider, result.model)
@@ -1003,6 +1011,7 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
                   ...moa,
                   default_preset: selectedMoaPreset || moa.default_preset
                 }
+
                 void saveMoa(next)
               }}
               size="sm"
@@ -1020,12 +1029,14 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
                 const presets = { ...moa.presets }
                 delete presets[selectedMoaPreset]
                 const fallback = Object.keys(presets)[0]
+
                 const next: MoaConfigResponse = {
                   ...moa,
                   presets,
                   default_preset: moa.default_preset === selectedMoaPreset ? fallback : moa.default_preset,
                   active_preset: moa.active_preset === selectedMoaPreset ? '' : moa.active_preset
                 }
+
                 setSelectedMoaPreset(Object.keys(moa.presets).find(name => name !== selectedMoaPreset) || '')
                 void saveMoa(next)
               }}
@@ -1044,6 +1055,7 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
               disabled={!newMoaPresetName.trim() || !!moa.presets[newMoaPresetName.trim()] || applying}
               onClick={() => {
                 const name = newMoaPresetName.trim()
+
                 const next: MoaConfigResponse = {
                   ...moa,
                   presets: {
@@ -1051,6 +1063,7 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
                     [name]: { ...currentMoaPreset, reference_models: [...currentMoaPreset.reference_models] }
                   }
                 }
+
                 setSelectedMoaPreset(name)
                 setNewMoaPresetName('')
                 void saveMoa(next)
