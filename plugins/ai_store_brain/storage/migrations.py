@@ -512,6 +512,55 @@ ALTER TABLE patrol_runs ADD COLUMN cost_fen INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE patrol_runs ADD COLUMN error_message TEXT;
 """
 
+MIGRATION_15 = """
+ALTER TABLE generated_asset_tasks RENAME TO generated_asset_tasks_v14;
+DROP INDEX generated_asset_tasks_plan_idx;
+
+CREATE TABLE generated_asset_tasks (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    plan_id TEXT NOT NULL REFERENCES optimization_plans(id) ON DELETE RESTRICT,
+    provider TEXT NOT NULL CHECK(provider IN ('dreamina_cli', 'yunwu')),
+    model_ref TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    aspect_ratio TEXT NOT NULL,
+    generate_count INTEGER NOT NULL CHECK(generate_count BETWEEN 1 AND 10),
+    status TEXT NOT NULL CHECK(status IN ('queued', 'submitted', 'running', 'succeeded', 'failed', 'cancelled')),
+    submit_id TEXT,
+    output_asset_ids_json TEXT NOT NULL,
+    cost_fen INTEGER,
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    reference_asset_ids_json TEXT NOT NULL DEFAULT '[]',
+    output_assets_json TEXT NOT NULL DEFAULT '[]',
+    credit_balance_before INTEGER,
+    credit_balance_after INTEGER,
+    credits_consumed INTEGER,
+    UNIQUE(workspace_id, submit_id)
+);
+
+INSERT INTO generated_asset_tasks(
+    id, workspace_id, plan_id, provider, model_ref, prompt, aspect_ratio,
+    generate_count, status, submit_id, output_asset_ids_json, cost_fen,
+    error_code, error_message, created_at, completed_at,
+    reference_asset_ids_json, output_assets_json, credit_balance_before,
+    credit_balance_after, credits_consumed
+)
+SELECT
+    id, workspace_id, plan_id, provider, model_ref, prompt, aspect_ratio,
+    generate_count, status, submit_id, output_asset_ids_json, cost_fen,
+    error_code, error_message, created_at, completed_at,
+    reference_asset_ids_json, output_assets_json, credit_balance_before,
+    credit_balance_after, credits_consumed
+FROM generated_asset_tasks_v14;
+
+DROP TABLE generated_asset_tasks_v14;
+CREATE INDEX generated_asset_tasks_plan_idx
+ON generated_asset_tasks(workspace_id, plan_id, created_at DESC);
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -527,6 +576,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (12, MIGRATION_12),
     (13, MIGRATION_13),
     (14, MIGRATION_14),
+    (15, MIGRATION_15),
 )
 
 

@@ -305,15 +305,15 @@ export class DesktopStoreBrainClient implements StoreBrainM0Client {
   }
 
   createAssetTask(input: CreateGeneratedAssetTaskInput): Promise<GeneratedAssetTask> {
-    return this.request('/assets/dreamina', 'POST', input)
+    return this.request('/assets/generated', 'POST', input)
   }
 
   getAssetTask(taskId: EntityId): Promise<GeneratedAssetTask> {
-    return this.request(`/assets/dreamina/${resourceId(taskId)}`)
+    return this.request(`/assets/generated/${resourceId(taskId)}`)
   }
 
   getAssetOutput(taskId: EntityId, assetId: EntityId): Promise<GeneratedAssetOutputContent> {
-    return this.request(`/assets/dreamina/${resourceId(taskId)}/outputs/${resourceId(assetId)}`)
+    return this.request(`/assets/generated/${resourceId(taskId)}/outputs/${resourceId(assetId)}`)
   }
 
   importOwnedAsset(input: ImportOwnedAssetInput): Promise<OwnedAsset> {

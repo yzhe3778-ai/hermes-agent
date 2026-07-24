@@ -295,6 +295,18 @@ class CreateGeneratedAssetTaskRequest(ApiModel):
     reference_asset_ids: list[str] = Field(default_factory=list, max_length=10)
 
 
+class CreateImageProviderTaskRequest(ApiModel):
+    aspect_ratio: Literal["1:1"] = "1:1"
+    confirmed: bool
+    count: int = Field(default=1, ge=1, le=4)
+    model_ref: Literal["gemini-3.1-flash-lite-image"] = (
+        "gemini-3.1-flash-lite-image"
+    )
+    plan_id: str = Field(min_length=1, max_length=200)
+    prompt: str = Field(min_length=1, max_length=4_000)
+    reference_asset_ids: list[str] = Field(default_factory=list, max_length=4)
+
+
 class ImportOwnedAssetRequest(ApiModel):
     content_base64: str = Field(min_length=4, max_length=12_000_000)
     mime_type: Literal["image/jpeg", "image/png", "image/webp"]
@@ -771,6 +783,26 @@ def create_generated_asset_task(
         return _problem(error)
 
 
+@router.post("/assets/generated", status_code=201)
+def create_image_provider_task(
+    payload: CreateImageProviderTaskRequest, request: Request
+):
+    try:
+        return _service().create_generated_asset_task(
+            _workspace_id(request),
+            plan_id=payload.plan_id,
+            prompt=payload.prompt,
+            model_ref=payload.model_ref,
+            aspect_ratio=payload.aspect_ratio,
+            count=payload.count,
+            credit_confirmed=payload.confirmed,
+            reference_asset_ids=payload.reference_asset_ids,
+            provider="yunwu",
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
 @router.get("/assets/dreamina/{task_id}")
 def get_generated_asset_task(task_id: str, request: Request):
     try:
@@ -779,8 +811,26 @@ def get_generated_asset_task(task_id: str, request: Request):
         return _problem(error)
 
 
+@router.get("/assets/generated/{task_id}")
+def get_image_provider_task(task_id: str, request: Request):
+    try:
+        return _service().get_generated_asset_task(_workspace_id(request), task_id)
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
 @router.get("/assets/dreamina/{task_id}/outputs/{asset_id}")
 def get_generated_asset_output(task_id: str, asset_id: str, request: Request):
+    try:
+        return _service().get_generated_asset_output(
+            _workspace_id(request), task_id, asset_id
+        )
+    except StoreBrainServiceError as error:
+        return _problem(error)
+
+
+@router.get("/assets/generated/{task_id}/outputs/{asset_id}")
+def get_image_provider_output(task_id: str, asset_id: str, request: Request):
     try:
         return _service().get_generated_asset_output(
             _workspace_id(request), task_id, asset_id

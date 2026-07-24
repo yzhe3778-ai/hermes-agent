@@ -69,8 +69,8 @@ describe('DesktopStoreBrainClient', () => {
     await client.createAssetTask({
       aspectRatio: '1:1',
       count: 1,
-      creditConfirmed: true,
-      modelRef: '5.0',
+      confirmed: true,
+      modelRef: 'gemini-3.1-flash-lite-image',
       planId: 'plan/a?',
       prompt: '本店下午茶封面',
       referenceAssetIds: []
@@ -141,7 +141,7 @@ describe('DesktopStoreBrainClient', () => {
       profile: 'ai-store-brain'
     })
     expect(requests).toContainEqual({
-      path: '/api/plugins/ai-store-brain/assets/dreamina/asset%2Fa%3F/outputs/output%2Fa%3F',
+      path: '/api/plugins/ai-store-brain/assets/generated/asset%2Fa%3F/outputs/output%2Fa%3F',
       profile: 'ai-store-brain'
     })
     expect(requests.find(request => request.path.includes('/products?'))?.path).toBe(

@@ -20,6 +20,12 @@ from plugins.ai_store_brain.adapters.dreamina import (
     DreaminaAdapterError,
     DreaminaCliAdapter,
 )
+from plugins.ai_store_brain.adapters.image_provider import (
+    ImageGenerationResult,
+    ImageProvider,
+    ImageProviderError,
+)
+from plugins.ai_store_brain.adapters.yunwu import YunwuImageProvider
 from plugins.ai_store_brain.adapters.cron import HermesCronAdapter
 from plugins.ai_store_brain.domain.diagnostics import diagnose_product
 from plugins.ai_store_brain.domain.peers import (
@@ -156,11 +162,13 @@ class StoreBrainService:
         database: StoreBrainDatabase | None = None,
         *,
         dreamina: DreaminaCliAdapter | None = None,
+        image_provider: ImageProvider | None = None,
         cron: HermesCronAdapter | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.database = database or default_database()
         self.dreamina = dreamina or DreaminaCliAdapter()
+        self.image_provider = image_provider or YunwuImageProvider()
         self.cron = cron or HermesCronAdapter()
         self.clock = clock
 
@@ -178,6 +186,7 @@ class StoreBrainService:
             "connection": "degraded",
             "database": database,
             "dreamina": self.dreamina.health(),
+            "imageProvider": self.image_provider.health(),
             "overall": overall,
             "version": "0.1.0",
         }
@@ -1842,12 +1851,21 @@ class StoreBrainService:
         count: int,
         credit_confirmed: bool,
         reference_asset_ids: list[str],
+        provider: str = "dreamina_cli",
     ) -> dict[str, Any]:
         if not credit_confirmed:
             raise StoreBrainServiceError(
                 "APPROVAL_REQUIRED",
-                "提交即梦前必须明确确认本次任务会消耗积分。",
+                (
+                    "调用 Yunwu 前必须明确确认本次会发送提示词和所选本店图片。"
+                    if provider == "yunwu"
+                    else "提交即梦前必须明确确认本次任务会消耗积分。"
+                ),
                 status=409,
+            )
+        if provider not in {"dreamina_cli", "yunwu"}:
+            raise StoreBrainServiceError(
+                "CAPABILITY_NOT_ALLOWED", "图片 Provider 不受支持。", status=400
             )
         self.initialize()
         task_id = f"asset_task_{uuid.uuid4().hex}"
@@ -1914,12 +1932,13 @@ class StoreBrainService:
                     id, workspace_id, plan_id, provider, model_ref, prompt,
                     aspect_ratio, generate_count, status, output_asset_ids_json,
                     reference_asset_ids_json, created_at
-                ) VALUES (?, ?, ?, 'dreamina_cli', ?, ?, ?, ?, 'queued', '[]', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', '[]', ?, ?)
                 """,
                 (
                     task_id,
                     workspace_id,
                     plan_id,
+                    provider,
                     model_ref,
                     prompt,
                     aspect_ratio,
@@ -1927,6 +1946,16 @@ class StoreBrainService:
                     json.dumps(unique_reference_ids),
                     created_at,
                 ),
+            )
+        if provider == "yunwu":
+            return self._run_image_provider_task(
+                workspace_id,
+                task_id=task_id,
+                prompt=prompt,
+                model_ref=model_ref,
+                aspect_ratio=aspect_ratio,
+                count=count,
+                reference_paths=reference_paths,
             )
         credit_balance_before = self._dreamina_credit_balance()
         if credit_balance_before is not None:
@@ -1988,7 +2017,12 @@ class StoreBrainService:
         self.initialize()
         with self.database.connection() as conn:
             row = self._asset_task_row(conn, workspace_id, task_id)
-        if refresh and row["status"] in {"submitted", "running"} and row["submit_id"]:
+        if (
+            refresh
+            and row["provider"] == "dreamina_cli"
+            and row["status"] in {"submitted", "running"}
+            and row["submit_id"]
+        ):
             try:
                 output_dir = (
                     self.database.path.parent / "assets" / "generated" / task_id
@@ -2065,6 +2099,139 @@ class StoreBrainService:
                     public_code, str(error), status=503, retryable=True
                 ) from None
         return self._asset_task_to_dict(row)
+
+    def _run_image_provider_task(
+        self,
+        workspace_id: str,
+        *,
+        task_id: str,
+        prompt: str,
+        model_ref: str,
+        aspect_ratio: str,
+        count: int,
+        reference_paths: list[str],
+    ) -> dict[str, Any]:
+        try:
+            result = self.image_provider.generate(
+                prompt=prompt,
+                model_ref=model_ref,
+                aspect_ratio=aspect_ratio,
+                count=count,
+                reference_paths=reference_paths,
+            )
+            output_assets = self._persist_provider_images(task_id, result)
+            output_ids = [item["id"] for item in output_assets]
+            completed_at = _iso_now()
+            with self.database.transaction() as conn:
+                conn.execute(
+                    """
+                    UPDATE generated_asset_tasks
+                    SET status = 'succeeded', output_asset_ids_json = ?,
+                        output_assets_json = ?,
+                        completed_at = ?
+                    WHERE workspace_id = ? AND id = ?
+                    """,
+                    (
+                        json.dumps(output_ids),
+                        json.dumps(output_assets, ensure_ascii=False),
+                        completed_at,
+                        workspace_id,
+                        task_id,
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_events(
+                        id, workspace_id, action, entity_type, entity_id,
+                        outcome, summary, created_at
+                    ) VALUES (?, ?, 'asset.generate', 'generated_asset_task', ?,
+                              'success', ?, ?)
+                    """,
+                    (
+                        f"audit_{uuid.uuid4().hex}",
+                        workspace_id,
+                        task_id,
+                        f"Yunwu 已生成 {len(output_ids)} 张本地候选图，未写入平台。",
+                        completed_at,
+                    ),
+                )
+                row = self._asset_task_row(conn, workspace_id, task_id)
+            return self._asset_task_to_dict(row)
+        except ImageProviderError as error:
+            completed_at = _iso_now()
+            with self.database.transaction() as conn:
+                conn.execute(
+                    """
+                    UPDATE generated_asset_tasks
+                    SET status = 'failed', error_code = ?, error_message = ?,
+                        completed_at = ?
+                    WHERE workspace_id = ? AND id = ?
+                    """,
+                    (error.code, str(error), completed_at, workspace_id, task_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO audit_events(
+                        id, workspace_id, action, entity_type, entity_id,
+                        outcome, summary, created_at
+                    ) VALUES (?, ?, 'asset.generate', 'generated_asset_task', ?,
+                              'failed', ?, ?)
+                    """,
+                    (
+                        f"audit_{uuid.uuid4().hex}",
+                        workspace_id,
+                        task_id,
+                        f"Yunwu 生图失败：{error.code}。未自动重试。",
+                        completed_at,
+                    ),
+                )
+            status = 429 if error.code == "YUNWU_RATE_LIMITED" else 503
+            raise StoreBrainServiceError(
+                error.code, str(error), status=status, retryable=error.retryable
+            ) from None
+
+    def _persist_provider_images(
+        self, task_id: str, result: ImageGenerationResult
+    ) -> list[dict[str, Any]]:
+        root = self.database.path.parent.resolve()
+        output_dir = (root / "assets" / "generated" / task_id).resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        persisted: list[dict[str, Any]] = []
+        extensions = {
+            "image/jpeg": ".jpg",
+            "image/png": ".png",
+            "image/webp": ".webp",
+        }
+        for index, image in enumerate(result.images):
+            image_format = _image_format(image.payload)
+            if (
+                image_format is None
+                or image_format[0] != image.mime_type
+                or not image.payload
+                or len(image.payload) > GENERATED_ASSET_MAX_BYTES
+            ):
+                raise ImageProviderError(
+                    "YUNWU_INVALID_RESPONSE", "Yunwu 生成图片未通过本地安全校验。"
+                )
+            digest = hashlib.sha256(image.payload).hexdigest()
+            asset_path = output_dir / f"candidate-{index + 1}-{digest[:12]}{extensions[image.mime_type]}"
+            asset_path.write_bytes(image.payload)
+            persisted.append(
+                {
+                    "byte_size": len(image.payload),
+                    "height": image.height,
+                    "id": f"asset_{digest[:24]}",
+                    "mime_type": image.mime_type,
+                    "relative_path": str(asset_path.relative_to(root)),
+                    "sha256": digest,
+                    "width": image.width,
+                }
+            )
+        if not persisted:
+            raise ImageProviderError(
+                "YUNWU_INVALID_RESPONSE", "Yunwu 没有返回可保存的生成图片。"
+            )
+        return persisted
 
     def get_generated_asset_output(
         self, workspace_id: str, task_id: str, asset_id: str

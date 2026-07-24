@@ -63,35 +63,43 @@ const plan: OptimizationPlan = {
 }
 
 describe('优化方案页', () => {
-  it('保存可校验草稿，并且只有明确确认积分后才提交即梦 5.0', async () => {
+  it('保存可校验草稿，并且只有明确确认后才向 Yunwu 提交图生图', async () => {
     const client = {
       createAssetTask: vi.fn(async () => ({
         completedAt: null,
         costFen: null,
         creditBalanceAfter: null,
-        creditBalanceBefore: 100,
+        creditBalanceBefore: null,
         creditsConsumed: null,
         createdAt: capturedAt,
         id: 'asset-task-1',
-        modelRef: '5.0',
-        outputAssetIds: [],
-        outputs: [],
+        modelRef: 'gemini-3.1-flash-lite-image',
+        outputAssetIds: ['asset-owned-1'],
+        outputs: [
+          {
+            byteSize: 1024,
+            height: 1024,
+            id: 'asset-owned-1',
+            mimeType: 'image/png' as const,
+            width: 1024
+          }
+        ],
         planId: plan.id,
-        provider: 'dreamina_cli' as const,
+        provider: 'yunwu' as const,
         referenceAssetIds: ['owned-asset-1'],
-        status: 'submitted' as const,
-        submitId: 'submit-1'
+        status: 'succeeded' as const,
+        submitId: null
       })),
       createOptimizationPlan: vi.fn(async () => plan),
       getAssetTask: vi.fn(async () => ({
         completedAt: capturedAt,
         costFen: null,
-        creditBalanceAfter: 97,
-        creditBalanceBefore: 100,
-        creditsConsumed: 3,
+        creditBalanceAfter: null,
+        creditBalanceBefore: null,
+        creditsConsumed: null,
         createdAt: capturedAt,
         id: 'asset-task-1',
-        modelRef: '5.0',
+        modelRef: 'gemini-3.1-flash-lite-image',
         outputAssetIds: ['asset-owned-1'],
         outputs: [
           {
@@ -103,10 +111,10 @@ describe('优化方案页', () => {
           }
         ],
         planId: plan.id,
-        provider: 'dreamina_cli' as const,
+        provider: 'yunwu' as const,
         referenceAssetIds: ['owned-asset-1'],
         status: 'succeeded' as const,
-        submitId: 'submit-1'
+        submitId: null
       })),
       getAssetOutput: vi.fn(async () => ({
         dataUrl: 'data:image/png;base64,aGVsbG8=',
@@ -166,24 +174,24 @@ describe('优化方案页', () => {
     )
 
     fireEvent.click(await screen.findByRole('checkbox', { name: '选用参考素材 tea.png' }))
-    expect(screen.getByText(/已选 1 张本店参考图/)).toBeTruthy()
+    expect(screen.getByText('gemini-3.1-flash-lite-image · 固定 1:1、单张；生成结果仍需人工选择后才能进入方案。')).toBeTruthy()
+    expect(screen.getByText(/已选 1 张本店参考图，将使用 Yunwu 图生图/)).toBeTruthy()
     expect(screen.getByRole('button', { name: '确认并生成 1 张' }).hasAttribute('disabled')).toBe(true)
     expect(client.createAssetTask).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('checkbox', { name: /我确认本次将调用即梦 5.0/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /我确认本次将向 Yunwu 发送提示词和所选本店图片/ }))
     fireEvent.click(screen.getByRole('button', { name: '确认并生成 1 张' }))
     await waitFor(() => expect(client.createAssetTask).toHaveBeenCalledOnce())
     expect(client.createAssetTask).toHaveBeenCalledWith(
       expect.objectContaining({
-        creditConfirmed: true,
-        modelRef: '5.0',
+        confirmed: true,
+        modelRef: 'gemini-3.1-flash-lite-image',
         planId: plan.id,
         referenceAssetIds: ['owned-asset-1']
       })
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: '刷新生图结果' }))
-    expect(await screen.findByRole('img', { name: '即梦生成的商品封面候选' })).toBeTruthy()
-    expect(screen.getByText('本次记录消耗 3 积分')).toBeTruthy()
+    expect(await screen.findByRole('img', { name: 'Yunwu 生成的商品封面候选' })).toBeTruthy()
+    expect(screen.getByText('Provider：Yunwu · gemini-3.1-flash-lite-image')).toBeTruthy()
     expect(client.getAssetOutput).toHaveBeenCalledWith('asset-task-1', 'asset-owned-1')
     fireEvent.click(screen.getByRole('checkbox', { name: /人工选用此素材进入方案/ }))
 

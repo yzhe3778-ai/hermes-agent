@@ -103,7 +103,7 @@ export function ProductOptimizerTab({
     null
   )
 
-  const [creditConfirmed, setCreditConfirmed] = useState(false)
+  const [generationConfirmed, setGenerationConfirmed] = useState(false)
   const [coverSelected, setCoverSelected] = useState(false)
   const [error, setError] = useState<null | string>(null)
   const [fields, setFields] = useState<OptimizationField[]>(['title', 'description', 'tags', 'price'])
@@ -128,9 +128,11 @@ export function ProductOptimizerTab({
     setAssetTask(null)
     setAssetOutput(null)
     setApprovalId(null)
-    setCreditConfirmed(false)
+    setGenerationConfirmed(false)
     setCoverSelected(false)
-    setPrompt(`${selectedProduct.content.title}，抖音团购商品封面，真实茶室环境，主体清晰，留出标题区，不添加虚假文字`)
+    setPrompt(
+      `${selectedProduct.content.title}，抖音团购商品封面，真实茶室环境，保留商品主体，商业摄影光线，不生成可读文字、Logo、水印或虚构权益`
+    )
   }, [initialVersion, selectedProduct])
 
   useEffect(() => {
@@ -304,7 +306,7 @@ export function ProductOptimizerTab({
   }
 
   function generateCover() {
-    if (!plan || !creditConfirmed || !prompt.trim()) {
+    if (!plan || !generationConfirmed || !prompt.trim()) {
       return
     }
 
@@ -314,8 +316,8 @@ export function ProductOptimizerTab({
         client.createAssetTask({
           aspectRatio: '1:1',
           count: 1,
-          creditConfirmed,
-          modelRef: '5.0',
+          confirmed: generationConfirmed,
+          modelRef: 'gemini-3.1-flash-lite-image',
           planId: plan.id,
           prompt: prompt.trim(),
           referenceAssetIds
@@ -401,9 +403,19 @@ export function ProductOptimizerTab({
   }
 
   function toggleReferenceAsset(assetId: string) {
-    setReferenceAssetIds(current =>
-      current.includes(assetId) ? current.filter(id => id !== assetId) : [...current, assetId]
-    )
+    setReferenceAssetIds(current => {
+      if (current.includes(assetId)) {
+        return current.filter(id => id !== assetId)
+      }
+
+      if (current.length >= 4) {
+        setError('一次最多选择 4 张本店参考图。')
+
+        return current
+      }
+
+      return [...current, assetId]
+    })
   }
 
   function downloadGeneratedCover() {
@@ -431,7 +443,7 @@ export function ProductOptimizerTab({
         <Codicon name="shield" />
         <AlertTitle>先做草稿和校验，不会直接修改抖音来客</AlertTitle>
         <AlertDescription>
-          当前页只生成本地优化方案。价格受成本和最低毛利率保护；封面生图必须再次确认积分消耗。
+          当前页只生成本地优化方案。价格受成本和最低毛利率保护；封面生图必须再次确认外部 API 调用。
         </AlertDescription>
       </Alert>
 
@@ -645,9 +657,9 @@ export function ProductOptimizerTab({
         <section className="rounded-xl border bg-background p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold">即梦 5.0 封面草图</h2>
+              <h2 className="text-sm font-semibold">Yunwu 商品封面候选</h2>
               <p className="mt-1 text-xs text-(--ui-text-tertiary)">
-                固定 1:1、单张、2K；生成结果仍需人工选择后才能进入方案。
+                gemini-3.1-flash-lite-image · 固定 1:1、单张；生成结果仍需人工选择后才能进入方案。
               </p>
             </div>
             {assetTask && <Badge variant="outline">任务：{assetTask.status}</Badge>}
@@ -657,7 +669,7 @@ export function ProductOptimizerTab({
               <div>
                 <h3 className="text-xs font-semibold">本店素材库</h3>
                 <p className="mt-1 text-xs text-(--ui-text-tertiary)">
-                  导入后先确认归属；只有审核通过的素材才能作为即梦参考图。
+                  导入后先确认归属；只有审核通过的本店素材才能发送给 Yunwu，最多 4 张。
                 </p>
               </div>
               <Button disabled={busy !== null} onClick={() => void importOwnedAsset()} size="sm" variant="outline">
@@ -717,21 +729,25 @@ export function ProductOptimizerTab({
             </div>
           </div>
           <Textarea
-            aria-label="即梦生图提示词"
+            aria-label="Yunwu 生图提示词"
             className="mt-4"
             onChange={event => setPrompt(event.target.value)}
             value={prompt}
           />
           <label className="mt-3 flex items-start gap-2 text-sm">
             <input
-              checked={creditConfirmed}
-              onChange={event => setCreditConfirmed(event.target.checked)}
+              checked={generationConfirmed}
+              onChange={event => setGenerationConfirmed(event.target.checked)}
               type="checkbox"
             />
-            我确认本次将调用即梦 5.0，并可能消耗账户积分。
+            我确认本次将向 Yunwu 发送提示词和所选本店图片，并调用 gemini-3.1-flash-lite-image。
           </label>
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button disabled={!creditConfirmed || !prompt.trim() || busy !== null} onClick={generateCover} size="sm">
+            <Button
+              disabled={!generationConfirmed || !prompt.trim() || busy !== null}
+              onClick={generateCover}
+              size="sm"
+            >
               <Codicon name="sparkle" />
               确认并生成 1 张
             </Button>
@@ -744,13 +760,13 @@ export function ProductOptimizerTab({
           </div>
           <p className="mt-2 text-xs text-(--ui-text-tertiary)">
             {referenceAssetIds.length > 0
-              ? `已选 ${referenceAssetIds.length} 张本店参考图，将使用即梦图生图。`
-              : '未选参考图，将使用即梦文生图。'}
+              ? `已选 ${referenceAssetIds.length} 张本店参考图，将使用 Yunwu 图生图。`
+              : '未选参考图，将使用 Yunwu 文生图兜底。'}
           </p>
           {assetOutput && generatedCover && (
             <div className="mt-4 grid gap-3 rounded-lg border p-3 sm:grid-cols-[minmax(0,320px)_1fr]">
               <img
-                alt="即梦生成的商品封面候选"
+                alt="Yunwu 生成的商品封面候选"
                 className="aspect-square w-full rounded-lg border object-cover"
                 src={assetOutput.dataUrl}
               />
@@ -760,9 +776,7 @@ export function ProductOptimizerTab({
                   {generatedCover.width ?? '未知'} × {generatedCover.height ?? '未知'} ·{' '}
                   {(generatedCover.byteSize / 1024 / 1024).toFixed(2)} MB
                 </p>
-                {assetTask?.creditsConsumed !== null && assetTask?.creditsConsumed !== undefined && (
-                  <p>本次记录消耗 {assetTask.creditsConsumed} 积分</p>
-                )}
+                <p>Provider：Yunwu · {assetTask?.modelRef}</p>
                 <Button onClick={downloadGeneratedCover} size="sm" type="button" variant="outline">
                   <Codicon name="cloud-download" />
                   下载候选图

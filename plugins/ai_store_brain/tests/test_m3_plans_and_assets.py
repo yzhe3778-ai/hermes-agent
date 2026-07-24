@@ -12,6 +12,10 @@ from plugins.ai_store_brain.adapters.dreamina import (
     DreaminaAdapterError,
     DreaminaCliAdapter,
 )
+from plugins.ai_store_brain.adapters.image_provider import (
+    GeneratedImage,
+    ImageGenerationResult,
+)
 from plugins.ai_store_brain.dashboard import plugin_api
 from plugins.ai_store_brain.domain.service import StoreBrainService, default_database
 
@@ -255,6 +259,96 @@ class FakeDreamina:
 
     def credit_balance(self) -> int:
         return next(self.credit_balances)
+
+
+class FakeImageProvider:
+    provider_id = "yunwu"
+
+    def __init__(self) -> None:
+        self.generations: list[dict] = []
+
+    def health(self) -> str:
+        return "ready"
+
+    def generate(self, **input_value: object) -> ImageGenerationResult:
+        self.generations.append(input_value)
+        return ImageGenerationResult(
+            images=[
+                GeneratedImage(
+                    payload=base64.b64decode(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                    ),
+                    mime_type="image/png",
+                    provider_request_id="yunwu-request-1",
+                )
+            ]
+        )
+
+
+def test_yunwu_generation_is_synchronous_and_uses_reviewed_references(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    product = seed_product(client)
+    plan = create_plan(client, product["id"], fields=["cover"])
+    provider = FakeImageProvider()
+    service = StoreBrainService(default_database(), image_provider=provider)
+    monkeypatch.setattr(plugin_api, "_service", lambda: service)
+
+    text_task = client.post(
+        "/api/plugins/ai-store-brain/assets/generated",
+        json={
+            "aspectRatio": "1:1",
+            "confirmed": True,
+            "count": 1,
+            "modelRef": "gemini-3.1-flash-lite-image",
+            "planId": plan["id"],
+            "prompt": "真实茶空间商品封面，无文字、无水印",
+            "referenceAssetIds": [],
+        },
+    )
+    assert text_task.status_code == 201, text_task.text
+    assert text_task.json()["provider"] == "yunwu"
+    assert text_task.json()["status"] == "succeeded"
+    assert provider.generations[0]["reference_paths"] == []
+    assert "secret" not in text_task.text.lower()
+    assert "relative_path" not in text_task.text
+
+    png_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    imported = client.post(
+        "/api/plugins/ai-store-brain/assets/owned",
+        json={
+            "contentBase64": png_base64,
+            "mimeType": "image/png",
+            "originalName": "本店茶空间.png",
+        },
+    ).json()
+    client.post(
+        f"/api/plugins/ai-store-brain/assets/owned/{imported['id']}/decision",
+        json={"decision": "approve"},
+    )
+
+    image_task = client.post(
+        "/api/plugins/ai-store-brain/assets/generated",
+        json={
+            "aspectRatio": "1:1",
+            "confirmed": True,
+            "count": 1,
+            "modelRef": "gemini-3.1-flash-lite-image",
+            "planId": plan["id"],
+            "prompt": "保留本店商品主体，优化商业光线，无文字、无水印",
+            "referenceAssetIds": [imported["id"]],
+        },
+    )
+    assert image_task.status_code == 201, image_task.text
+    assert len(provider.generations[1]["reference_paths"]) == 1
+    output_id = image_task.json()["outputAssetIds"][0]
+    output = client.get(
+        f"/api/plugins/ai-store-brain/assets/generated/{image_task.json()['id']}"
+        f"/outputs/{output_id}"
+    )
+    assert output.status_code == 200
+    assert output.json()["dataUrl"].startswith("data:image/png;base64,")
+    assert set(output.json()) == {"dataUrl", "id", "mimeType"}
 
 
 def test_dreamina_requires_credit_confirmation_and_tracks_async_result(

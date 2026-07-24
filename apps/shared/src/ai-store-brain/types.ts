@@ -473,7 +473,7 @@ export interface GeneratedAssetTask {
   outputAssetIds: EntityId[];
   outputs: GeneratedAssetOutput[];
   planId: EntityId;
-  provider: "dreamina_cli";
+  provider: "dreamina_cli" | "yunwu";
   referenceAssetIds: EntityId[];
   status: GeneratedAssetTaskStatus;
   submitId: null | string;
@@ -496,7 +496,7 @@ export interface GeneratedAssetOutputContent {
 export interface CreateGeneratedAssetTaskInput {
   aspectRatio: string;
   count: number;
-  creditConfirmed: boolean;
+  confirmed: boolean;
   modelRef?: string;
   planId: EntityId;
   prompt: string;
