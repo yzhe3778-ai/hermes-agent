@@ -105,7 +105,7 @@ def test_status_reports_when_the_dedicated_login_browser_still_owns_the_profile(
 def test_start_is_loopback_only_waits_for_idle_and_is_idempotent(tmp_path: Path) -> None:
     process = FakeProcess()
     config = _config(tmp_path)
-    spawned: list[tuple[tuple[str, ...], Path, dict[str, str]]] = []
+    spawned: list[tuple[tuple[str, ...], Path, dict[str, str], bool]] = []
     probe_calls = 0
 
     def probe(_origin: str) -> SidecarProbe:
@@ -119,6 +119,7 @@ def test_start_is_loopback_only_waits_for_idle_and_is_idempotent(tmp_path: Path)
                 tuple(command),
                 Path(str(kwargs["cwd"])),
                 dict(kwargs["env"]),  # type: ignore[arg-type]
+                bool(kwargs["start_new_session"]),
             )
         )
         return process
@@ -143,7 +144,7 @@ def test_start_is_loopback_only_waits_for_idle_and_is_idempotent(tmp_path: Path)
     assert started.pid == 4321
     assert repeated.ownership == "owned"
     assert len(spawned) == 1
-    command, cwd, env = spawned[0]
+    command, cwd, env, start_new_session = spawned[0]
     assert command[3:] == (
         "api.main:app",
         "--host",
@@ -155,6 +156,7 @@ def test_start_is_loopback_only_waits_for_idle_and_is_idempotent(tmp_path: Path)
     )
     assert cwd == config.collector_checkout
     assert env["HERMES_DOUYIN_PROFILE_DIR"] == str(tmp_path / "state" / "browser-profile")
+    assert start_new_session is False
 
 
 def test_external_healthy_service_is_usable_but_cannot_be_stopped(tmp_path: Path) -> None:
@@ -226,6 +228,49 @@ def test_restart_reclaims_registered_orphan_before_starting_fresh_sidecar(
     assert restarted.service_state == "ready"
     assert restarted.ownership == "owned"
     assert restarted.pid == 9876
+
+
+def test_stop_reclaims_registered_orphan_without_starting_a_new_sidecar(
+    tmp_path: Path,
+) -> None:
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    (state_root / "sidecar-owner.json").write_text(
+        json.dumps(
+            {
+                "ownerPid": 1111,
+                "pid": 2222,
+                "origin": "http://127.0.0.1:18080",
+            }
+        ),
+        encoding="utf-8",
+    )
+    port_in_use = True
+    terminated: list[int] = []
+
+    def terminate_orphan(pid: int) -> None:
+        nonlocal port_in_use
+        terminated.append(pid)
+        port_in_use = False
+
+    runtime = SidecarRuntime(
+        _config(tmp_path),
+        state_root=state_root,
+        checkout_verifier=lambda _checkout: _verified(),
+        port_probe=lambda _host, _port: port_in_use,
+        probe=lambda _origin: SidecarProbe(port_in_use, "idle" if port_in_use else "unknown"),
+        orphan_terminator=terminate_orphan,
+        process_alive_probe=lambda _pid: False,
+        shutdown_timeout_seconds=1,
+        poll_interval_seconds=0,
+    )
+
+    stopped = runtime.stop()
+
+    assert terminated == [2222]
+    assert stopped.service_state == "stopped"
+    assert stopped.ownership == "none"
+    assert not (state_root / "sidecar-owner.json").exists()
 
 
 def test_restart_never_kills_external_service_without_matching_owner_record(

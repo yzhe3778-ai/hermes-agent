@@ -2,8 +2,9 @@
 
 The manager deliberately separates service lifecycle from crawler lifecycle:
 starting Uvicorn only makes MediaCrawler available. A collection starts later,
-through the existing job command. Existing healthy listeners are usable but are
-classified as external and can never be terminated by this process.
+through the existing job command. Existing healthy listeners are usable but
+classified as external. Only a listener whose persisted owner record proves it
+was started by a dead Hermes process may be reclaimed or stopped.
 """
 
 from __future__ import annotations
@@ -451,7 +452,9 @@ class SidecarRuntime:
                     stdin=subprocess.DEVNULL,
                     stdout=self._log_handle,
                     stderr=subprocess.STDOUT,
-                    start_new_session=(sys.platform != "win32"),
+                    # Keep the child in the backend process group so a hard
+                    # desktop/backend shutdown cannot leave it detached.
+                    start_new_session=False,
                 )
             except OSError as exc:
                 self._close_log()
@@ -514,10 +517,26 @@ class SidecarRuntime:
         with self._lock:
             current = self.status()
             if current.ownership == "external":
-                raise SidecarRuntimeError(
-                    "SIDECAR_NOT_OWNED",
-                    "该 MediaCrawler Sidecar 不是由当前 Hermes 启动，无法停止。",
-                )
+                orphan = self._orphan_record(self._origin())
+                if orphan is None:
+                    raise SidecarRuntimeError(
+                        "SIDECAR_NOT_OWNED",
+                        "该 MediaCrawler Sidecar 不是由当前 Hermes 启动，无法停止。",
+                    )
+                self._require_crawler_stopped(current)
+                self._orphan_terminator(int(orphan["pid"]))
+                self._ownership_path.unlink(missing_ok=True)
+                host, port = self._managed_target()
+                deadline = time.monotonic() + self._shutdown_timeout_seconds
+                while self._port_probe(host, port) and time.monotonic() <= deadline:
+                    time.sleep(self._poll_interval_seconds)
+                if self._port_probe(host, port):
+                    raise SidecarRuntimeError(
+                        "SIDECAR_STOP_TIMEOUT",
+                        "上一 Hermes 留下的 MediaCrawler Sidecar 未能停止。",
+                        retryable=True,
+                    )
+                return self._status("stopped", message="上一 Hermes 留下的采集服务已停止。")
             if not self._owned_alive():
                 self._forget_owned()
                 return self._status("stopped", message="采集服务已停止。")
@@ -935,25 +954,11 @@ class SidecarRuntime:
         if process is None or process.poll() is not None:
             self._forget_owned()
             return
-        used_process_group = False
-        if sys.platform != "win32" and isinstance(process, subprocess.Popen):
-            try:
-                os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-                used_process_group = True
-            except OSError:
-                pass
-        if not used_process_group:
-            process.terminate()
+        process.terminate()
         try:
             process.wait(timeout=self._shutdown_timeout_seconds)
         except (subprocess.TimeoutExpired, TimeoutError):
-            if used_process_group:
-                try:
-                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-                except OSError:
-                    process.kill()
-            else:
-                process.kill()
+            process.kill()
             try:
                 process.wait(timeout=2)
             except (subprocess.TimeoutExpired, TimeoutError):

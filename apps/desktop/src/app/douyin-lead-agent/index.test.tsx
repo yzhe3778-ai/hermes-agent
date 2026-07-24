@@ -549,6 +549,25 @@ describe('DouyinLeadAgentView', () => {
     expect(screen.getByText('外部运行')).toBeTruthy()
   })
 
+  it('offers a safe cleanup button for a registered sidecar left by the previous Hermes process', async () => {
+    getHealth.mockResolvedValueOnce({
+      ...health,
+      collectorService: {
+        ...collectorService,
+        crawlerState: 'idle',
+        ownership: 'external',
+        serviceState: 'ready',
+        message: '检测到上一 Hermes 进程留下的 Sidecar；当前按外部服务保护。'
+      }
+    })
+
+    renderView()
+
+    expect(await screen.findByText('检测到上次退出后残留的采集服务')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '清理残留服务' }))
+    await waitFor(() => expect(stopCollectorService).toHaveBeenCalledOnce())
+  })
+
   it('shows that a saved collector login survives desktop restarts', async () => {
     getHealth.mockResolvedValueOnce({
       ...health,

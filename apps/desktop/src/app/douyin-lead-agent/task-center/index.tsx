@@ -216,6 +216,9 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
   const queryError = profileQuery.error || healthQuery.error || configQuery.error || jobsQuery.error
   const serviceError = actionError?.message || (queryError ? resolveActionError(queryError).message : '')
   const collectorBrowserBusy = actionError?.code === 'COLLECTOR_BROWSER_BUSY'
+  const collectorOrphaned =
+    healthQuery.data?.collectorService.ownership === 'external' &&
+    healthQuery.data.collectorService.message.includes('上一 Hermes 进程留下')
   const readinessLoading =
     profileQuery.isPending || (workspaceReady && (healthQuery.isPending || configQuery.isPending))
 
@@ -272,12 +275,13 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   disabled={
-                    collectorServiceMutation.isPending || healthQuery.data?.collectorService.ownership !== 'owned'
+                    collectorServiceMutation.isPending ||
+                    (healthQuery.data?.collectorService.ownership !== 'owned' && !collectorOrphaned)
                   }
                   onSelect={() => collectorServiceMutation.mutate('stop')}
                   variant="destructive"
                 >
-                  停止服务
+                  {collectorOrphaned ? '清理残留服务' : '停止服务'}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -310,6 +314,24 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
             </AlertDescription>
           </Alert>
         )}
+
+        {collectorOrphaned && !serviceError ? (
+          <Alert variant="warning">
+            <Codicon name="warning" />
+            <AlertTitle>检测到上次退出后残留的采集服务</AlertTitle>
+            <AlertDescription>
+              <p>当前没有采集任务运行时，可以安全停止这一个由上一 Hermes 启动且已登记的 MediaCrawler 进程。</p>
+              <Button
+                disabled={collectorServiceMutation.isPending}
+                onClick={() => collectorServiceMutation.mutate('stop')}
+                size="inline"
+                variant="textStrong"
+              >
+                {collectorServiceMutation.isPending ? '正在清理…' : '清理残留服务'}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
 
         <TaskStatusSummary health={healthQuery.data ?? null} jobs={jobs} />
         <LicenseBanner config={configQuery.data ?? null} loading={configQuery.isPending} />
