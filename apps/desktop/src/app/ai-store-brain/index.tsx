@@ -422,19 +422,14 @@ export function AiStoreBrainView({
           setDataLoadError(null)
 
           if (canReadStoreBrainData(merged) && merged.selectedStore) {
-            const to = new Date()
-            const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1_000)
+            const range = latestCompletedChinaDaysRange()
 
             const [availableStores, page, nextOverview] = await Promise.all([
               Promise.resolve(client.listStores())
                 .then(value => value ?? [merged.selectedStore!])
                 .catch(() => [merged.selectedStore!]),
               client.listProducts({ limit: 100, storeId: merged.selectedStore.id }),
-              client.getOverview(merged.selectedStore.id, {
-                from: from.toISOString(),
-                timezone: 'Asia/Shanghai',
-                to: to.toISOString()
-              })
+              client.getOverview(merged.selectedStore.id, range)
             ])
 
             if (!cancelled) {
@@ -531,16 +526,11 @@ export function AiStoreBrainView({
         return
       }
 
-      const to = new Date()
-      const from = new Date(to.getTime() - 7 * 24 * 60 * 60 * 1_000)
+      const range = latestCompletedChinaDaysRange()
 
       const [page, nextOverview] = await Promise.all([
         client.listProducts({ limit: 100, storeId: merged.selectedStore.id }),
-        client.getOverview(merged.selectedStore.id, {
-          from: from.toISOString(),
-          timezone: 'Asia/Shanghai',
-          to: to.toISOString()
-        })
+        client.getOverview(merged.selectedStore.id, range)
       ])
 
       setOverview(nextOverview)

@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { latestCompletedChinaDaysRange } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AiStoreBrainView } from './index'
@@ -707,10 +708,13 @@ describe('AI 店脑页面壳', () => {
     )
 
     expect(await screen.findByText('一店商品')).toBeTruthy()
+    const expectedRange = latestCompletedChinaDaysRange()
+    expect(client.getOverview).toHaveBeenCalledWith('store-1', expectedRange)
     fireEvent.change(screen.getByLabelText('当前门店'), { target: { value: 'store-2' } })
     expect(await screen.findByText('二店商品')).toBeTruthy()
     expect(client.selectStore).toHaveBeenCalledWith('store-2')
     expect(client.listProducts).toHaveBeenLastCalledWith({ limit: 100, storeId: 'store-2' })
+    expect(client.getOverview).toHaveBeenLastCalledWith('store-2', expectedRange)
 
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
     fireEvent.click(screen.getByRole('button', { name: '断开' }))
