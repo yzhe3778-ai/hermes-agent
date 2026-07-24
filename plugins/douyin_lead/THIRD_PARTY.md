@@ -35,6 +35,11 @@ The reviewed
 [`patches/mediacrawler-douyin-navigation-v1.patch`](./patches/mediacrawler-douyin-navigation-v1.patch)
 continues after the Douyin main document is committed instead of waiting for
 the page's long-lived resources or script-driven DOM lifecycle to settle.
+The reviewed
+[`patches/mediacrawler-douyin-creator-cap-v1.patch`](./patches/mediacrawler-douyin-creator-cap-v1.patch)
+applies the requested work limit to creator pagination and detail callbacks.
+Without it, upstream creator mode can fetch every public work before Hermes
+truncates imported results, exceeding the non-commercial POC request budget.
 
 Hermes may start the separately installed WebUI with its checkout-local Python
 environment and bind it to the configured loopback port. Process ownership is
@@ -103,6 +108,9 @@ Used endpoints:
 11. Apply the navigation patch so the initial Douyin page uses
     `wait_until="commit"`; waiting for the full `load` or `domcontentloaded`
     event can time out even after Douyin has returned a valid HTTP 200 page.
+12. Apply the creator-cap patch so creator pagination and detail fetching stop
+    at `CRAWLER_MAX_NOTES_COUNT`; import-time truncation remains a second
+    boundary, not the primary request limit.
 
 ### Commercial gate
 

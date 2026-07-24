@@ -862,9 +862,19 @@ async def web_extract_tool(
 # Convenience function to check Firecrawl credentials
 def check_web_api_key() -> bool:
     """Check whether the configured web backend is available."""
-    configured = _load_web_config().get("backend", "").lower().strip()
-    if configured in {"exa", "parallel", "firecrawl", "tavily", "searxng", "brave-free", "ddgs", "xai"}:
-        return _is_backend_available(configured)
+    web_config = _load_web_config()
+    configured = {
+        str(web_config.get(key, "")).lower().strip()
+        for key in ("backend", "search_backend", "extract_backend")
+    }
+    known_backends = {"exa", "parallel", "firecrawl", "tavily", "searxng", "brave-free", "ddgs", "xai"}
+    configured &= known_backends
+    if configured:
+        # ``web_search`` and ``web_extract`` can be routed independently.
+        # A profile that configures only ``web.search_backend`` must still
+        # receive the web_search schema; checking only shared ``web.backend``
+        # creates a green readiness card with no callable model tool.
+        return any(_is_backend_available(backend) for backend in configured)
     return any(
         _is_backend_available(backend)
         for backend in ("exa", "parallel", "firecrawl", "tavily", "searxng", "brave-free", "ddgs", "xai")

@@ -70,6 +70,17 @@ export function KeyField({
 
   const editType = info.is_password ? 'password' : 'text'
 
+  if (info.locked) {
+    return (
+      <Input
+        className={cn(CREDENTIAL_CONTROL_CLASS, 'cursor-not-allowed text-muted-foreground')}
+        disabled
+        readOnly
+        value={info.is_set ? masked : ''}
+      />
+    )
+  }
+
   if (info.is_set && !editing) {
     return (
       <Input

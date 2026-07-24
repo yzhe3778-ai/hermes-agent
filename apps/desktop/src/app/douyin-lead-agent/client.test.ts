@@ -51,6 +51,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.analyzeJob('job/a?')
     await client.listCommentInsights({ collectionJobId: 'job/a?', limit: 20 })
     await client.getCommentInsight('insight/a?')
+    await client.getDemandRadar({ comparisonKey: 'cohort/a?', includePartial: true, limit: 6 })
     await client.startJob('job/a?')
     await client.pauseJob('job/a?')
     await client.cancelJob('job/a?')
@@ -75,7 +76,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.executeReplyAction('action/a?')
     await client.verifyReplyAction('action/a?')
 
-    expect(api).toHaveBeenCalledTimes(38)
+    expect(api).toHaveBeenCalledTimes(39)
     const requests = api.mock.calls.map(([request]) => request)
 
     for (const request of requests) {
@@ -145,6 +146,10 @@ describe('DesktopDouyinLeadClient', () => {
     })
     expect(requests).toContainEqual({
       path: '/api/plugins/douyin-lead/comment-insights/insight%2Fa%3F',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/demand-radar?comparisonKey=cohort%2Fa%3F&includePartial=true&limit=6',
       profile: 'douyin-lead-agent'
     })
     expect(requests).toContainEqual({

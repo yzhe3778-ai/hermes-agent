@@ -1080,6 +1080,44 @@ def test_named_custom_provider_falls_back_to_openai_api_key(monkeypatch):
     assert resolved["requested_provider"] == "custom:local-llm"
 
 
+def test_named_custom_provider_rejects_url_as_explicit_api_key(monkeypatch):
+    endpoint = "https://ark.cn-beijing.volces.com/api/plan/v3"
+    monkeypatch.setenv("HERMES_CUSTOM_ARK_API_KEY", "ark-valid-key")
+    monkeypatch.setattr(
+        rp,
+        "load_config",
+        lambda: {
+            "custom_providers": [
+                {
+                    "name": "Ark",
+                    "base_url": endpoint,
+                    "key_env": "HERMES_CUSTOM_ARK_API_KEY",
+                    "api_mode": "chat_completions",
+                    "model": "kimi-k3",
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        rp,
+        "resolve_provider",
+        lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError(
+                "resolve_provider should not be called for named custom providers"
+            )
+        ),
+    )
+
+    resolved = rp.resolve_runtime_provider(
+        requested="custom:ark",
+        explicit_api_key=endpoint,
+    )
+
+    assert resolved["base_url"] == endpoint
+    assert resolved["api_key"] == "ark-valid-key"
+    assert resolved["source"] == "custom_provider:Ark"
+
+
 def test_named_custom_provider_does_not_shadow_builtin_provider(monkeypatch):
     monkeypatch.setattr(
         rp,

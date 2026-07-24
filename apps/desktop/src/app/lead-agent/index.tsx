@@ -375,7 +375,7 @@ export function LeadAgentView({
           deliver: 'local',
           name: cronName,
           schedule: cronSchedule,
-          prompt: `执行企业获客回复巡检。任务 ID：${selected.id}。工作目录：${config?.project_root || ''}。先读取 .agents/skills/b2b-export-lead-research/SKILL.md、lark-shared、lark-base 和 docs/20260718-海外获客邮件发送与回复台账.md。只检查已批准且已发送企业的 Gmail 新回复、退信或明确退订，不自动回信、不自动重发。对每个真实结果调用 POST http://127.0.0.1:17680/api/jobs/${selected.id}/outreach-events，写入 replied/bounced/opted_out/no_reply 和可追溯细节。再读取 /feishu-payload，按线索ID用 lark-cli base +record-search 和 +record-upsert 幂等更新，最后回写 /feishu-sync-events 并报告真实成功/失败数。`
+          prompt: `执行企业获客回复巡检。任务 ID：${selected.id}。企业获客数据目录：${config?.project_root || ''}。先读取 b2b-export-lead-research、lark-shared 和 lark-base 技能。只检查已批准且已发送企业的 Gmail 新回复、退信或明确退订，不自动回信、不自动重发。先运行 python -m capabilities.lead_agent.cli show ${selected.id} 获取当前已发送企业。对每个真实结果，通过 python -m capabilities.lead_agent.cli record-outreach ${selected.id} --company "企业名称" --type replied/bounced/opted_out/no_reply --detail "可追溯细节" 回写。飞书同步时运行 python -m capabilities.lead_agent.cli feishu-payload ${selected.id}，按线索ID用 lark-cli base +record-search 和 +record-upsert 幂等更新，最后通过 python -m capabilities.lead_agent.cli record-feishu-sync ${selected.id} --records-json '[...]' 回写真实成功/失败数。`
         }))
 
       upsertJob(
@@ -427,10 +427,10 @@ export function LeadAgentView({
         <div className="mx-auto flex max-w-7xl flex-col gap-5">
           {serviceError && (
             <div className="rounded-xl border border-red-500/35 bg-red-500/10 p-4 text-sm">
-              <div className="font-medium">获客服务未连接</div>
+              <div className="font-medium">企业获客能力暂时不可用</div>
               <p className="mt-1 text-(--ui-text-secondary)">{serviceError}</p>
               <p className="mt-2 font-mono text-xs">
-                cd /Users/ruoyu/Documents/获客遇见之网 &amp;&amp; docker compose up -d lead-agent
+                企业获客已作为 Hermes 内置能力运行，无需 Docker 或外部项目目录。请检查 Hermes 后端是否已启动，然后点击“刷新状态”。
               </p>
             </div>
           )}

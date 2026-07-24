@@ -734,6 +734,26 @@ def get_comment_insight(
         return _problem(exc)
 
 
+@router.get("/demand-radar", response_model=None)
+def get_demand_radar(
+    request: Request,
+    comparison_key: str | None = Query(
+        default=None, alias="comparisonKey", max_length=128
+    ),
+    include_partial: bool = Query(default=False, alias="includePartial"),
+    limit: int = Query(default=8, ge=2, le=24),
+) -> dict[str, Any] | JSONResponse:
+    try:
+        return _service().get_demand_radar(
+            _workspace_id(request),
+            comparison_key=comparison_key,
+            include_partial=include_partial,
+            limit=limit,
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+
+
 @router.post("/comment-insights/{insight_id}/reviews", response_model=None)
 def review_comment_insight(
     insight_id: str, body: InsightReviewRequest, request: Request

@@ -488,6 +488,40 @@ CREATE INDEX benchmark_item_snapshots_snapshot_idx
 """
 
 
+MIGRATION_11 = """
+CREATE TABLE demand_clusters (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    analysis_run_id TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE RESTRICT,
+    cluster_key TEXT NOT NULL,
+    name TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    support_count INTEGER NOT NULL CHECK (support_count >= 0),
+    support_rate REAL NOT NULL CHECK (support_rate >= 0 AND support_rate <= 1),
+    average_confidence REAL NOT NULL CHECK (
+        average_confidence >= 0 AND average_confidence <= 1
+    ),
+    risk_distribution_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(analysis_run_id, cluster_key)
+);
+CREATE INDEX demand_clusters_workspace_run_idx
+    ON demand_clusters(workspace_id, analysis_run_id, support_count DESC);
+
+CREATE TABLE demand_cluster_members (
+    workspace_id TEXT NOT NULL,
+    demand_cluster_id TEXT NOT NULL REFERENCES demand_clusters(id) ON DELETE RESTRICT,
+    comment_insight_id TEXT NOT NULL REFERENCES comment_insights(id) ON DELETE RESTRICT,
+    member_weight REAL NOT NULL CHECK (member_weight >= 0 AND member_weight <= 1),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(demand_cluster_id, comment_insight_id)
+);
+CREATE INDEX demand_cluster_members_insight_idx
+    ON demand_cluster_members(workspace_id, comment_insight_id);
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -499,6 +533,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (8, MIGRATION_8),
     (9, MIGRATION_9),
     (10, MIGRATION_10),
+    (11, MIGRATION_11),
 )
 
 

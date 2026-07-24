@@ -649,6 +649,56 @@ def test_list_authenticated_providers_dedup_honors_base_url_env_override(monkeyp
     )
 
 
+def test_list_authenticated_providers_keeps_current_custom_on_env_override(monkeypatch):
+    """Saving a custom provider must not make the active row disappear.
+
+    OPENAI_BASE_URL may point the direct OpenAI provider at the same endpoint.
+    The active named custom row still owns its model list and must remain
+    discoverable in the picker.
+    """
+    endpoint = "https://ark.cn-beijing.volces.com/api/plan/v3"
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", endpoint)
+    monkeypatch.setenv("HERMES_CUSTOM_VOLCANO_API_KEY", "ark-test")
+    monkeypatch.setattr(
+        "agent.models_dev.fetch_models_dev",
+        lambda: {
+            "openai": {
+                "name": "OpenAI",
+                "env": ["OPENAI_API_KEY"],
+            }
+        },
+    )
+    monkeypatch.setattr("hermes_cli.providers.HERMES_OVERLAYS", {})
+
+    providers = list_authenticated_providers(
+        current_provider="custom:volcano",
+        current_base_url=endpoint,
+        current_model="deepseek-v4-pro",
+        user_providers={},
+        custom_providers=[
+            {
+                "name": "volcano",
+                "base_url": endpoint,
+                "key_env": "HERMES_CUSTOM_VOLCANO_API_KEY",
+                "api_mode": "chat_completions",
+                "model": "deepseek-v4-pro",
+                "models": {"deepseek-v4-pro": {}},
+                "discover_models": False,
+            }
+        ],
+        max_models=50,
+    )
+
+    custom = next(
+        (provider for provider in providers if provider["slug"] == "custom:volcano"),
+        None,
+    )
+    assert custom is not None
+    assert custom["is_current"] is True
+    assert custom["models"] == ["deepseek-v4-pro"]
+
+
 # =============================================================================
 # Tests for _get_named_custom_provider with providers: dict
 # =============================================================================

@@ -508,6 +508,80 @@ export interface BatchInsightReviewInput extends InsightReviewInput {
   insightIds: string[];
 }
 
+export type DemandRadarExclusionReason =
+  | "analysis_not_completed"
+  | "coverage_incomplete"
+  | "partial_analysis"
+  | "taxonomy_version_mismatch";
+
+export interface DemandRadarRun {
+  analysisRunId: string;
+  analyzedCount: number;
+  collectionJobId: string;
+  coverage: number;
+  dataAsOf: IsoDateTime;
+  inputCount: number;
+  label: string;
+  partial: boolean;
+  status: AnalysisRunStatus;
+}
+
+export interface DemandRadarExcludedRun {
+  analysisRunId: string;
+  collectionJobId: string;
+  coverage: number;
+  dataAsOf: IsoDateTime;
+  reason: DemandRadarExclusionReason;
+  status: AnalysisRunStatus;
+}
+
+export interface DemandRadarPoint {
+  analysisRunId: string;
+  averageConfidence: number;
+  collectionJobId: string;
+  coverage: number;
+  dataAsOf: IsoDateTime;
+  partial: boolean;
+  supportCount: number;
+  supportRate: number;
+}
+
+export interface DemandRadarTopic {
+  change: {
+    supportCountDelta: null | number;
+    supportRateDelta: null | number;
+  };
+  clusterKey: string;
+  latest: DemandRadarPoint;
+  name: string;
+  representativeEvidence: CommentEvidence[];
+  series: DemandRadarPoint[];
+  summary: string;
+}
+
+export interface DemandRadarComparison {
+  comparisonKey: string;
+  eligibleRunCount: number;
+  label: string;
+  latestAt: IsoDateTime;
+  taxonomyVersion: string;
+}
+
+export interface DemandRadar {
+  availableComparisons: DemandRadarComparison[];
+  comparisonKey: null | string;
+  excludedRuns: DemandRadarExcludedRun[];
+  includedRuns: DemandRadarRun[];
+  taxonomyVersion: null | string;
+  topics: DemandRadarTopic[];
+}
+
+export interface GetDemandRadarInput {
+  comparisonKey?: string;
+  includePartial?: boolean;
+  limit?: number;
+}
+
 export type ReportExportStatus =
   | "previewed"
   | "queued"

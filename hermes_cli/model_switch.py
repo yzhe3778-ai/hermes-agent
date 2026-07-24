@@ -1484,27 +1484,27 @@ def list_authenticated_providers(
     def _norm_url(url: str) -> str:
         return str(url or "").strip().rstrip("/").lower()
 
-   def _record_builtin_endpoint(slug: str) -> None:
-       """Record the static base URL for a built-in provider row.
+    def _record_builtin_endpoint(slug: str) -> None:
+        """Record the effective base URL for a built-in provider row.
 
-       Only the provider's ``inference_base_url`` is recorded.  When an env
-       override (e.g. ``OPENAI_BASE_URL``) redirects a built-in to a different
-       backend, the built-in row still carries its original curated model list
-       and does not truly represent the overridden endpoint - so a
-       ``custom_providers`` entry pointing at that URL must stay visible
-       instead of being suppressed as a duplicate.
-       """
-       try:
-           from hermes_cli.auth import PROVIDER_REGISTRY as _reg
-       except Exception:
-           return
-       pcfg = _reg.get(slug)
-       if not pcfg:
-           return
-       url = getattr(pcfg, "inference_base_url", "") or ""
-       normed = _norm_url(url)
-       if normed:
-           _builtin_endpoints.add(normed)
+        Prefers the live env override over the static inference URL so the
+        dedup matches the endpoint represented by the built-in row.
+        """
+        try:
+            from hermes_cli.auth import PROVIDER_REGISTRY as _reg
+        except Exception:
+            return
+        pcfg = _reg.get(slug)
+        if not pcfg:
+            return
+        url = ""
+        if getattr(pcfg, "base_url_env_var", ""):
+            url = os.environ.get(pcfg.base_url_env_var, "") or ""
+        if not url:
+            url = getattr(pcfg, "inference_base_url", "") or ""
+        normed = _norm_url(url)
+        if normed:
+            _builtin_endpoints.add(normed)
 
     def _has_fast_aws_sdk_signal() -> bool:
         """Return True when explicit AWS auth config is present.
@@ -2205,7 +2205,23 @@ def list_authenticated_providers(
             # auth wiring, and canonical slug — keep it and hide the shadow.
             _grp_url_norm = _pair_key[1]
             if _grp_url_norm and _grp_url_norm in _builtin_endpoints:
-                continue
+                # Never hide the currently-selected custom provider: when an
+                # env override (e.g. OPENAI_BASE_URL) redirects a built-in to
+                # a different backend, the built-in row carries its original
+                # curated model list and does not represent the overridden
+                # endpoint. Suppressing the active custom provider here would
+                # make it disappear from the picker the moment it is saved.
+                _is_current_custom = (
+                    slug == current_provider
+                    or (
+                        current_provider == "custom"
+                        and bool(_current_base_url_norm)
+                        and _grp_url_norm == _current_base_url_norm
+                        and _current_base_url_group_count == 1
+                    )
+                )
+                if not _is_current_custom:
+                    continue
             # Live model discovery from custom provider endpoints (matches
             # Section 3 behavior for user ``providers:`` entries).
             # Also probes when no api_key is set (e.g. local llama.cpp /

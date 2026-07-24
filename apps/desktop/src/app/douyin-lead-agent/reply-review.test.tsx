@@ -138,6 +138,7 @@ describe('ReplyReview', () => {
       'dispatched',
       'verified'
     ]
+
     const labels = statuses.map(status => WORKFLOW_STATUS_LABELS[status])
 
     expect(new Set(labels).size).toBe(statuses.length)
@@ -147,7 +148,7 @@ describe('ReplyReview', () => {
   it('renders evidence, knowledge versions and policy findings without a send action', () => {
     renderReview()
 
-    expect(screen.getByText('最近在装修，想了解木门报价。')).toBeTruthy()
+    expect(screen.getAllByText('最近在装修，想了解木门报价。')).toHaveLength(2)
     expect(screen.getByText('用户明确表达装修需求并询问报价。')).toBeTruthy()
     expect(screen.getByRole('link', { name: '查看来源作品' }).getAttribute('href')).toBe(
       'https://www.douyin.com/video/7420001'
@@ -181,7 +182,7 @@ describe('ReplyReview', () => {
 
     renderReview({ leads: [generated] })
 
-    expect(screen.getByText('已生成')).toBeTruthy()
+    expect(screen.getAllByText('已生成')).toHaveLength(2)
     expect(screen.queryByRole('button', { name: '批准文案' })).toBeNull()
     expect(screen.queryByRole('button', { name: '拒绝文案' })).toBeNull()
     expect(screen.queryByRole('button', { name: /发送/ })).toBeNull()
@@ -224,6 +225,7 @@ describe('ReplyReview', () => {
       ...detail,
       drafts: [{ ...detail.drafts[0], status: 'approved' }]
     }
+
     const approvedAction: ReplyActionResult = {
       ...actionResult,
       action: {
@@ -233,6 +235,7 @@ describe('ReplyReview', () => {
         status: 'approved'
       }
     }
+
     const view = renderReview({ actions: [approvedAction], leads: [approvedDetail] })
     const execute = screen.getByRole('button', { name: '核对目标并发送一次' }) as HTMLButtonElement
 
@@ -282,6 +285,7 @@ describe('ReplyReview', () => {
       ...detail,
       drafts: [{ ...detail.drafts[0], status: 'approved' }]
     }
+
     const expired: ReplyActionResult = {
       ...actionResult,
       action: {
@@ -304,10 +308,12 @@ describe('ReplyReview', () => {
   it('disables execution when a visible approval expires without requiring a manual refresh', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-07-18T08:11:59.500Z'))
+
     const approvedDetail: LeadDetail = {
       ...detail,
       drafts: [{ ...detail.drafts[0], status: 'approved' }]
     }
+
     const expiring: ReplyActionResult = {
       ...actionResult,
       action: {
@@ -334,6 +340,7 @@ describe('ReplyReview', () => {
         ...detail,
         drafts: [{ ...detail.drafts[0], status: 'approved' }]
       }
+
       const result: ReplyActionResult = {
         ...actionResult,
         action: { ...actionResult.action, status }
@@ -355,6 +362,7 @@ describe('ReplyReview', () => {
       ...detail,
       drafts: [{ ...detail.drafts[0], status: 'approved' }]
     }
+
     const verified: ReplyActionResult = {
       action: { ...actionResult.action, status: 'verified' },
       auditEvents: [

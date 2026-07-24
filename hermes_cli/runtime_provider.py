@@ -49,6 +49,24 @@ def _getenv(name: str, default: str = "") -> str:
     return val if val is not None else default
 
 
+def _usable_api_key_candidate(value: Any) -> str:
+    """Return a usable API-key candidate, rejecting endpoint URLs.
+
+    A stale Desktop/session override once passed ``model.base_url`` through
+    the ``explicit_api_key`` slot.  The generic secret check accepts any
+    non-placeholder string, so Hermes sent ``Authorization: Bearer https://…``
+    and Ark correctly rejected the key format.  URLs are never valid static
+    API keys; skip them so named custom providers can continue to their
+    profile-scoped ``key_env`` credential.
+    """
+    if not isinstance(value, str):
+        return ""
+    candidate = value.strip()
+    if candidate.lower().startswith(("http://", "https://")):
+        return ""
+    return candidate if has_usable_secret(candidate) else ""
+
+
 def _normalize_custom_provider_name(value: str) -> str:
     return value.strip().lower().replace(" ", "-")
 
@@ -987,7 +1005,14 @@ def _resolve_named_custom_runtime(
         # fallback when key_env wasn't set explicitly.
         _host_derived_api_key(base_url),
     ]
-    api_key = next((candidate for candidate in api_key_candidates if has_usable_secret(candidate)), "")
+    api_key = next(
+        (
+            usable
+            for candidate in api_key_candidates
+            if (usable := _usable_api_key_candidate(candidate))
+        ),
+        "",
+    )
 
     result = {
         "provider": "custom",

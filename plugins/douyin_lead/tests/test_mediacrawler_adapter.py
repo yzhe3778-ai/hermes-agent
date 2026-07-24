@@ -708,16 +708,23 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
         "remaining_notes = config.CRAWLER_MAX_NOTES_COUNT\n"
         "while remaining_notes > 0:\n"
         '    for post_item in posts_res.get("data")[:remaining_notes]:\n'
+        "        callback=self.fetch_creator_video_detail\n"
+        "        limit=config.CRAWLER_MAX_NOTES_COUNT\n"
         "        pass\n",
         encoding="utf-8",
     )
     client_path = checkout / "media_platform" / "douyin" / "client.py"
     client_path.write_text(
         "# HERMES_DOUYIN_SEARCH_STREAM_PATCH_V1\n"
+        "# HERMES_DOUYIN_CREATOR_CAP_PATCH_V1\n"
         'SEARCH_STREAM = "/aweme/v1/web/general/search/stream/"\n'
         "expect_response(lambda response: True)\n"
         "def _decode_search_stream(payload):\n"
-        "    return payload\n",
+        "    return payload\n"
+        "async def get_all_user_aweme_posts(limit: Optional[int] = None):\n"
+        "    aweme_list = aweme_list[:remaining]\n"
+        "    if limit is not None and len(result) >= limit:\n"
+        "        break\n",
         encoding="utf-8",
     )
     cdp_path = checkout / "tools" / "cdp_browser.py"
@@ -745,10 +752,15 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
 
     client_path.write_text(
         "# HERMES_DOUYIN_SEARCH_STREAM_PATCH_V1\n"
+        "# HERMES_DOUYIN_CREATOR_CAP_PATCH_V1\n"
         'SEARCH_STREAM = "/aweme/v1/web/general/search/stream/"\n'
         "expect_response(lambda response: True)\n"
         "def _decode_search_stream(payload):\n"
-        "    return payload\n",
+        "    return payload\n"
+        "async def get_all_user_aweme_posts(limit: Optional[int] = None):\n"
+        "    aweme_list = aweme_list[:remaining]\n"
+        "    if limit is not None and len(result) >= limit:\n"
+        "        break\n",
         encoding="utf-8",
     )
 

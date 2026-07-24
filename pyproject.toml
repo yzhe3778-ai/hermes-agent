@@ -114,6 +114,10 @@ dependencies = [
   # by fastapi itself, so the dashboard's multipart upload endpoint would 500
   # without an explicit dependency here (and in the `web` extra below).
   "python-multipart>=0.0.9,<1",
+  # Enterprise lead workbooks are generated locally by the built-in Desktop
+  # capability. Keep this packaged so fresh macOS/Windows installs do not
+  # discover a missing Excel runtime only after a research task completes.
+  "openpyxl==3.1.5",
   "ptyprocess>=0.7.0,<1; sys_platform != 'win32'",
   "pywinpty>=2.0.0,<3; sys_platform == 'win32'",
   # Image resize recovery for the vision tools. Pillow shrinks oversized images

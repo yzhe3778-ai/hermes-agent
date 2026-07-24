@@ -40,6 +40,7 @@ POC_CAP_PATCH_MARKER = "HERMES_POC_CAP_PATCH_V1"
 SEARCH_STREAM_PATCH_MARKER = "HERMES_DOUYIN_SEARCH_STREAM_PATCH_V1"
 PERSISTENT_PROFILE_PATCH_MARKER = "HERMES_PERSISTENT_PROFILE_PATCH_V1"
 NAVIGATION_PATCH_MARKER = "HERMES_DOUYIN_NAVIGATION_PATCH_V1"
+CREATOR_CAP_PATCH_MARKER = "HERMES_DOUYIN_CREATOR_CAP_PATCH_V1"
 
 
 def _now() -> str:
@@ -193,9 +194,20 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
             marker in client_source
             for marker in (
                 SEARCH_STREAM_PATCH_MARKER,
+                CREATOR_CAP_PATCH_MARKER,
                 '"/aweme/v1/web/general/search/stream/"',
                 "expect_response(",
                 "_decode_search_stream",
+                "limit: Optional[int] = None",
+                "aweme_list = aweme_list[:remaining]",
+                "if limit is not None and len(result) >= limit:",
+            )
+        )
+        poc_cap_enforced = poc_cap_enforced and all(
+            marker in core_source
+            for marker in (
+                "callback=self.fetch_creator_video_detail",
+                "limit=config.CRAWLER_MAX_NOTES_COUNT",
             )
         )
 

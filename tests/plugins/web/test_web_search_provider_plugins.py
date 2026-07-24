@@ -182,6 +182,17 @@ class TestIsAvailable:
         monkeypatch.setenv("TAVILY_API_KEY", "real")
         assert p.is_available() is True
 
+    def test_tavily_reads_key_from_hermes_profile_store(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Desktop stores tool keys in profile .env instead of process env."""
+        _ensure_plugins_loaded()
+        from agent.web_search_registry import get_provider
+
+        p = get_provider("tavily")
+        assert p is not None
+        monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+        monkeypatch.setattr("hermes_cli.config.get_env_value", lambda name: "profile-key" if name == "TAVILY_API_KEY" else "")
+        assert p.is_available() is True
+
     def test_exa_requires_api_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _ensure_plugins_loaded()
         from agent.web_search_registry import get_provider

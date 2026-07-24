@@ -6,8 +6,6 @@ import {
   type CollectionJob,
   type CollectionJobEvent,
   type CollectionJobExport,
-  type CreateReportExportInput,
-  type CreateReportPreviewInput,
   type CollectionJobResultByKind,
   type CollectionJobResultKind,
   type CollectorLoginResult,
@@ -18,14 +16,18 @@ import {
   type CreateBenchmarkAccountInput,
   type CreateCollectionJobInput,
   type CreateLiveSessionInput,
+  type CreateReportExportInput,
+  type CreateReportPreviewInput,
   type CursorPage,
   type CursorPagination,
+  type DemandRadar,
   DouyinLeadApiError,
   type DouyinLeadClient,
   type DouyinLeadConfig,
   type DouyinLeadErrorPayload,
   type DouyinLeadHealth,
   type GenerateDraftInput,
+  type GetDemandRadarInput,
   type InsightReviewInput,
   isDouyinLeadErrorCode,
   type Lead,
@@ -343,12 +345,23 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
     return this.request(`/comment-insights/${resourceId(insightId)}`)
   }
 
+  getDemandRadar(input: GetDemandRadarInput = {}): Promise<DemandRadar> {
+    return this.request(
+      withQuery('/demand-radar', {
+        comparisonKey: input.comparisonKey,
+        includePartial: input.includePartial,
+        limit: input.limit
+      })
+    )
+  }
+
   reviewCommentInsight(insightId: string, input: InsightReviewInput): Promise<CommentInsightDetail> {
     return this.request(`/comment-insights/${resourceId(insightId)}/reviews`, 'POST', input)
   }
 
   async batchReviewCommentInsights(input: BatchInsightReviewInput): Promise<CommentInsightDetail[]> {
     const payload = await this.request<{ items: CommentInsightDetail[] }>('/comment-insights/reviews', 'POST', input)
+
     return payload.items
   }
 

@@ -310,3 +310,27 @@ class BenchmarkItemSnapshotRecord:
     raw_ref: str | None
     created_at: str
 
+
+@dataclass(frozen=True)
+class DemandClusterRecord:
+    id: str
+    workspace_id: str
+    analysis_run_id: str
+    cluster_key: str
+    name: str
+    summary: str
+    support_count: int
+    support_rate: float
+    average_confidence: float
+    risk_distribution: dict[str, int]
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class DemandClusterMemberRecord:
+    workspace_id: str
+    demand_cluster_id: str
+    comment_insight_id: str
+    member_weight: float
+    created_at: str

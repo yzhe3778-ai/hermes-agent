@@ -19,6 +19,8 @@ from plugins.douyin_lead.domain.models import (
     CommentInsightRecord,
     CommentRecord,
     ContentItemRecord,
+    DemandClusterMemberRecord,
+    DemandClusterRecord,
     InsightReviewRecord,
     LeadRecord,
     LiveEventRecord,
@@ -383,6 +385,33 @@ def _comment_insight(row: sqlite3.Row) -> CommentInsightRecord:
         intent_labels=json.loads(row["intent_labels_json"]),
         risk_labels=json.loads(row["risk_labels_json"]),
         model_ref=row["model_ref"],
+        created_at=row["created_at"],
+    )
+
+
+def _demand_cluster(row: sqlite3.Row) -> DemandClusterRecord:
+    return DemandClusterRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        analysis_run_id=row["analysis_run_id"],
+        cluster_key=row["cluster_key"],
+        name=row["name"],
+        summary=row["summary"],
+        support_count=int(row["support_count"]),
+        support_rate=float(row["support_rate"]),
+        average_confidence=float(row["average_confidence"]),
+        risk_distribution=json.loads(row["risk_distribution_json"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _demand_cluster_member(row: sqlite3.Row) -> DemandClusterMemberRecord:
+    return DemandClusterMemberRecord(
+        workspace_id=row["workspace_id"],
+        demand_cluster_id=row["demand_cluster_id"],
+        comment_insight_id=row["comment_insight_id"],
+        member_weight=float(row["member_weight"]),
         created_at=row["created_at"],
     )
 
@@ -2351,6 +2380,158 @@ class CommentInsightRepository:
         has_more = len(rows) > limit
         items = [_comment_insight(row) for row in rows[:limit]]
         return items, offset + limit if has_more else None
+
+    def list_for_run(
+        self, workspace_id: str, analysis_run_id: str
+    ) -> list[CommentInsightRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM comment_insights
+                WHERE workspace_id = ? AND analysis_run_id = ?
+                ORDER BY created_at, id
+                """,
+                (workspace_id, analysis_run_id),
+            ).fetchall()
+        return [_comment_insight(row) for row in rows]
+
+
+class DemandClusterRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def replace_for_run(
+        self,
+        *,
+        workspace_id: str,
+        analysis_run_id: str,
+        clusters: list[dict[str, Any]],
+    ) -> list[DemandClusterRecord]:
+        now = _now()
+        with self.database.transaction() as conn:
+            existing_ids = [
+                row["id"]
+                for row in conn.execute(
+                    """
+                    SELECT id FROM demand_clusters
+                    WHERE workspace_id = ? AND analysis_run_id = ?
+                    """,
+                    (workspace_id, analysis_run_id),
+                ).fetchall()
+            ]
+            if existing_ids:
+                placeholders = ",".join("?" for _ in existing_ids)
+                conn.execute(
+                    f"DELETE FROM demand_cluster_members WHERE demand_cluster_id IN ({placeholders})",
+                    tuple(existing_ids),
+                )
+                conn.execute(
+                    "DELETE FROM demand_clusters WHERE workspace_id = ? AND analysis_run_id = ?",
+                    (workspace_id, analysis_run_id),
+                )
+            for cluster in clusters:
+                cluster_id = _id("cluster")
+                conn.execute(
+                    """
+                    INSERT INTO demand_clusters(
+                        id, workspace_id, analysis_run_id, cluster_key, name,
+                        summary, support_count, support_rate, average_confidence,
+                        risk_distribution_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        cluster_id,
+                        workspace_id,
+                        analysis_run_id,
+                        cluster["cluster_key"],
+                        cluster["name"],
+                        cluster["summary"],
+                        cluster["support_count"],
+                        cluster["support_rate"],
+                        cluster["average_confidence"],
+                        _json(cluster["risk_distribution"]),
+                        now,
+                        now,
+                    ),
+                )
+                for insight_id, weight in cluster["members"]:
+                    conn.execute(
+                        """
+                        INSERT INTO demand_cluster_members(
+                            workspace_id, demand_cluster_id, comment_insight_id,
+                            member_weight, created_at
+                        ) VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (workspace_id, cluster_id, insight_id, weight, now),
+                    )
+            rows = conn.execute(
+                """
+                SELECT * FROM demand_clusters
+                WHERE workspace_id = ? AND analysis_run_id = ?
+                ORDER BY support_count DESC, support_rate DESC, cluster_key
+                """,
+                (workspace_id, analysis_run_id),
+            ).fetchall()
+        return [_demand_cluster(row) for row in rows]
+
+    def list_for_runs(
+        self, workspace_id: str, analysis_run_ids: list[str]
+    ) -> list[DemandClusterRecord]:
+        if not analysis_run_ids:
+            return []
+        placeholders = ",".join("?" for _ in analysis_run_ids)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM demand_clusters
+                WHERE workspace_id = ? AND analysis_run_id IN ({placeholders})
+                ORDER BY analysis_run_id, support_count DESC, cluster_key
+                """,
+                [workspace_id, *analysis_run_ids],
+            ).fetchall()
+        return [_demand_cluster(row) for row in rows]
+
+    def list_evidence(
+        self,
+        workspace_id: str,
+        demand_cluster_id: str,
+        *,
+        limit: int = 3,
+    ) -> list[tuple[DemandClusterMemberRecord, CommentInsightRecord]]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    demand_cluster_members.workspace_id AS member_workspace_id,
+                    demand_cluster_members.demand_cluster_id,
+                    demand_cluster_members.comment_insight_id,
+                    demand_cluster_members.member_weight,
+                    demand_cluster_members.created_at AS member_created_at,
+                    comment_insights.*
+                FROM demand_cluster_members
+                JOIN comment_insights
+                  ON comment_insights.id = demand_cluster_members.comment_insight_id
+                 AND comment_insights.workspace_id = demand_cluster_members.workspace_id
+                WHERE demand_cluster_members.workspace_id = ?
+                  AND demand_cluster_members.demand_cluster_id = ?
+                ORDER BY demand_cluster_members.member_weight DESC,
+                         comment_insights.confidence DESC,
+                         comment_insights.id
+                LIMIT ?
+                """,
+                (workspace_id, demand_cluster_id, limit),
+            ).fetchall()
+        result = []
+        for row in rows:
+            member = DemandClusterMemberRecord(
+                workspace_id=row["member_workspace_id"],
+                demand_cluster_id=row["demand_cluster_id"],
+                comment_insight_id=row["comment_insight_id"],
+                member_weight=float(row["member_weight"]),
+                created_at=row["member_created_at"],
+            )
+            result.append((member, _comment_insight(row)))
+        return result
 
 
 class InsightReviewRepository:

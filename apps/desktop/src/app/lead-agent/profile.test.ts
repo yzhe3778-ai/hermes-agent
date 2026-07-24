@@ -54,6 +54,8 @@ describe('ensureLeadAcquisitionProfile', () => {
     expect(LEAD_PROFILE_SOUL).toContain('products 不能替代 product_focus')
     expect(LEAD_PROFILE_SOUL).toContain('mail_status 是发送状态，不能替代 status')
     expect(LEAD_PROFILE_SOUL).toContain('data_quality.passed=false')
+    expect(LEAD_PROFILE_SOUL).toContain('Tavily API')
+    expect(LEAD_PROFILE_SOUL).toContain('浏览器逐家打开官网')
   })
 
   it('reuses an existing profile without recreating it', async () => {

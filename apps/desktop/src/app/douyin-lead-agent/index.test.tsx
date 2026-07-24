@@ -38,6 +38,7 @@ const listCommentInsights = vi.fn()
 const getCommentInsight = vi.fn()
 const reviewCommentInsight = vi.fn()
 const batchReviewCommentInsights = vi.fn()
+const getDemandRadar = vi.fn()
 const getLead = vi.fn()
 const listReplyActions = vi.fn()
 const getReplyAction = vi.fn()
@@ -235,6 +236,7 @@ function renderView() {
     getCommentInsight,
     reviewCommentInsight,
     batchReviewCommentInsights,
+    getDemandRadar,
     createReportExport,
     createReportPreview,
     downloadReportExport,
@@ -341,6 +343,14 @@ beforeEach(() => {
   createAnalysisRun.mockResolvedValue(null)
   reviewCommentInsight.mockResolvedValue(null)
   batchReviewCommentInsights.mockResolvedValue([])
+  getDemandRadar.mockResolvedValue({
+    availableComparisons: [],
+    comparisonKey: null,
+    excludedRuns: [],
+    includedRuns: [],
+    taxonomyVersion: null,
+    topics: []
+  })
   listJobs.mockResolvedValue({ items: [], nextCursor: null })
   listJobResults.mockResolvedValue({ items: [], nextCursor: null })
   exportJobResults.mockResolvedValue({
@@ -376,7 +386,7 @@ afterEach(() => {
 })
 
 describe('DouyinLeadAgentView', () => {
-  it('provides six URL-backed workspace pages and labels unfinished modules honestly', async () => {
+  it('provides six URL-backed workspace pages with real domain surfaces', async () => {
     renderView()
 
     expect((await screen.findByRole('button', { name: '任务中心' })).getAttribute('aria-current')).toBe('page')
@@ -391,26 +401,25 @@ describe('DouyinLeadAgentView', () => {
     expect(screen.getByText(/页面打开不会启动采集或发送回复/)).toBeTruthy()
     expect(window.location.search).toBe('?view=reports')
 
-    const deferredPages = [
-      ['需求雷达', 'radar'],
-      ['回复审核', 'replies']
-    ] as const
+    fireEvent.click(screen.getByRole('button', { name: '需求雷达' }))
+    expect(await screen.findByRole('heading', { name: '需求雷达' })).toBeTruthy()
+    expect(screen.getByText(/只比较范围和分类版本一致/)).toBeTruthy()
+    expect(window.location.search).toBe('?view=radar')
 
-    for (const [label, view] of deferredPages) {
-      fireEvent.click(screen.getByRole('button', { name: label }))
-      expect(await screen.findByRole('heading', { name: label })).toBeTruthy()
-      expect(screen.getByText('该模块将在后续单元接入真实数据')).toBeTruthy()
-      expect(window.location.search).toBe(`?view=${view}`)
-    }
+    fireEvent.click(screen.getByRole('button', { name: '回复审核' }))
+    expect(await screen.findByRole('heading', { name: '回复审核' })).toBeTruthy()
+    expect(screen.getByText(/页面打开只读/)).toBeTruthy()
+    expect(window.location.search).toBe('?view=replies')
   })
 
-  it('opens a deferred page without provisioning a profile or reading business data', async () => {
+  it('opens demand radar read-only without provisioning a profile or starting external work', async () => {
     window.history.replaceState({}, '', '/douyin-lead-agent?view=radar')
 
     renderView()
 
     expect(await screen.findByRole('heading', { name: '需求雷达' })).toBeTruthy()
-    expect(screen.getByText('该模块将在后续单元接入真实数据')).toBeTruthy()
+    expect(await screen.findByText('还没有可比较的完整分析批次')).toBeTruthy()
+    expect(getDemandRadar).toHaveBeenCalledWith({ comparisonKey: undefined, includePartial: false, limit: 8 })
     expect(ensureProfile).not.toHaveBeenCalled()
     expect(getHealth).not.toHaveBeenCalled()
     expect(getConfig).not.toHaveBeenCalled()
@@ -424,6 +433,22 @@ describe('DouyinLeadAgentView', () => {
     expect(executeReplyAction).not.toHaveBeenCalled()
   })
 
+  it('opens reply review with read-only queue queries and no external action', async () => {
+    window.history.replaceState({}, '', '/douyin-lead-agent?view=replies')
+    listLeads.mockResolvedValue({ items: [], nextCursor: null })
+    listReplyActions.mockResolvedValue({ items: [], nextCursor: null })
+
+    renderView()
+
+    expect(await screen.findByRole('heading', { name: '回复审核' })).toBeTruthy()
+    expect(await screen.findByText('没有待审核回复')).toBeTruthy()
+    expect(listLeads).toHaveBeenCalledWith({ limit: 100 })
+    expect(listReplyActions).toHaveBeenCalledWith({ limit: 100 })
+    expect(startCollectorService).not.toHaveBeenCalled()
+    expect(openCollectorLogin).not.toHaveBeenCalled()
+    expect(executeReplyAction).not.toHaveBeenCalled()
+    expect(verifyReplyAction).not.toHaveBeenCalled()
+  })
 
   it('opens report export without starting collector services', async () => {
     listJobs.mockResolvedValue({ items: [], nextCursor: null })
@@ -446,6 +471,7 @@ describe('DouyinLeadAgentView', () => {
       id: 'job-completed',
       status: 'completed'
     }
+
     listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
     listCommentInsights.mockResolvedValue({ items: [], nextCursor: null })
 
@@ -779,6 +805,7 @@ describe('DouyinLeadAgentView', () => {
       id: 'job-completed',
       status: 'completed'
     }
+
     listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
     listJobResults.mockResolvedValue({ items: [], nextCursor: null })
     analyzeJob.mockResolvedValue(completedJob)
@@ -798,6 +825,7 @@ describe('DouyinLeadAgentView', () => {
       id: 'job-completed',
       status: 'completed'
     }
+
     const candidate = {
       ...leadDetail,
       lead: { ...leadDetail.lead, status: 'candidate' as const }
@@ -825,7 +853,6 @@ describe('DouyinLeadAgentView', () => {
     await waitFor(() => {
       expect((screen.getByRole('button', { name: '排除' }) as HTMLButtonElement).disabled).toBe(false)
     })
-
   })
 
   it('lets the operator explicitly dismiss an AI-scored comment', async () => {
@@ -835,6 +862,7 @@ describe('DouyinLeadAgentView', () => {
       id: 'job-completed',
       status: 'completed'
     }
+
     const candidate = {
       ...leadDetail,
       lead: { ...leadDetail.lead, status: 'candidate' as const }

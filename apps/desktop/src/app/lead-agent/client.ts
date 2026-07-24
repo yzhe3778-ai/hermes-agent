@@ -1,4 +1,4 @@
-const LEAD_AGENT_API = 'http://127.0.0.1:17680/api'
+const LEAD_AGENT_API = '/api/capabilities/lead-agent'
 
 export interface LeadBrief {
   city: string
@@ -135,17 +135,23 @@ export class LeadAgentApiError extends Error {
   }
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${LEAD_AGENT_API}${path}`, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) }
-  })
+interface ApiRequestInit {
+  body?: string
+  method?: string
+}
 
-  const payload = (await response.json()) as T & { error?: string }
+async function api<T>(path: string, init?: ApiRequestInit): Promise<T> {
+  const bridge = typeof window === 'undefined' ? null : window.hermesDesktop
 
-  if (!response.ok) {
-    throw new LeadAgentApiError(payload.error || `Lead Agent HTTP ${response.status}`, response.status)
+  if (!bridge?.api) {
+    throw new LeadAgentApiError('Hermes Desktop API bridge 不可用，请在 Hermes Desktop 中打开本页。', 0)
   }
+
+  const payload = (await bridge.api<T & { error?: string }>({
+    path: `${LEAD_AGENT_API}${path}`,
+    ...(init?.method ? { method: init.method } : {}),
+    ...(init?.body !== undefined ? { body: init.body } : {})
+  })) as T & { error?: string }
 
   return payload
 }

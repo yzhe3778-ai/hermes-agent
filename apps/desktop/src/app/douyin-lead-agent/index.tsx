@@ -6,16 +6,20 @@ import { cn } from '@/lib/utils'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
-import { BenchmarkAccountsPage, type BenchmarkAccountsClient } from './benchmark-accounts'
+import { type BenchmarkAccountsClient, BenchmarkAccountsPage } from './benchmark-accounts'
 import { douyinLeadClient } from './client'
 import { CommentInsights } from './comment-insights'
-import { ReportExportPage } from './report-export'
-import { DeferredWorkspacePage } from './deferred-workspace-page'
+import { type DemandRadarClient, DemandRadarPage } from './demand-radar'
 import { DOUYIN_LEAD_PROFILE_ID } from './profile'
+import { type ReplyReviewClient, ReplyReviewPage } from './reply-review-page'
+import { ReportExportPage } from './report-export'
 import { TaskCenter, type TaskCenterClient } from './task-center'
 import { DOUYIN_WORKSPACE_VIEWS, type DouyinWorkspaceView, WorkspaceNav } from './workspace-nav'
 
-export type DouyinLeadWorkspaceClient = TaskCenterClient & BenchmarkAccountsClient &
+export type DouyinLeadWorkspaceClient = TaskCenterClient &
+  BenchmarkAccountsClient &
+  DemandRadarClient &
+  ReplyReviewClient &
   React.ComponentProps<typeof CommentInsights>['client'] &
   React.ComponentProps<typeof ReportExportPage>['client']
 
@@ -74,11 +78,13 @@ export function DouyinLeadAgentView({
         <CommentInsights client={client} />
       ) : activeView === 'benchmarks' ? (
         <BenchmarkAccountsPage client={client} />
+      ) : activeView === 'radar' ? (
+        <DemandRadarPage client={client} />
+      ) : activeView === 'replies' ? (
+        <ReplyReviewPage client={client} />
       ) : activeView === 'reports' ? (
         <ReportExportPage client={client} />
-      ) : (
-        <DeferredWorkspacePage view={activeView} />
-      )}
+      ) : null}
     </section>
   )
 }

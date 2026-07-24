@@ -938,3 +938,16 @@ def test_analysis_run_api_creates_insights_and_reviews(
     assert reviewed.status_code == 200
     assert reviewed.json()["effectiveInsight"]["isRealDemand"] is True
     assert reviewed.json()["aiInsight"]["id"] == insight_id
+
+    radar = client.get(
+        "/api/plugins/douyin-lead/demand-radar",
+        params={"comparisonKey": run["comparisonKey"], "limit": 8},
+    )
+    assert radar.status_code == 200
+    radar_payload = radar.json()
+    assert radar_payload["comparisonKey"] == run["comparisonKey"]
+    assert radar_payload["includedRuns"][0]["analysisRunId"] == run["id"]
+    assert radar_payload["topics"][0]["representativeEvidence"][0]["text"]
+    serialized_radar = radar.text.lower()
+    assert "raw_ref" not in serialized_radar
+    assert "cookie" not in serialized_radar

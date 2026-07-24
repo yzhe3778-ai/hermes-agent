@@ -130,6 +130,10 @@ git -C "$MEDIACRAWLER_CHECKOUT" apply --check --unidiff-zero \
   /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-navigation-v1.patch
 git -C "$MEDIACRAWLER_CHECKOUT" apply --unidiff-zero \
   /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-navigation-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply --check \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-creator-cap-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-creator-cap-v1.patch
 ```
 
 适配器会验证补丁标记与关键截断逻辑；缺失时返回
@@ -143,6 +147,8 @@ git -C "$MEDIACRAWLER_CHECKOUT" apply --unidiff-zero \
 导航补丁在抖音首页主文档收到 HTTP 响应后继续执行，不再等待可能长期
 不结束的 `load` 或 `domcontentloaded`，避免出现“登录有效、页面已返回
 200，但 30 秒后仍超时”的假失败。
+Creator 限额补丁在上游分页和作品详情请求阶段执行 `CRAWLER_MAX_NOTES_COUNT`，
+避免“网络层抓取全部作品、Hermes 只在导入时截断”的假限额。
 
 在“抖音获客”工作台创建任务时固定使用：
 

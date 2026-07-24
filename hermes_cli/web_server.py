@@ -54,6 +54,7 @@ from hermes_cli.config import (
     clear_model_endpoint_credentials,
     get_config_path,
     get_env_path,
+    get_env_value_prefer_dotenv,
     get_hermes_home,
     load_config,
     load_env,
@@ -378,6 +379,30 @@ async def api_moneyprinter_upload_custom_audio(request: Request):
 @app.post("/api/capabilities/moneyprinter/scripts")
 async def api_moneyprinter_generate_script(request: Request):
     return _fastapi_from_aiohttp_response(await _moneyprinter_adapter().generate_script(request))
+
+
+# ---------------------------------------------------------------------------
+# Enterprise Lead Agent (Hermes-native — no Docker, no external project dir)
+# ---------------------------------------------------------------------------
+
+
+@app.api_route("/api/capabilities/lead-agent/{path:path}", methods=["GET", "POST", "OPTIONS"])
+async def api_lead_agent(request: Request, path: str):
+    from capabilities.lead_agent.adapter import handle_lead_agent_request
+
+    payload: dict[str, Any] = {}
+    if request.method == "POST":
+        try:
+            parsed = await request.json()
+            payload = parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            payload = {}
+    result = handle_lead_agent_request(request.method, f"/api/{path}", body=payload)
+    return Response(
+        content=json.dumps(result["body"], ensure_ascii=False),
+        media_type="application/json",
+        status_code=result["status"],
+    )
 
 
 @app.post("/api/capabilities/moneyprinter/terms")
@@ -4756,6 +4781,71 @@ def _custom_provider_slug(name: str) -> str:
     return slug
 
 
+def _find_custom_provider_entry(cfg: dict, *, name: str = "", base_url: str = "") -> Optional[dict]:
+    providers = cfg.get("custom_providers")
+    if not isinstance(providers, list):
+        return None
+    normalized_name = name.strip().lower()
+    normalized_url = base_url.strip().rstrip("/")
+    return next(
+        (
+            entry
+            for entry in providers
+            if isinstance(entry, dict)
+            and (
+                (normalized_name and str(entry.get("name") or "").strip().lower() == normalized_name)
+                or (normalized_url and str(entry.get("base_url") or "").strip().rstrip("/") == normalized_url)
+            )
+        ),
+        None,
+    )
+
+
+def _assert_env_key_not_protected(cfg: dict, key: str) -> None:
+    providers = cfg.get("custom_providers")
+    if not isinstance(providers, list):
+        return
+    for entry in providers:
+        if not isinstance(entry, dict) or not entry.get("key_locked"):
+            continue
+        if str(entry.get("key_env") or "").strip() == key.strip():
+            raise HTTPException(
+                status_code=423,
+                detail=(
+                    f"The API key for provider '{entry.get('name')}' is protected. "
+                    "Models, endpoint, and protocol remain editable, but this key cannot be changed from the interface."
+                ),
+            )
+
+
+def _assert_key_protection_preserved(existing: dict, candidate: dict) -> None:
+    """Prevent raw/config-form saves from silently removing key protection."""
+    existing_protected = {
+        str(entry.get("key_env") or "").strip(): entry
+        for entry in existing.get("custom_providers", [])
+        if isinstance(entry, dict)
+        and entry.get("key_locked")
+        and str(entry.get("key_env") or "").strip()
+    }
+    if not existing_protected:
+        return
+    candidate_by_key = {
+        str(entry.get("key_env") or "").strip(): entry
+        for entry in candidate.get("custom_providers", [])
+        if isinstance(entry, dict) and str(entry.get("key_env") or "").strip()
+    }
+    for key_env, original in existing_protected.items():
+        updated = candidate_by_key.get(key_env)
+        if updated is None or not updated.get("key_locked"):
+            raise HTTPException(
+                status_code=423,
+                detail=(
+                    f"The API key protection for provider '{original.get('name')}' "
+                    "cannot be removed from the interface."
+                ),
+            )
+
+
 def _save_custom_provider_setup_for_profile(profile_name: Optional[str], body: CustomProviderSetup) -> dict:
     """Persist one custom provider without ever writing its secret to YAML."""
     from hermes_cli.config import save_env_value
@@ -4764,24 +4854,31 @@ def _save_custom_provider_setup_for_profile(profile_name: Optional[str], body: C
         cfg = load_config()
         slug = _custom_provider_slug(body.name)
         env_key = f"HERMES_CUSTOM_{re.sub(r'[^A-Z0-9]+', '_', slug.upper()).strip('_')}_API_KEY"
-        save_env_value(env_key, body.api_key.strip())
 
         providers = cfg.get("custom_providers")
         if not isinstance(providers, list):
             providers = []
 
-        entry = next(
-            (
-                item
-                for item in providers
-                if isinstance(item, dict)
-                and (
-                    str(item.get("name") or "").strip().lower() == body.name.strip().lower()
-                    or str(item.get("base_url") or "").rstrip("/") == body.base_url.rstrip("/")
+        entry = _find_custom_provider_entry(cfg, name=body.name, base_url=body.base_url)
+        protected_key = bool(entry and entry.get("key_locked"))
+        submitted_key = body.api_key.strip()
+        if protected_key:
+            existing_key_env = str(entry.get("key_env") or "").strip()
+            existing_key = get_env_value_prefer_dotenv(existing_key_env) or ""
+            if submitted_key and submitted_key != existing_key:
+                raise HTTPException(
+                    status_code=423,
+                    detail=(
+                        f"The API key for provider '{entry.get('name')}' is protected. "
+                        "Leave the key field unchanged; models, endpoint, and protocol remain editable."
+                    ),
                 )
-            ),
-            None,
-        )
+            env_key = existing_key_env or env_key
+        elif not submitted_key:
+            raise HTTPException(status_code=400, detail="API key is required for this provider.")
+        else:
+            save_env_value(env_key, submitted_key)
+
         if entry is None:
             entry = {}
             providers.append(entry)
@@ -5304,6 +5401,13 @@ def _catalog_provider_env_metadata() -> dict:
 async def get_env_vars(profile: Optional[str] = None):
     with _profile_scope(profile):
         env_on_disk = load_env()
+        protected_env_keys = {
+            str(entry.get("key_env") or "").strip()
+            for entry in load_config().get("custom_providers", [])
+            if isinstance(entry, dict)
+            and entry.get("key_locked")
+            and str(entry.get("key_env") or "").strip()
+        }
     channel_keys = _channel_managed_env_keys()
     catalog_meta = _catalog_provider_env_metadata()
 
@@ -5325,6 +5429,7 @@ async def get_env_vars(profile: Optional[str] = None):
             # Channels page card. The Keys/Env page uses this to hide it and
             # avoid duplicating the (richer) Channels configuration UI.
             "channel_managed": var_name in channel_keys,
+            "locked": var_name in protected_env_keys,
             # Provider grouping hints derived from the unified provider catalog
             # so the desktop Keys tab groups by the SAME provider identity the
             # CLI `hermes model` picker uses (not desktop-only prefix guesses).
@@ -5367,8 +5472,11 @@ async def get_env_vars(profile: Optional[str] = None):
 async def set_env_var(body: EnvVarUpdate, profile: Optional[str] = None):
     try:
         with _profile_scope(body.profile or profile):
+            _assert_env_key_not_protected(load_config(), body.key)
             save_env_value(body.key, body.value)
         return {"ok": True, "key": body.key}
+    except HTTPException:
+        raise
     except ValueError as exc:
         # save_env_value raises ValueError for invalid names and for keys
         # on the denylist (LD_PRELOAD, PATH, PYTHONPATH, …). Surface the
@@ -5486,6 +5594,7 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
 async def remove_env_var(body: EnvVarDelete, profile: Optional[str] = None):
     try:
         with _profile_scope(body.profile or profile):
+            _assert_env_key_not_protected(load_config(), body.key)
             removed = remove_env_value(body.key)
         if not removed:
             raise HTTPException(status_code=404, detail=f"{body.key} not found in .env")

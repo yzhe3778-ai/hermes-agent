@@ -115,6 +115,8 @@ export interface EnvVarInfo {
   description: string
   is_password: boolean
   is_set: boolean
+  /** API key is protected from UI edits; provider/model settings stay editable. */
+  locked?: boolean
   // Backend-derived provider grouping hints (from the unified provider catalog
   // in hermes_cli/provider_catalog.py). When present, the Keys tab groups by
   // this provider identity — the SAME one `hermes model` uses — instead of

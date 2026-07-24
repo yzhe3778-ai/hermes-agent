@@ -1,0 +1,45 @@
+diff --git a/media_platform/douyin/client.py b/media_platform/douyin/client.py
+--- a/media_platform/douyin/client.py
++++ b/media_platform/douyin/client.py
+@@ -395,4 +395,10 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
+-    async def get_all_user_aweme_posts(self, sec_user_id: str, callback: Optional[Callable] = None):
++    async def get_all_user_aweme_posts(
++        self,
++        sec_user_id: str,
++        callback: Optional[Callable] = None,
++        limit: Optional[int] = None,
++    ):
++        # HERMES_DOUYIN_CREATOR_CAP_PATCH_V1
+         posts_has_more = 1
+         max_cursor = ""
+         result = []
+@@ -401,8 +407,13 @@ class DouYinClient(AbstractApiClient, ProxyRefreshMixin):
+             posts_has_more = aweme_post_res.get("has_more", 0)
+             max_cursor = aweme_post_res.get("max_cursor")
+             aweme_list = aweme_post_res.get("aweme_list") if aweme_post_res.get("aweme_list") else []
++            remaining = None if limit is None else max(0, limit - len(result))
++            if remaining is not None:
++                aweme_list = aweme_list[:remaining]
+             utils.logger.info(f"[DouYinClient.get_all_user_aweme_posts] get sec_user_id:{sec_user_id} video len : {len(aweme_list)}")
+             if callback:
+                 await callback(aweme_list)
+             result.extend(aweme_list)
++            if limit is not None and len(result) >= limit:
++                break
+         return result
+diff --git a/media_platform/douyin/core.py b/media_platform/douyin/core.py
+--- a/media_platform/douyin/core.py
++++ b/media_platform/douyin/core.py
+@@ -294,7 +294,11 @@ class DouYinCrawler(AbstractCrawler):
+                 await douyin_store.save_creator(user_id, creator=creator_info)
+ 
+             # Get all video information of the creator
+-            all_video_list = await self.dy_client.get_all_user_aweme_posts(sec_user_id=user_id, callback=self.fetch_creator_video_detail)
++            all_video_list = await self.dy_client.get_all_user_aweme_posts(
++                sec_user_id=user_id,
++                callback=self.fetch_creator_video_detail,
++                limit=config.CRAWLER_MAX_NOTES_COUNT,
++            )
+ 
+             video_ids = [video_item.get("aweme_id") for video_item in all_video_list]
+             await self.batch_get_note_comments(video_ids)

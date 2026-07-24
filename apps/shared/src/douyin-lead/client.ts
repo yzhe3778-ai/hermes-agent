@@ -21,8 +21,10 @@ import type {
   CursorPage,
   CursorPagination,
   DouyinLeadConfig,
+  DemandRadar,
   DouyinLeadHealth,
   GenerateDraftInput,
+  GetDemandRadarInput,
   InsightReviewInput,
   Lead,
   LeadReviewStatus,
@@ -43,60 +45,90 @@ import type {
   ReportPreview,
   RequestReplyApprovalInput,
   ReviseDraftInput,
-  UpdateDouyinLeadConfigInput
-} from './types'
+  UpdateDouyinLeadConfigInput,
+} from "./types";
 
 export interface DouyinLeadClient {
-  analyzeJob(jobId: string): Promise<CollectionJob>
-  createBenchmarkAccount(input: CreateBenchmarkAccountInput): Promise<BenchmarkAccount>
-  getBenchmarkAccount(accountId: string): Promise<BenchmarkAccountDetail>
-  listBenchmarkAccounts(input?: { limit?: number }): Promise<CursorPage<BenchmarkAccount>>
-  startBenchmarkResearch(accountId: string): Promise<BenchmarkAccountDetail>
-  batchReviewCommentInsights(input: BatchInsightReviewInput): Promise<CommentInsightDetail[]>
-  createAnalysisRun(input: CreateAnalysisRunInput): Promise<AnalysisRun>
-  getCommentInsight(insightId: string): Promise<CommentInsightDetail>
-  listAnalysisRuns(input?: ListAnalysisRunsInput): Promise<CursorPage<AnalysisRun>>
-  listCommentInsights(input: ListCommentInsightsInput): Promise<CursorPage<CommentInsightSummary>>
-  reviewCommentInsight(insightId: string, input: InsightReviewInput): Promise<CommentInsightDetail>
-  approveDraft(draftId: string): Promise<ReplyDraft>
-  cancelJob(jobId: string): Promise<CollectionJob>
-  getCollectorService(): Promise<CollectorServiceStatus>
-  createJob(input: CreateCollectionJobInput): Promise<CollectionJob>
-  createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession>
-  executeReplyAction(actionId: string): Promise<ReplyActionResult>
-  generateDrafts(leadId: string, input: GenerateDraftInput): Promise<ReplyDraft[]>
-  getConfig(): Promise<DouyinLeadConfig>
-  getHealth(): Promise<DouyinLeadHealth>
-  getJob(jobId: string): Promise<CollectionJob>
-  getLead(leadId: string): Promise<LeadDetail>
-  getReplyAction(actionId: string): Promise<ReplyActionResult>
-  listJobs(input: ListJobsInput): Promise<CursorPage<CollectionJob>>
-  listJobEvents(jobId: string, input: CursorPagination): Promise<CursorPage<CollectionJobEvent>>
+  analyzeJob(jobId: string): Promise<CollectionJob>;
+  createBenchmarkAccount(
+    input: CreateBenchmarkAccountInput,
+  ): Promise<BenchmarkAccount>;
+  getBenchmarkAccount(accountId: string): Promise<BenchmarkAccountDetail>;
+  listBenchmarkAccounts(input?: {
+    limit?: number;
+  }): Promise<CursorPage<BenchmarkAccount>>;
+  startBenchmarkResearch(accountId: string): Promise<BenchmarkAccountDetail>;
+  batchReviewCommentInsights(
+    input: BatchInsightReviewInput,
+  ): Promise<CommentInsightDetail[]>;
+  createAnalysisRun(input: CreateAnalysisRunInput): Promise<AnalysisRun>;
+  getCommentInsight(insightId: string): Promise<CommentInsightDetail>;
+  getDemandRadar(input?: GetDemandRadarInput): Promise<DemandRadar>;
+  listAnalysisRuns(
+    input?: ListAnalysisRunsInput,
+  ): Promise<CursorPage<AnalysisRun>>;
+  listCommentInsights(
+    input: ListCommentInsightsInput,
+  ): Promise<CursorPage<CommentInsightSummary>>;
+  reviewCommentInsight(
+    insightId: string,
+    input: InsightReviewInput,
+  ): Promise<CommentInsightDetail>;
+  approveDraft(draftId: string): Promise<ReplyDraft>;
+  cancelJob(jobId: string): Promise<CollectionJob>;
+  getCollectorService(): Promise<CollectorServiceStatus>;
+  createJob(input: CreateCollectionJobInput): Promise<CollectionJob>;
+  createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession>;
+  executeReplyAction(actionId: string): Promise<ReplyActionResult>;
+  generateDrafts(
+    leadId: string,
+    input: GenerateDraftInput,
+  ): Promise<ReplyDraft[]>;
+  getConfig(): Promise<DouyinLeadConfig>;
+  getHealth(): Promise<DouyinLeadHealth>;
+  getJob(jobId: string): Promise<CollectionJob>;
+  getLead(leadId: string): Promise<LeadDetail>;
+  getReplyAction(actionId: string): Promise<ReplyActionResult>;
+  listJobs(input: ListJobsInput): Promise<CursorPage<CollectionJob>>;
+  listJobEvents(
+    jobId: string,
+    input: CursorPagination,
+  ): Promise<CursorPage<CollectionJobEvent>>;
   listJobResults<Kind extends CollectionJobResultKind>(
     jobId: string,
     kind: Kind,
-    input: CursorPagination
-  ): Promise<CursorPage<CollectionJobResultByKind[Kind]>>
-  listLeads(input: ListLeadsInput): Promise<CursorPage<Lead>>
-  updateLeadStatus(leadId: string, status: LeadReviewStatus): Promise<Lead>
-  listLiveEvents(liveSessionId: string, input: ListLiveEventsInput): Promise<LiveEventPage>
-  listReplyActions(input: ListReplyActionsInput): Promise<CursorPage<ReplyAction>>
-  openCollectorLogin(): Promise<CollectorLoginResult>
-  pauseJob(jobId: string): Promise<CollectionJob>
-  prepareReplyAction(draftId: string): Promise<ReplyAction>
-  requestReplyApproval(actionId: string, input: RequestReplyApprovalInput): Promise<ReplyAction>
-  rejectDraft(draftId: string): Promise<ReplyDraft>
-  reviseDraft(draftId: string, input: ReviseDraftInput): Promise<ReplyDraft>
-  startJob(jobId: string): Promise<CollectionJob>
-  startCollectorService(): Promise<CollectorServiceStatus>
-  stopCollectorService(): Promise<CollectorServiceStatus>
-  stopLiveSession(liveSessionId: string): Promise<LiveSession>
-  updateConfig(input: UpdateDouyinLeadConfigInput): Promise<DouyinLeadConfig>
-  createReportExport(input: CreateReportExportInput): Promise<ReportExport>
-  createReportPreview(input: CreateReportPreviewInput): Promise<ReportPreview>
-  downloadReportExport(exportId: string): Promise<ReportExportDownload>
-  exportJobResults(jobId: string): Promise<CollectionJobExport>
-  listReportExports(input?: { limit?: number }): Promise<CursorPage<ReportExport>>
-  restartCollectorService(): Promise<CollectorServiceStatus>
-  verifyReplyAction(actionId: string): Promise<ReplyActionResult>
+    input: CursorPagination,
+  ): Promise<CursorPage<CollectionJobResultByKind[Kind]>>;
+  listLeads(input: ListLeadsInput): Promise<CursorPage<Lead>>;
+  updateLeadStatus(leadId: string, status: LeadReviewStatus): Promise<Lead>;
+  listLiveEvents(
+    liveSessionId: string,
+    input: ListLiveEventsInput,
+  ): Promise<LiveEventPage>;
+  listReplyActions(
+    input: ListReplyActionsInput,
+  ): Promise<CursorPage<ReplyAction>>;
+  openCollectorLogin(): Promise<CollectorLoginResult>;
+  pauseJob(jobId: string): Promise<CollectionJob>;
+  prepareReplyAction(draftId: string): Promise<ReplyAction>;
+  requestReplyApproval(
+    actionId: string,
+    input: RequestReplyApprovalInput,
+  ): Promise<ReplyAction>;
+  rejectDraft(draftId: string): Promise<ReplyDraft>;
+  reviseDraft(draftId: string, input: ReviseDraftInput): Promise<ReplyDraft>;
+  startJob(jobId: string): Promise<CollectionJob>;
+  startCollectorService(): Promise<CollectorServiceStatus>;
+  stopCollectorService(): Promise<CollectorServiceStatus>;
+  stopLiveSession(liveSessionId: string): Promise<LiveSession>;
+  updateConfig(input: UpdateDouyinLeadConfigInput): Promise<DouyinLeadConfig>;
+  createReportExport(input: CreateReportExportInput): Promise<ReportExport>;
+  createReportPreview(input: CreateReportPreviewInput): Promise<ReportPreview>;
+  downloadReportExport(exportId: string): Promise<ReportExportDownload>;
+  exportJobResults(jobId: string): Promise<CollectionJobExport>;
+  listReportExports(input?: {
+    limit?: number;
+  }): Promise<CursorPage<ReportExport>>;
+  restartCollectorService(): Promise<CollectorServiceStatus>;
+  verifyReplyAction(actionId: string): Promise<ReplyActionResult>;
 }

@@ -32,6 +32,24 @@ from agent.web_search_provider import WebSearchProvider
 logger = logging.getLogger(__name__)
 
 
+def _config_env_value(name: str, default: str = "") -> str:
+    """Resolve a provider setting from Hermes' profile-aware secret store.
+
+    ``hermes config set TAVILY_API_KEY ...`` deliberately persists credentials
+    in the active profile's ``.env`` rather than exporting them into every
+    process environment.  Web providers must use the same resolver as the
+    dispatcher, otherwise Desktop can report Tavily as configured while the
+    provider rejects the first actual request.
+    """
+    try:
+        from hermes_cli.config import get_env_value
+
+        value = get_env_value(name)
+    except Exception:  # pragma: no cover - standalone plugin fallback
+        value = None
+    return str(value if value is not None else os.getenv(name, default) or "").strip()
+
+
 def _tavily_request(endpoint: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     """POST to the Tavily API and return the parsed JSON response.
 
@@ -41,14 +59,14 @@ def _tavily_request(endpoint: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     import httpx
 
-    api_key = os.getenv("TAVILY_API_KEY")
+    api_key = _config_env_value("TAVILY_API_KEY")
     if not api_key:
         raise ValueError(
             "TAVILY_API_KEY environment variable not set. "
             "Get your API key at https://app.tavily.com/home"
         )
 
-    base_url = os.getenv("TAVILY_BASE_URL", "https://api.tavily.com")
+    base_url = _config_env_value("TAVILY_BASE_URL", "https://api.tavily.com")
     payload = dict(payload)  # don't mutate caller's dict
     payload["api_key"] = api_key
     url = f"{base_url}/{endpoint.lstrip('/')}"
@@ -138,7 +156,7 @@ class TavilyWebSearchProvider(WebSearchProvider):
 
     def is_available(self) -> bool:
         """Return True when ``TAVILY_API_KEY`` is set to a non-empty value."""
-        return bool(os.getenv("TAVILY_API_KEY", "").strip())
+        return bool(_config_env_value("TAVILY_API_KEY"))
 
     def supports_search(self) -> bool:
         return True

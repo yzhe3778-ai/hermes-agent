@@ -8,7 +8,7 @@ import type {
   ReplyDraft,
   ReplyDraftStatus
 } from '@hermes/shared'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -354,8 +354,10 @@ function DraftCard({
   const [text, setText] = useState(draft.text)
   const changed = text !== draft.text
   const normalizedLength = text.trim().length
+
   const canRevise =
     !actionResult && draft.status !== 'superseded' && changed && normalizedLength > 0 && text.length <= 500
+
   const canReview = draft.status === 'needs_review' && !changed
   const comment = isCommentEvidence(detail.evidence) ? detail.evidence : null
 
@@ -516,6 +518,20 @@ export function ReplyReview({
 }: ReplyReviewProps) {
   const queue = leads.flatMap(detail => detail.drafts.map(draft => ({ detail, draft })))
   const actionsByDraft = new Map(actions.map(result => [result.action.draftId, result]))
+  const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null)
+
+  const activeDraftId =
+    selectedDraftId && queue.some(item => item.draft.id === selectedDraftId)
+      ? selectedDraftId
+      : queue[0]?.draft.id || null
+
+  const activeItem = useMemo(() => queue.find(item => item.draft.id === activeDraftId) || null, [activeDraftId, queue])
+
+  useEffect(() => {
+    if (activeDraftId !== selectedDraftId) {
+      setSelectedDraftId(activeDraftId)
+    }
+  }, [activeDraftId, selectedDraftId])
 
   return (
     <section
@@ -549,16 +565,59 @@ export function ReplyReview({
             </p>
           </div>
         </div>
-      ) : (
-        <div className="grid gap-3 p-3">
-          {queue.map(({ detail, draft }) => (
+      ) : activeItem ? (
+        <div className="grid min-h-0 lg:grid-cols-[17rem_minmax(0,1fr)]">
+          <aside
+            aria-label="回复审核队列"
+            className="max-h-[calc(100vh-15rem)] overflow-y-auto border-b border-(--ui-stroke-tertiary) lg:border-r lg:border-b-0"
+          >
+            <div className="divide-y divide-(--ui-stroke-tertiary)">
+              {queue.map(({ detail, draft }) => {
+                const active = draft.id === activeDraftId
+                const action = actionsByDraft.get(draft.id)?.action
+
+                const evidenceText = isCommentEvidence(detail.evidence)
+                  ? detail.evidence.text
+                  : detail.evidence.text || ''
+
+                return (
+                  <button
+                    aria-current={active ? 'true' : undefined}
+                    className={cn(
+                      'w-full px-3 py-3 text-left transition-colors hover:bg-(--ui-control-hover-background)',
+                      active && 'bg-(--ui-control-active-background)'
+                    )}
+                    key={draft.id}
+                    onClick={() => setSelectedDraftId(draft.id)}
+                    type="button"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant={statusVariant(draft.status)}>{WORKFLOW_STATUS_LABELS[draft.status]}</Badge>
+                      <span className="text-[0.65rem] text-(--ui-text-tertiary)">{detail.lead.intentScore}/100</span>
+                    </div>
+                    <p className="mt-2 line-clamp-2 text-xs leading-5 text-(--ui-text-secondary)">
+                      {evidenceText || '无公开评论文本'}
+                    </p>
+                    {action ? (
+                      <p className="mt-1 text-[0.65rem] text-(--ui-text-tertiary)">
+                        外部动作：{WORKFLOW_STATUS_LABELS[action.status]}
+                      </p>
+                    ) : null}
+                  </button>
+                )
+              })}
+            </div>
+          </aside>
+          <div className="max-h-[calc(100vh-15rem)] overflow-y-auto p-3">
             <DraftCard
-              actionResult={actionsByDraft.get(draft.id)}
-              busy={busyDraftId === draft.id}
-              busyAction={busyActionKey === draft.id || busyActionKey === actionsByDraft.get(draft.id)?.action.actionId}
-              detail={detail}
-              draft={draft}
-              key={draft.id}
+              actionResult={actionsByDraft.get(activeItem.draft.id)}
+              busy={busyDraftId === activeItem.draft.id}
+              busyAction={
+                busyActionKey === activeItem.draft.id ||
+                busyActionKey === actionsByDraft.get(activeItem.draft.id)?.action.actionId
+              }
+              detail={activeItem.detail}
+              draft={activeItem.draft}
               onApprove={onApprove}
               onExecuteAction={onExecuteAction}
               onPrepareAction={onPrepareAction}
@@ -568,9 +627,9 @@ export function ReplyReview({
               onVerifyAction={onVerifyAction}
               operatorBrowserReady={operatorBrowserReady}
             />
-          ))}
+          </div>
         </div>
-      )}
+      ) : null}
     </section>
   )
 }

@@ -32,6 +32,7 @@ from plugins.douyin_lead.domain.models import (
     CommentInsightRecord,
     CommentRecord,
     ContentItemRecord,
+    DemandClusterRecord,
     InsightReviewRecord,
     LeadRecord,
     ReplyDraftRecord,
@@ -68,6 +69,7 @@ from plugins.douyin_lead.storage.repositories import (
     CollectionEventRepository,
     CollectionJobRepository,
     CommentInsightRepository,
+    DemandClusterRepository,
     EvidenceRepository,
     InsightReviewRepository,
     BenchmarkRepository,
@@ -128,6 +130,7 @@ class DouyinLeadService:
         self.evidence = EvidenceRepository(self.database)
         self.analysis_runs = AnalysisRunRepository(self.database)
         self.comment_insights = CommentInsightRepository(self.database)
+        self.demand_clusters = DemandClusterRepository(self.database)
         self.insight_reviews = InsightReviewRepository(self.database)
         self.report_exports = ReportExportRepository(self.database)
         self.benchmarks = BenchmarkRepository(self.database)
@@ -1417,6 +1420,8 @@ class DouyinLeadService:
             error_code=error_code,
             error_message=error_message,
         )
+        if finished.status in {"completed", "partial"}:
+            self._materialize_demand_clusters(workspace_id, finished)
         if job is not None:
             counts = dict(job.counts)
             counts["leads_created"] = self.evidence.count_job_leads(workspace_id, job.id)
@@ -1547,6 +1552,9 @@ class DouyinLeadService:
             next_value=next_value,
             note=note,
         )
+        run = self.analysis_runs.get(workspace_id, insight.analysis_run_id)
+        if run.status in {"completed", "partial"}:
+            self._materialize_demand_clusters(workspace_id, run)
         # Keep the current lead projection aligned with the latest human decision.
         lead = self.evidence.get_lead_for_source(
             workspace_id, source_kind="comment", source_id=insight.comment_id
@@ -1569,6 +1577,355 @@ class DouyinLeadService:
             payload={"review_id": review.id},
         )
         return self.get_comment_insight_detail(workspace_id, insight.id)
+
+    def get_demand_radar(
+        self,
+        workspace_id: str,
+        *,
+        comparison_key: str | None = None,
+        include_partial: bool = False,
+        limit: int = 8,
+    ) -> dict[str, Any]:
+        self.initialize()
+        if limit < 2 or limit > 24:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST", "需求雷达需要比较 2 到 24 个批次。", status=422
+            )
+        all_runs = self.analysis_runs.list(workspace_id, limit=500)
+        completed = [
+            run
+            for run in all_runs
+            if run.status == "completed" and run.eligible_for_trend
+        ]
+        selected_key = comparison_key or (completed[0].comparison_key if completed else None)
+        if selected_key is None:
+            return {
+                "comparisonKey": None,
+                "taxonomyVersion": None,
+                "availableComparisons": [],
+                "includedRuns": [],
+                "excludedRuns": self._radar_exclusions(all_runs, None),
+                "topics": [],
+            }
+
+        matching = [run for run in all_runs if run.comparison_key == selected_key]
+        if not matching:
+            raise DouyinLeadServiceError(
+                "COMPARISON_NOT_ELIGIBLE", "没有找到对应的可比较分析批次。", status=404
+            )
+        trend_candidates = [
+            run
+            for run in matching
+            if run.status == "completed" and run.eligible_for_trend
+        ]
+        taxonomy_counts: dict[str, int] = {}
+        taxonomy_first_seen: dict[str, str] = {}
+        for run in trend_candidates or matching:
+            taxonomy_counts[run.taxonomy_version] = (
+                taxonomy_counts.get(run.taxonomy_version, 0) + 1
+            )
+            taxonomy_first_seen[run.taxonomy_version] = min(
+                taxonomy_first_seen.get(run.taxonomy_version, run.created_at),
+                run.created_at,
+            )
+        taxonomy_version = min(
+            taxonomy_counts,
+            key=lambda version: (
+                -taxonomy_counts[version],
+                taxonomy_first_seen[version],
+                version,
+            ),
+        )
+        eligible = [
+            run
+            for run in matching
+            if run.taxonomy_version == taxonomy_version
+            and (
+                (run.status == "completed" and run.eligible_for_trend)
+                or (include_partial and run.status == "partial")
+            )
+        ]
+        eligible = sorted(
+            eligible,
+            key=lambda run: (run.completed_at or run.created_at, run.id),
+        )[-limit:]
+        clusters_by_run: dict[str, list[DemandClusterRecord]] = {}
+        persisted = self.demand_clusters.list_for_runs(
+            workspace_id, [run.id for run in eligible]
+        )
+        for cluster in persisted:
+            clusters_by_run.setdefault(cluster.analysis_run_id, []).append(cluster)
+        for run in eligible:
+            if run.id not in clusters_by_run:
+                clusters_by_run[run.id] = self._build_demand_cluster_records(
+                    workspace_id, run
+                )
+
+        run_items = [self._demand_radar_run(workspace_id, run) for run in eligible]
+        series_by_key: dict[str, list[tuple[AnalysisRunRecord, DemandClusterRecord]]] = {}
+        for run in eligible:
+            for cluster in clusters_by_run.get(run.id, []):
+                series_by_key.setdefault(cluster.cluster_key, []).append((run, cluster))
+
+        topics = []
+        for cluster_key, series in series_by_key.items():
+            series.sort(key=lambda item: (item[0].completed_at or item[0].created_at, item[0].id))
+            latest_run, latest = series[-1]
+            previous = series[-2][1] if len(series) > 1 else None
+            evidence = []
+            if latest.id:
+                for _member, insight in self.demand_clusters.list_evidence(
+                    workspace_id, latest.id, limit=3
+                ):
+                    comment = self.evidence.get_comment(workspace_id, insight.comment_id)
+                    content = self.evidence.get_content_item(
+                        workspace_id, comment.content_item_id
+                    )
+                    evidence.append(comment_evidence_to_dict(comment, content))
+            if not evidence:
+                evidence = self._cluster_evidence_from_insights(
+                    workspace_id, latest_run.id, cluster_key, limit=3
+                )
+            topics.append(
+                {
+                    "clusterKey": cluster_key,
+                    "name": latest.name,
+                    "summary": latest.summary,
+                    "latest": self._demand_cluster_point(latest_run, latest),
+                    "change": {
+                        "supportCountDelta": latest.support_count - previous.support_count
+                        if previous is not None
+                        else None,
+                        "supportRateDelta": latest.support_rate - previous.support_rate
+                        if previous is not None
+                        else None,
+                    },
+                    "series": [
+                        self._demand_cluster_point(run, cluster)
+                        for run, cluster in series
+                    ],
+                    "representativeEvidence": evidence,
+                }
+            )
+        topics.sort(
+            key=lambda topic: (
+                topic["latest"]["supportRate"],
+                topic["latest"]["supportCount"],
+                topic["clusterKey"],
+            ),
+            reverse=True,
+        )
+        return {
+            "comparisonKey": selected_key,
+            "taxonomyVersion": taxonomy_version,
+            "availableComparisons": self._available_radar_comparisons(all_runs),
+            "includedRuns": run_items,
+            "excludedRuns": self._radar_exclusions(matching, taxonomy_version),
+            "topics": topics,
+        }
+
+    def _available_radar_comparisons(
+        self, runs: list[AnalysisRunRecord]
+    ) -> list[dict[str, Any]]:
+        groups: dict[str, list[AnalysisRunRecord]] = {}
+        for run in runs:
+            groups.setdefault(run.comparison_key, []).append(run)
+        items = []
+        for key, grouped in groups.items():
+            eligible = [
+                run
+                for run in grouped
+                if run.status == "completed" and run.eligible_for_trend
+            ]
+            if not eligible:
+                continue
+            latest = max(eligible, key=lambda run: run.completed_at or run.created_at)
+            job = self.get_job(latest.workspace_id, latest.collection_job_id)
+            items.append(
+                {
+                    "comparisonKey": key,
+                    "label": self._job_research_label(job),
+                    "eligibleRunCount": len(eligible),
+                    "latestAt": latest.completed_at or latest.created_at,
+                    "taxonomyVersion": latest.taxonomy_version,
+                }
+            )
+        items.sort(key=lambda item: item["latestAt"], reverse=True)
+        return items
+
+    def _radar_exclusions(
+        self,
+        runs: list[AnalysisRunRecord],
+        taxonomy_version: str | None,
+    ) -> list[dict[str, Any]]:
+        excluded = []
+        for run in runs:
+            reason = None
+            if taxonomy_version is not None and run.taxonomy_version != taxonomy_version:
+                reason = "taxonomy_version_mismatch"
+            elif run.status == "partial":
+                reason = "partial_analysis"
+            elif run.status != "completed":
+                reason = "analysis_not_completed"
+            elif not run.eligible_for_trend:
+                reason = "coverage_incomplete"
+            if reason is not None:
+                excluded.append(
+                    {
+                        "analysisRunId": run.id,
+                        "collectionJobId": run.collection_job_id,
+                        "reason": reason,
+                        "status": run.status,
+                        "coverage": self._analysis_coverage(run),
+                        "dataAsOf": run.completed_at or run.created_at,
+                    }
+                )
+        return excluded
+
+    def _materialize_demand_clusters(
+        self, workspace_id: str, run: AnalysisRunRecord
+    ) -> list[DemandClusterRecord]:
+        payloads = self._build_demand_cluster_payloads(workspace_id, run)
+        return self.demand_clusters.replace_for_run(
+            workspace_id=workspace_id,
+            analysis_run_id=run.id,
+            clusters=payloads,
+        )
+
+    def _build_demand_cluster_records(
+        self, workspace_id: str, run: AnalysisRunRecord
+    ) -> list[DemandClusterRecord]:
+        now = run.completed_at or run.updated_at
+        return [
+            DemandClusterRecord(
+                id="",
+                workspace_id=workspace_id,
+                analysis_run_id=run.id,
+                cluster_key=item["cluster_key"],
+                name=item["name"],
+                summary=item["summary"],
+                support_count=item["support_count"],
+                support_rate=item["support_rate"],
+                average_confidence=item["average_confidence"],
+                risk_distribution=item["risk_distribution"],
+                created_at=now,
+                updated_at=now,
+            )
+            for item in self._build_demand_cluster_payloads(workspace_id, run)
+        ]
+
+    def _build_demand_cluster_payloads(
+        self, workspace_id: str, run: AnalysisRunRecord
+    ) -> list[dict[str, Any]]:
+        grouped: dict[str, list[tuple[CommentInsightRecord, dict[str, Any]]]] = {}
+        for insight in self.comment_insights.list_for_run(workspace_id, run.id):
+            review = self.insight_reviews.latest_for_insight(workspace_id, insight.id)
+            effective = self._effective_insight_view(insight, review)
+            if effective["isRealDemand"]:
+                grouped.setdefault(effective["demandType"], []).append((insight, effective))
+        denominator = max(1, run.analyzed_count)
+        payloads = []
+        for cluster_key, members in grouped.items():
+            risks: dict[str, int] = {}
+            for insight, _effective in members:
+                for risk in insight.risk_labels:
+                    risks[risk] = risks.get(risk, 0) + 1
+            count = len(members)
+            payloads.append(
+                {
+                    "cluster_key": cluster_key,
+                    "name": self._demand_cluster_name(cluster_key),
+                    "summary": f"{count} 条公开评论支持该需求主题。",
+                    "support_count": count,
+                    "support_rate": count / denominator,
+                    "average_confidence": sum(item[0].confidence for item in members) / count,
+                    "risk_distribution": risks,
+                    "members": [(item[0].id, item[0].confidence) for item in members],
+                }
+            )
+        return payloads
+
+    def _cluster_evidence_from_insights(
+        self,
+        workspace_id: str,
+        run_id: str,
+        cluster_key: str,
+        *,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        evidence = []
+        candidates = sorted(
+            self.comment_insights.list_for_run(workspace_id, run_id),
+            key=lambda insight: insight.confidence,
+            reverse=True,
+        )
+        for insight in candidates:
+            review = self.insight_reviews.latest_for_insight(workspace_id, insight.id)
+            effective = self._effective_insight_view(insight, review)
+            if not effective["isRealDemand"] or effective["demandType"] != cluster_key:
+                continue
+            comment = self.evidence.get_comment(workspace_id, insight.comment_id)
+            content = self.evidence.get_content_item(workspace_id, comment.content_item_id)
+            evidence.append(comment_evidence_to_dict(comment, content))
+            if len(evidence) == limit:
+                break
+        return evidence
+
+    def _demand_radar_run(
+        self, workspace_id: str, run: AnalysisRunRecord
+    ) -> dict[str, Any]:
+        job = self.get_job(workspace_id, run.collection_job_id)
+        return {
+            "analysisRunId": run.id,
+            "collectionJobId": run.collection_job_id,
+            "label": self._job_research_label(job),
+            "status": run.status,
+            "partial": run.status == "partial",
+            "coverage": self._analysis_coverage(run),
+            "inputCount": run.input_count,
+            "analyzedCount": run.analyzed_count,
+            "dataAsOf": run.completed_at or run.created_at,
+        }
+
+    @staticmethod
+    def _analysis_coverage(run: AnalysisRunRecord) -> float:
+        if run.input_count <= 0:
+            return 0.0
+        return min(1.0, run.analyzed_count / run.input_count)
+
+    @staticmethod
+    def _demand_cluster_point(
+        run: AnalysisRunRecord, cluster: DemandClusterRecord
+    ) -> dict[str, Any]:
+        return {
+            "analysisRunId": run.id,
+            "collectionJobId": run.collection_job_id,
+            "supportCount": cluster.support_count,
+            "supportRate": cluster.support_rate,
+            "averageConfidence": cluster.average_confidence,
+            "coverage": DouyinLeadService._analysis_coverage(run),
+            "partial": run.status == "partial",
+            "dataAsOf": run.completed_at or run.created_at,
+        }
+
+    @staticmethod
+    def _demand_cluster_name(cluster_key: str) -> str:
+        return {
+            "budget_inquiry": "预算询价",
+            "comparison": "比较选择",
+            "contact_request": "希望联系",
+            "explicit_need": "明确需求",
+            "product_question": "产品咨询",
+            "timeline_need": "时间要求",
+            "unclear": "需求不明",
+        }.get(cluster_key, cluster_key)
+
+    @staticmethod
+    def _job_research_label(job: CollectionJobRecord) -> str:
+        if job.kind == "video_comments":
+            return "指定视频评论"
+        keywords = [str(value) for value in job.query.get("keywords", []) if str(value)]
+        return "、".join(keywords[:3]) or "关键词研究"
 
     def batch_append_insight_reviews(
         self,
