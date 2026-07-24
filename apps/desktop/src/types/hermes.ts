@@ -251,6 +251,8 @@ export interface ModelPricing {
 }
 
 export interface ModelOptionProvider {
+  /** OpenAI-compatible endpoint URL for a user-defined provider. */
+  api_url?: string
   is_current?: boolean
   models?: string[]
   name: string
@@ -955,4 +957,21 @@ export interface ModelAssignmentResponse {
    *  their helper tasks aren't following the switch. Only set on scope:'main'. */
   stale_aux?: StaleAuxAssignment[]
   tasks?: string[]
+}
+
+export interface CustomProviderSetupRequest {
+  api_key: string
+  api_mode: 'anthropic_messages' | 'chat_completions' | 'codex_responses'
+  apply_to: 'all' | 'current'
+  base_url: string
+  model: string
+  name: string
+}
+
+export interface CustomProviderSetupResponse {
+  base_url: string
+  model: string
+  ok: boolean
+  profiles: string[]
+  provider: string
 }

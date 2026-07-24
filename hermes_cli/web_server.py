@@ -1217,6 +1217,18 @@ class ModelAssignment(BaseModel):
     profile: Optional[str] = None
 
 
+class CustomProviderSetup(BaseModel):
+    """Create or update a named OpenAI-compatible model provider."""
+
+    name: str
+    base_url: str
+    api_key: str
+    model: str
+    api_mode: str = "chat_completions"
+    apply_to: str = "current"
+    profile: Optional[str] = None
+
+
 class MoaModelSlot(BaseModel):
     provider: str = ""
     model: str = ""
@@ -4733,6 +4745,141 @@ async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = N
     except Exception:
         _log.exception("POST /api/model/set failed")
         raise HTTPException(status_code=500, detail="Failed to save model assignment")
+
+
+def _custom_provider_slug(name: str) -> str:
+    from hermes_cli.runtime_provider import _normalize_custom_provider_name
+
+    slug = _normalize_custom_provider_name(name)
+    if not slug or slug in {"custom", "local", "auto"}:
+        raise HTTPException(status_code=400, detail="Enter a distinctive provider name.")
+    return slug
+
+
+def _save_custom_provider_setup_for_profile(profile_name: Optional[str], body: CustomProviderSetup) -> dict:
+    """Persist one custom provider without ever writing its secret to YAML."""
+    from hermes_cli.config import save_env_value
+
+    with _profile_scope(profile_name):
+        cfg = load_config()
+        slug = _custom_provider_slug(body.name)
+        env_key = f"HERMES_CUSTOM_{re.sub(r'[^A-Z0-9]+', '_', slug.upper()).strip('_')}_API_KEY"
+        save_env_value(env_key, body.api_key.strip())
+
+        providers = cfg.get("custom_providers")
+        if not isinstance(providers, list):
+            providers = []
+
+        entry = next(
+            (
+                item
+                for item in providers
+                if isinstance(item, dict)
+                and (
+                    str(item.get("name") or "").strip().lower() == body.name.strip().lower()
+                    or str(item.get("base_url") or "").rstrip("/") == body.base_url.rstrip("/")
+                )
+            ),
+            None,
+        )
+        if entry is None:
+            entry = {}
+            providers.append(entry)
+        entry.update({
+            "name": body.name.strip(),
+            "base_url": body.base_url.rstrip("/"),
+            "key_env": env_key,
+            "api_mode": body.api_mode,
+            "model": body.model.strip(),
+        })
+        entry.pop("api_key", None)
+        models = entry.get("models")
+        if not isinstance(models, dict):
+            models = {}
+        models.setdefault(body.model.strip(), {"name": body.model.strip()})
+        entry["models"] = models
+        cfg["custom_providers"] = providers
+        cfg["model"] = _apply_main_model_assignment(
+            cfg.get("model", {}),
+            f"custom:{slug}",
+            body.model.strip(),
+            body.base_url.rstrip("/"),
+        )
+        # A stale inline key from the legacy custom-endpoint flow must not
+        # shadow the profile-scoped key_env credential we just saved.
+        cfg["model"].pop("api_key", None)
+        save_config(cfg)
+        return {"profile": profile_name or "default", "provider": f"custom:{slug}"}
+
+
+@app.post("/api/providers/custom")
+async def save_custom_provider_setup(body: CustomProviderSetup, profile: Optional[str] = None):
+    """Self-service setup for third-party OpenAI-compatible APIs.
+
+    ``apply_to=current`` targets the selected desktop profile. ``all`` writes
+    the same named provider and default model into every isolated profile,
+    keeping the API key in each profile's mode-0600 .env.
+    """
+    name = (body.name or "").strip()
+    base_url = (body.base_url or "").strip().rstrip("/")
+    api_key = (body.api_key or "").strip()
+    model = (body.model or "").strip()
+    api_mode = (body.api_mode or "chat_completions").strip()
+    apply_to = (body.apply_to or "current").strip().lower()
+
+    if not name or not base_url or not api_key or not model:
+        raise HTTPException(status_code=400, detail="Name, endpoint, API key, and model are required.")
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="Endpoint must be a valid HTTP(S) URL.")
+    if api_mode not in {"chat_completions", "codex_responses", "anthropic_messages"}:
+        raise HTTPException(status_code=400, detail="Unsupported API protocol.")
+    if apply_to not in {"current", "all"}:
+        raise HTTPException(status_code=400, detail="apply_to must be 'current' or 'all'.")
+
+    normalized = body.model_copy(
+        update={
+            "name": name,
+            "base_url": base_url,
+            "api_key": api_key,
+            "model": model,
+            "api_mode": api_mode,
+            "apply_to": apply_to,
+        }
+    )
+
+    try:
+        if apply_to == "all":
+            from hermes_cli import profiles as profiles_mod
+
+            # Use the explicit default identity even when this request is
+            # served by a pooled named-profile backend. ``None`` means "this
+            # backend's current profile", which would skip default and write
+            # the selected named profile twice.
+            targets: list[Optional[str]] = ["default"]
+            targets.extend(
+                info.name
+                for info in profiles_mod.list_profiles()
+                if not getattr(info, "is_default", False)
+            )
+        else:
+            targets = [body.profile or profile]
+
+        results = await asyncio.to_thread(
+            lambda: [_save_custom_provider_setup_for_profile(target, normalized) for target in targets]
+        )
+        return {
+            "ok": True,
+            "provider": results[0]["provider"],
+            "model": model,
+            "base_url": base_url,
+            "profiles": [result["profile"] for result in results],
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        _log.exception("POST /api/providers/custom failed")
+        raise HTTPException(status_code=500, detail="Failed to save custom provider")
 
 
 def _apply_model_assignment_sync(

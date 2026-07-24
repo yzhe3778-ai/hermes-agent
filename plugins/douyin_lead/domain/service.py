@@ -1064,6 +1064,10 @@ class DouyinLeadService:
         ) or "deterministic/v1"
         resolved_taxonomy = taxonomy_version or _DEFAULT_TAXONOMY_VERSION
         resolved_prompt = prompt_version or _DEFAULT_PROMPT_VERSION
+        if trigger_kind == "after_collection":
+            active = self.analysis_runs.active_for_job(workspace_id, job.id)
+            if active is not None:
+                return active
         comparison_key = self._comparison_key(
             job,
             taxonomy_version=resolved_taxonomy,
@@ -1125,62 +1129,83 @@ class DouyinLeadService:
         run = self.get_analysis_run(workspace_id, analysis_run_id)
         if run.status in {"completed", "partial", "failed", "cancelled"}:
             return run
-        job = self.get_job(workspace_id, run.collection_job_id)
-        input_count = self._count_job_comments(workspace_id, job.id)
-        run = self.analysis_runs.mark_running(
-            workspace_id, run.id, input_count=input_count
-        )
-        adapter = runtime_analysis_adapter() or DeterministicLeadIntelligenceAdapter()
-        fallback = DeterministicLeadIntelligenceAdapter()
-        target_keywords = tuple(
-            str(value) for value in job.query.get("keywords", []) if str(value).strip()
-        )
         analyzed = 0
         failed = 0
-        offset = 0
-        while True:
-            comments, next_offset = self.evidence.list_job_comments(
-                workspace_id, job.id, limit=200, offset=offset
+        input_count = run.input_count
+        job: CollectionJobRecord | None = None
+        try:
+            job = self.get_job(workspace_id, run.collection_job_id)
+            input_count = self._count_job_comments(workspace_id, job.id)
+            run = self.analysis_runs.mark_running(
+                workspace_id, run.id, input_count=input_count
             )
-            for comment, content in comments:
-                existing = self.comment_insights.get_for_run_comment(
-                    workspace_id, run.id, comment.id
+            adapter = runtime_analysis_adapter() or DeterministicLeadIntelligenceAdapter()
+            fallback = DeterministicLeadIntelligenceAdapter()
+            target_keywords = tuple(
+                str(value)[:200]
+                for value in job.query.get("keywords", [])
+                if str(value).strip()
+            )[:10]
+            offset = 0
+            while True:
+                comments, next_offset = self.evidence.list_job_comments(
+                    workspace_id, job.id, limit=200, offset=offset
                 )
-                if existing is not None:
-                    analyzed += 1
-                    continue
-                evidence = LeadAnalysisInput(
-                    source_id=comment.id,
-                    source_kind="comment",
-                    source_text=comment.text,
-                    author_label=comment.author_label,
-                    content_title=content.title,
-                    content_url=content.url,
-                    target_keywords=target_keywords,
-                )
-                try:
-                    analysis = adapter.analyze(evidence)
-                except Exception:
+                for comment, content in comments:
+                    existing = self.comment_insights.get_for_run_comment(
+                        workspace_id, run.id, comment.id
+                    )
+                    if existing is not None:
+                        analyzed += 1
+                        continue
                     try:
-                        analysis = fallback.analyze(evidence)
+                        evidence = LeadAnalysisInput(
+                            source_id=comment.id,
+                            source_kind="comment",
+                            source_text=comment.text[:4_000],
+                            author_label=(comment.author_label or "")[:240] or None,
+                            content_title=(content.title or "")[:500] or None,
+                            content_url=(content.url or "")[:2_000] or None,
+                            target_keywords=target_keywords,
+                        )
+                        try:
+                            analysis = adapter.analyze(evidence)
+                        except Exception:
+                            analysis = fallback.analyze(evidence)
+                        insight = self._persist_comment_insight(
+                            workspace_id=workspace_id,
+                            analysis_run_id=run.id,
+                            comment=comment,
+                            analysis=analysis,
+                        )
+                        self._project_lead_from_insight(
+                            workspace_id=workspace_id,
+                            insight=insight,
+                            analysis=analysis,
+                        )
+                        analyzed += 1
                     except Exception:
                         failed += 1
                         continue
-                insight = self._persist_comment_insight(
-                    workspace_id=workspace_id,
-                    analysis_run_id=run.id,
-                    comment=comment,
-                    analysis=analysis,
-                )
-                self._project_lead_from_insight(
-                    workspace_id=workspace_id,
-                    insight=insight,
-                    analysis=analysis,
-                )
-                analyzed += 1
-            if next_offset is None:
-                break
-            offset = next_offset
+                if next_offset is None:
+                    break
+                offset = next_offset
+        except Exception as exc:
+            self.analysis_runs.finish(
+                workspace_id,
+                run.id,
+                status="failed",
+                analyzed_count=analyzed,
+                failed_count=max(failed, max(0, input_count - analyzed)),
+                eligible_for_trend=False,
+                error_code="ANALYSIS_FAILED",
+                error_message="分析批次异常中止，请重试未完成评论。",
+            )
+            raise DouyinLeadServiceError(
+                "ANALYSIS_FAILED",
+                "评论分析异常中止，批次已标记失败，可以安全重试。",
+                status=500,
+            ) from exc
         if analyzed == 0 and failed > 0:
             status = "failed"
             error_code = "ANALYSIS_INCOMPLETE"
@@ -1206,9 +1231,10 @@ class DouyinLeadService:
             error_code=error_code,
             error_message=error_message,
         )
-        counts = dict(job.counts)
-        counts["leads_created"] = self.evidence.count_job_leads(workspace_id, job.id)
-        self.jobs.update_counts(job.id, counts=counts)
+        if job is not None:
+            counts = dict(job.counts)
+            counts["leads_created"] = self.evidence.count_job_leads(workspace_id, job.id)
+            self.jobs.update_counts(job.id, counts=counts)
         self.audit.append(
             workspace_id=workspace_id,
             actor="douyin-lead-agent",
@@ -2118,4 +2144,3 @@ def benchmark_item_snapshot_to_dict(
         "url": item.url,
         "workspaceId": item.workspace_id,
     }
-

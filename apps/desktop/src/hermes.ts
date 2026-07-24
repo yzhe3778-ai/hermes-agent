@@ -13,6 +13,8 @@ import type {
   BackendUpdateCheckResponse,
   ComputerUseStatus,
   ConfigSchemaResponse,
+  CustomProviderSetupRequest,
+  CustomProviderSetupResponse,
   CronJob,
   CronJobCreatePayload,
   CronJobUpdates,
@@ -84,6 +86,8 @@ export type {
   ComputerUseStatus,
   ConfigFieldSchema,
   ConfigSchemaResponse,
+  CustomProviderSetupRequest,
+  CustomProviderSetupResponse,
   CronJob,
   CronJobCreatePayload,
   CronJobSchedule,
@@ -417,6 +421,17 @@ export function validateProviderCredential(
     path: '/api/providers/validate',
     method: 'POST',
     body: { key, value, api_key: apiKey ?? '' }
+  })
+}
+
+export function saveCustomProvider(
+  body: CustomProviderSetupRequest
+): Promise<CustomProviderSetupResponse> {
+  return window.hermesDesktop.api<CustomProviderSetupResponse>({
+    ...profileScoped(),
+    path: '/api/providers/custom',
+    method: 'POST',
+    body
   })
 }
 

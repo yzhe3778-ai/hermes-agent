@@ -531,6 +531,29 @@ export interface Translations {
       reasoning: string
       reasoningOff: string
       defaultsFailed: string
+      customProviderTitle: string
+      customProviderDesc: string
+      addCustomProvider: string
+      manageCustomProvider: string
+      providerName: string
+      providerNamePlaceholder: string
+      endpoint: string
+      endpointPlaceholder: string
+      apiKey: string
+      apiKeyPlaceholder: string
+      apiProtocol: string
+      testConnection: string
+      testingConnection: string
+      connectionReady: (count: number) => string
+      connectionFailed: string
+      modelPlaceholder: string
+      applyScope: string
+      currentProfileOnly: string
+      allProfiles: string
+      allProfilesHint: string
+      saveAndUse: string
+      savingProvider: string
+      providerSaved: (count: number) => string
       auxiliaryTitle: string
       resetAllToMain: string
       auxiliaryDesc: string

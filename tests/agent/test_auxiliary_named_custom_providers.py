@@ -149,6 +149,28 @@ class TestResolveProviderClientNamedCustom:
         # Should use _read_main_model() fallback
         assert model == "main-model"
 
+    def test_named_custom_provider_resolves_profile_aware_key_env(self, tmp_path, monkeypatch):
+        _write_config(tmp_path, {
+            "model": {"default": "main-model"},
+            "custom_providers": [
+                {
+                    "name": "yunwu",
+                    "base_url": "https://yunwu.example/v1",
+                    "key_env": "YUNWU_API_KEY",
+                },
+            ],
+        })
+        monkeypatch.delenv("YUNWU_API_KEY", raising=False)
+
+        from agent.auxiliary_client import resolve_provider_client
+
+        with patch("hermes_cli.config.get_env_value", return_value="profile-key"):
+            client, model = resolve_provider_client("yunwu", "gpt-5.6-luna")
+
+        assert client is not None
+        assert client.api_key == "profile-key"
+        assert model == "gpt-5.6-luna"
+
     def test_named_custom_no_api_key_uses_fallback(self, tmp_path):
         _write_config(tmp_path, {
             "model": {"default": "test"},

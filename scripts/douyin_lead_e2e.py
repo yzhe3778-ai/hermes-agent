@@ -316,9 +316,16 @@ def _run_scenario(
             analysis=analysis,
         )
         checks.require(
-            "analysis created one qualified lead", lead.status == "qualified"
+            "analysis created one candidate lead", lead.status == "candidate"
         )
         checks.require("analysis ran once", analysis_agent.calls == 1)
+
+        lead = service.update_lead_status(
+            WORKSPACE_ID, lead.id, status="qualified"
+        )
+        checks.require(
+            "human review qualified the lead", lead.status == "qualified"
+        )
 
         knowledge_item = knowledge.list_items()[0]
         draft = service.generate_draft(

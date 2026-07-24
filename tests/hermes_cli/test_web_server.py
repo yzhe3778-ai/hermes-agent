@@ -6400,6 +6400,53 @@ class TestValidateProviderCredential:
         data = self._post("OPENROUTER_API_KEY", "sk-real").json()
         assert data["ok"] is False and data["reachable"] is False
 
+    def test_save_named_custom_provider_uses_env_reference(self):
+        """Desktop self-service setup keeps the secret out of config.yaml."""
+        from hermes_cli.config import get_config_path, get_env_value_prefer_dotenv, load_config
+
+        resp = self.client.post(
+            "/api/providers/custom",
+            json={
+                "name": "Yunwu",
+                "base_url": "https://yunwu.example/v1/",
+                "api_key": "sk-yunwu-secret",
+                "model": "gpt-5.6-terra",
+                "api_mode": "chat_completions",
+                "apply_to": "current",
+            },
+        )
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["provider"] == "custom:yunwu"
+        assert data["profiles"] == ["default"]
+
+        cfg = load_config()
+        assert cfg["model"] == {
+            "provider": "custom:yunwu",
+            "default": "gpt-5.6-terra",
+            "base_url": "https://yunwu.example/v1",
+        }
+        entry = next(p for p in cfg["custom_providers"] if p["name"] == "Yunwu")
+        assert entry["key_env"] == "HERMES_CUSTOM_YUNWU_API_KEY"
+        assert "api_key" not in entry
+        assert "sk-yunwu-secret" not in get_config_path().read_text()
+        assert get_env_value_prefer_dotenv("HERMES_CUSTOM_YUNWU_API_KEY") == "sk-yunwu-secret"
+
+    def test_save_named_custom_provider_rejects_invalid_endpoint(self):
+        resp = self.client.post(
+            "/api/providers/custom",
+            json={
+                "name": "Yunwu",
+                "base_url": "not-a-url",
+                "api_key": "sk-secret",
+                "model": "gpt-5.6-terra",
+                "apply_to": "current",
+            },
+        )
+
+        assert resp.status_code == 400
+
     def test_unknown_provider_is_not_validated(self):
         # No probe for this key → don't block (ok True, reachable False).
         data = self._post("SOME_OTHER_API_KEY", "whatever-value").json()

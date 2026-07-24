@@ -2117,6 +2117,22 @@ class AnalysisRunRepository:
             ).fetchone()
         return _analysis_run(row) if row is not None else None
 
+    def active_for_job(
+        self, workspace_id: str, collection_job_id: str
+    ) -> AnalysisRunRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM analysis_runs
+                WHERE workspace_id = ? AND collection_job_id = ?
+                    AND status IN ('queued', 'running')
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """,
+                (workspace_id, collection_job_id),
+            ).fetchone()
+        return _analysis_run(row) if row is not None else None
+
     def mark_running(
         self, workspace_id: str, analysis_run_id: str, *, input_count: int
     ) -> AnalysisRunRecord:
@@ -2874,4 +2890,3 @@ class BenchmarkRepository:
                 "SELECT * FROM benchmark_item_snapshots WHERE id = ?", (record_id,)
             ).fetchone()
         return _benchmark_item_snapshot(row)
-

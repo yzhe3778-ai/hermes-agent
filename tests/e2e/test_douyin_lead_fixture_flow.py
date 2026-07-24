@@ -90,6 +90,9 @@ def test_fixture_flow_proves_dedupe_grounding_one_dispatch_and_verification(
     assert verified["dedupeReplay"]["uniqueComments"] == 2
     assert verified["dedupeReplay"]["uniqueWorks"] == 1
     assert verified["analysis"]["leadStatus"] == "qualified"
+    assertion_names = {item["name"] for item in evidence["assertions"]}
+    assert "analysis created one candidate lead" in assertion_names
+    assert "human review qualified the lead" in assertion_names
     assert verified["draft"]["generationStatus"] == "needs_review"
     assert verified["draft"]["approvalStatus"] == "approved"
     assert verified["reply"]["initialPostDispatchStatus"] == "dispatched"

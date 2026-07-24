@@ -18,6 +18,8 @@ const getRecommendedDefaultModel = vi.fn()
 const setEnvVar = vi.fn()
 const getHermesConfigRecord = vi.fn()
 const saveHermesConfig = vi.fn()
+const saveCustomProvider = vi.fn()
+const validateProviderCredential = vi.fn()
 const startManualProviderOAuth = vi.fn()
 
 vi.mock('@/hermes', () => ({
@@ -28,11 +30,16 @@ vi.mock('@/hermes', () => ({
   getRecommendedDefaultModel: (slug: string) => getRecommendedDefaultModel(slug),
   setEnvVar: (key: string, value: string) => setEnvVar(key, value),
   getHermesConfigRecord: () => getHermesConfigRecord(),
-  saveHermesConfig: (config: unknown) => saveHermesConfig(config)
+  saveHermesConfig: (config: unknown) => saveHermesConfig(config),
+  saveCustomProvider: (body: unknown) => saveCustomProvider(body),
+  validateProviderCredential: (key: string, value: string, apiKey?: string) =>
+    validateProviderCredential(key, value, apiKey),
+  getMoaModels: () => Promise.resolve(null)
 }))
 
 vi.mock('@/store/onboarding', () => ({
-  startManualProviderOAuth: (slug: string) => startManualProviderOAuth(slug)
+  startManualProviderOAuth: (slug: string) => startManualProviderOAuth(slug),
+  startManualLocalEndpoint: vi.fn()
 }))
 
 beforeEach(() => {
@@ -66,6 +73,19 @@ beforeEach(() => {
   setEnvVar.mockResolvedValue({ ok: true })
   getHermesConfigRecord.mockResolvedValue({ agent: { reasoning_effort: 'medium', service_tier: 'normal' } })
   saveHermesConfig.mockResolvedValue({ ok: true })
+  validateProviderCredential.mockResolvedValue({
+    ok: true,
+    reachable: true,
+    message: '',
+    models: ['gpt-5.6-terra', 'gpt-5.6-luna']
+  })
+  saveCustomProvider.mockResolvedValue({
+    ok: true,
+    provider: 'custom:yunwu',
+    model: 'gpt-5.6-terra',
+    base_url: 'https://yunwu.ai/v1',
+    profiles: ['default']
+  })
 })
 
 afterEach(() => {
@@ -87,15 +107,14 @@ describe('ModelSettings', () => {
     await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
 
     // Open the provider Select — every provider from the full payload should be
-    // listed, including the unconfigured one with its "set up" hint.
+    // listed, including the unconfigured one.
     const triggers = await screen.findAllByRole('combobox')
     fireEvent.click(triggers[0])
 
     // "Nous" shows in both the trigger and the open list; the unconfigured
-    // provider + its setup hint are the unique signal of the full universe.
+    // provider is the unique signal of the full universe.
     expect((await screen.findAllByText('Nous')).length).toBeGreaterThan(0)
     expect(await screen.findByText(/DeepSeek/)).toBeTruthy()
-    expect(await screen.findByText(/set up/)).toBeTruthy()
   })
 
   it('activates an unconfigured api_key provider inline by saving its key', async () => {
@@ -117,6 +136,42 @@ describe('ModelSettings', () => {
     fireEvent.click(activate)
 
     await waitFor(() => expect(setEnvVar).toHaveBeenCalledWith('DEEPSEEK_API_KEY', 'sk-test-123'))
+  })
+
+  it('adds a third-party API provider from model settings', async () => {
+    await renderModelSettings()
+    await waitFor(() => expect(getGlobalModelInfo).toHaveBeenCalled())
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add third-party API' }))
+    fireEvent.change(screen.getByPlaceholderText('e.g. Yunwu'), { target: { value: 'Yunwu' } })
+    fireEvent.change(screen.getByPlaceholderText('https://example.com/v1'), {
+      target: { value: 'https://yunwu.ai/v1' }
+    })
+    fireEvent.change(screen.getByPlaceholderText('Paste API key'), { target: { value: 'sk-test' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Test and load models' }))
+
+    await waitFor(() =>
+      expect(validateProviderCredential).toHaveBeenCalledWith(
+        'OPENAI_BASE_URL',
+        'https://yunwu.ai/v1',
+        'sk-test'
+      )
+    )
+
+    const modelInput = await screen.findByPlaceholderText('Choose or enter a model id')
+    fireEvent.change(modelInput, { target: { value: 'gpt-5.6-terra' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save and use' }))
+
+    await waitFor(() =>
+      expect(saveCustomProvider).toHaveBeenCalledWith({
+        name: 'Yunwu',
+        base_url: 'https://yunwu.ai/v1',
+        api_key: 'sk-test',
+        api_mode: 'chat_completions',
+        model: 'gpt-5.6-terra',
+        apply_to: 'current'
+      })
+    )
   })
 
   it('writes the profile default speed (service_tier) when the fast switch is toggled', async () => {

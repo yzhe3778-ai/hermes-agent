@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -12,9 +20,11 @@ import {
   getMoaModels,
   getRecommendedDefaultModel,
   saveHermesConfig,
+  saveCustomProvider,
   saveMoaModels,
   setEnvVar,
-  setModelAssignment
+  setModelAssignment,
+  validateProviderCredential
 } from '@/hermes'
 import type {
   AuxiliaryModelsResponse,
@@ -24,7 +34,7 @@ import type {
   StaleAuxAssignment
 } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { AlertTriangle, Cpu, Loader2 } from '@/lib/icons'
+import { AlertTriangle, CheckCircle2, Cpu, Globe, Loader2, Plus } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
 import { startManualLocalEndpoint, startManualProviderOAuth } from '@/store/onboarding'
@@ -149,6 +159,20 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
   // place — mirrors the onboarding ApiKeyForm but scoped to the model picker.
   const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [activating, setActivating] = useState(false)
+  const [customOpen, setCustomOpen] = useState(false)
+  const [customName, setCustomName] = useState('')
+  const [customUrl, setCustomUrl] = useState('')
+  const [customKey, setCustomKey] = useState('')
+  const [customMode, setCustomMode] = useState<'anthropic_messages' | 'chat_completions' | 'codex_responses'>(
+    'chat_completions'
+  )
+  const [customModels, setCustomModels] = useState<string[]>([])
+  const [customModel, setCustomModel] = useState('')
+  const [customScope, setCustomScope] = useState<'all' | 'current'>('current')
+  const [customTesting, setCustomTesting] = useState(false)
+  const [customSaving, setCustomSaving] = useState(false)
+  const [customStatus, setCustomStatus] = useState('')
+  const [customError, setCustomError] = useState('')
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -399,6 +423,77 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
     }
   }, [selectedProviderRow])
 
+  const openCustomProvider = useCallback(() => {
+    const row = selectedProviderRow?.is_user_defined ? selectedProviderRow : undefined
+    setCustomName(row?.name ?? '')
+    setCustomUrl(row?.api_url ?? '')
+    setCustomKey('')
+    setCustomModels(row?.models ?? [])
+    setCustomModel(row?.models?.includes(selectedModel) ? selectedModel : (row?.models?.[0] ?? ''))
+    setCustomMode('chat_completions')
+    setCustomScope('current')
+    setCustomStatus('')
+    setCustomError('')
+    setCustomOpen(true)
+  }, [selectedModel, selectedProviderRow])
+
+  const testCustomProvider = useCallback(async () => {
+    if (!customUrl.trim() || !customKey.trim()) {
+      setCustomError(m.connectionFailed)
+      return
+    }
+
+    setCustomTesting(true)
+    setCustomError('')
+    setCustomStatus('')
+
+    try {
+      const result = await validateProviderCredential('OPENAI_BASE_URL', customUrl.trim(), customKey.trim())
+      if (!result.reachable || !result.ok) {
+        setCustomError(result.message || m.connectionFailed)
+        return
+      }
+      const discovered = [...new Set(result.models ?? [])].sort((a, b) => a.localeCompare(b))
+      setCustomModels(discovered)
+      setCustomModel(prev => prev || discovered[0] || '')
+      setCustomStatus(m.connectionReady(discovered.length))
+    } catch (err) {
+      setCustomError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCustomTesting(false)
+    }
+  }, [customKey, customUrl, m])
+
+  const saveThirdPartyProvider = useCallback(async () => {
+    if (!customName.trim() || !customUrl.trim() || !customKey.trim() || !customModel.trim()) {
+      setCustomError(m.connectionFailed)
+      return
+    }
+
+    setCustomSaving(true)
+    setCustomError('')
+
+    try {
+      const result = await saveCustomProvider({
+        name: customName.trim(),
+        base_url: customUrl.trim(),
+        api_key: customKey.trim(),
+        api_mode: customMode,
+        model: customModel.trim(),
+        apply_to: customScope
+      })
+      setCustomStatus(m.providerSaved(result.profiles.length))
+      setMainModel({ provider: result.provider, model: result.model })
+      onMainModelChanged?.(result.provider, result.model)
+      await refresh()
+      setCustomOpen(false)
+    } catch (err) {
+      setCustomError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCustomSaving(false)
+    }
+  }, [customKey, customMode, customModel, customName, customScope, customUrl, m, onMainModelChanged, refresh])
+
   const applyMainModel = useCallback(async () => {
     if (!selectedProvider || !selectedModel) {
       return
@@ -510,7 +605,13 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
   return (
     <div className="grid gap-6">
       <section>
-        <p className="mb-3 text-xs text-muted-foreground">{m.appliesDesc}</p>
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+          <p className="text-xs text-muted-foreground">{m.appliesDesc}</p>
+          <Button onClick={openCustomProvider} size="sm" variant="textStrong">
+            <Plus className="size-3.5" />
+            {selectedProviderRow?.is_user_defined ? m.manageCustomProvider : m.addCustomProvider}
+          </Button>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <Select onValueChange={setSelectedProvider} value={selectedProvider}>
             <SelectTrigger className={cn('min-w-40', CONTROL_TEXT)}>
@@ -633,6 +734,125 @@ export function ModelSettings({ onMainModelChanged }: ModelSettingsProps) {
           </div>
         )}
       </section>
+
+      <Dialog onOpenChange={setCustomOpen} open={customOpen}>
+        <DialogContent className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle icon={Globe}>{m.customProviderTitle}</DialogTitle>
+            <DialogDescription>{m.customProviderDesc}</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="grid gap-1.5 text-xs">
+              <span className="text-muted-foreground">{m.providerName}</span>
+              <Input
+                autoComplete="off"
+                onChange={event => setCustomName(event.target.value)}
+                placeholder={m.providerNamePlaceholder}
+                value={customName}
+              />
+            </label>
+            <label className="grid gap-1.5 text-xs">
+              <span className="text-muted-foreground">{m.apiProtocol}</span>
+              <Select onValueChange={value => setCustomMode(value as typeof customMode)} value={customMode}>
+                <SelectTrigger className={CONTROL_TEXT}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="chat_completions">OpenAI Chat Completions</SelectItem>
+                  <SelectItem value="codex_responses">OpenAI Responses</SelectItem>
+                  <SelectItem value="anthropic_messages">Anthropic Messages</SelectItem>
+                </SelectContent>
+              </Select>
+            </label>
+            <label className="grid gap-1.5 text-xs sm:col-span-2">
+              <span className="text-muted-foreground">{m.endpoint}</span>
+              <Input
+                autoComplete="url"
+                onChange={event => {
+                  setCustomUrl(event.target.value)
+                  setCustomStatus('')
+                }}
+                placeholder={m.endpointPlaceholder}
+                value={customUrl}
+              />
+            </label>
+            <label className="grid gap-1.5 text-xs sm:col-span-2">
+              <span className="text-muted-foreground">{m.apiKey}</span>
+              <Input
+                autoComplete="off"
+                onChange={event => {
+                  setCustomKey(event.target.value)
+                  setCustomStatus('')
+                }}
+                placeholder={m.apiKeyPlaceholder}
+                type="password"
+                value={customKey}
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              disabled={!customUrl.trim() || !customKey.trim() || customTesting}
+              onClick={() => void testCustomProvider()}
+              size="sm"
+              variant="textStrong"
+            >
+              {customTesting ? <Loader2 className="size-3.5 animate-spin" /> : <Globe className="size-3.5" />}
+              {customTesting ? m.testingConnection : m.testConnection}
+            </Button>
+            {customStatus && (
+              <span className="flex items-center gap-1.5 text-xs text-emerald-500">
+                <CheckCircle2 className="size-3.5" />
+                {customStatus}
+              </span>
+            )}
+          </div>
+          <label className="grid gap-1.5 text-xs">
+            <span className="text-muted-foreground">{m.model}</span>
+            <Input
+              autoComplete="off"
+              list="custom-provider-models"
+              onChange={event => setCustomModel(event.target.value)}
+              placeholder={m.modelPlaceholder}
+              value={customModel}
+            />
+            <datalist id="custom-provider-models">
+              {customModels.map(model => (
+                <option key={model} value={model} />
+              ))}
+            </datalist>
+          </label>
+          <label className="grid gap-1.5 text-xs">
+            <span className="text-muted-foreground">{m.applyScope}</span>
+            <Select onValueChange={value => setCustomScope(value as typeof customScope)} value={customScope}>
+              <SelectTrigger className={CONTROL_TEXT}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="current">{m.currentProfileOnly}</SelectItem>
+                <SelectItem value="all">{m.allProfiles}</SelectItem>
+              </SelectContent>
+            </Select>
+            {customScope === 'all' && <span className="text-muted-foreground">{m.allProfilesHint}</span>}
+          </label>
+          {customError && <div className="text-xs text-destructive">{customError}</div>}
+          <DialogFooter>
+            <Button onClick={() => setCustomOpen(false)} size="sm" variant="ghost">
+              {t.common.cancel}
+            </Button>
+            <Button
+              disabled={
+                !customName.trim() || !customUrl.trim() || !customKey.trim() || !customModel.trim() || customSaving
+              }
+              onClick={() => void saveThirdPartyProvider()}
+              size="sm"
+            >
+              {customSaving && <Loader2 className="size-3.5 animate-spin" />}
+              {customSaving ? m.savingProvider : m.saveAndUse}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <section>
         <div className="mb-2.5 flex items-center justify-between">
