@@ -556,6 +556,7 @@ class DouyinLeadService:
                 comments_by_job=comments_by_job,
                 leads_by_job=leads_by_job,
                 include_partial_analysis=include_partial_analysis,
+                field_keys=preview.field_keys,
             )
             lowered = workbook.lower()
             for banned in (b"cookie", b"authorization:", b"bearer ", b"set-cookie"):

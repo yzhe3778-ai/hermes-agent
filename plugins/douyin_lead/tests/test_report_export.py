@@ -1,3 +1,4 @@
+import xml.etree.ElementTree as ET
 
 import base64
 import os
@@ -219,3 +220,88 @@ def test_single_job_export_compatibility_uses_report_service(client: TestClient)
     assert "评论" in names
     assert "需求线索" in names
     assert "任务摘要" in names
+
+
+
+
+def _extract_sheet_xml(workbook_bytes: bytes, sheet_name: str) -> str:
+    """Extract the XML content of a specific sheet from an XLSX archive."""
+    with zipfile.ZipFile(BytesIO(workbook_bytes)) as archive:
+        # Read workbook.xml to find sheet index
+        wb_xml = archive.read("xl/workbook.xml").decode("utf-8")
+        wb_root = ET.fromstring(wb_xml)
+        ns = {"": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        sheets = wb_root.findall(".//sheet", ns)
+        sheet_index = None
+        for idx, sheet in enumerate(sheets, start=1):
+            if sheet.get("name") == sheet_name:
+                sheet_index = idx
+                break
+        if sheet_index is None:
+            return ""
+        return archive.read(f"xl/worksheets/sheet{sheet_index}.xml").decode("utf-8")
+
+
+def test_xlsx_excludes_internal_ids(client: TestClient) -> None:
+    """Summary sheet must not contain job.id or run.id."""
+    job_id = _seed_completed_job_with_data(client)
+
+    exported = client.post(
+        "/api/plugins/douyin-lead/exports/xlsx",
+        json={
+            "collectionJobIds": [job_id],
+            "includePartialAnalysis": True,
+            "confirmEmpty": False,
+        },
+    )
+    assert exported.status_code == 201
+    export = exported.json()
+    assert export["status"] == "completed"
+
+    download = client.get(f"/api/plugins/douyin-lead/exports/{export['id']}/download")
+    assert download.status_code == 200
+    workbook_bytes = base64.b64decode(download.json()["base64"], validate=True)
+
+    with zipfile.ZipFile(BytesIO(workbook_bytes)) as archive:
+        shared = " ".join(
+            archive.read(name).decode("utf-8")
+            for name in archive.namelist()
+            if name.startswith("xl/") and name.endswith(".xml")
+        )
+    assert "任务ID" not in shared, "header '任务ID' should not be in XLSX"
+    assert "分析批次ID" not in shared, "header '分析批次ID' should not be in XLSX"
+
+
+def test_field_keys_filters_xlsx_columns(client: TestClient) -> None:
+    """When field_keys is provided, only matching columns appear in the XLSX."""
+    job_id = _seed_completed_job_with_data(client)
+
+    exported = client.post(
+        "/api/plugins/douyin-lead/exports/xlsx",
+        json={
+            "collectionJobIds": [job_id],
+            "includePartialAnalysis": True,
+            "confirmEmpty": False,
+            "fieldKeys": ["job_label", "work_title", "work_url"],
+        },
+    )
+    assert exported.status_code == 201
+    export = exported.json()
+    assert export["status"] == "completed"
+
+    download = client.get(f"/api/plugins/douyin-lead/exports/{export['id']}/download")
+    assert download.status_code == 200
+    workbook_bytes = base64.b64decode(download.json()["base64"], validate=True)
+
+    # Verify sheet names — all sheets should still be present
+    names = workbook_sheet_names(workbook_bytes)
+    assert "作品" in names
+
+    # Extract the 作品 sheet and check its columns
+    works_xml = _extract_sheet_xml(workbook_bytes, "作品")
+    # Header row should contain "标题" and "链接" but not "作者"
+    assert "标题" in works_xml, "column '标题' should be present"
+    assert "链接" in works_xml, "column '链接' should be present"
+    assert "作者" not in works_xml, "column '作者' should be filtered out"
+    # Also verify "发布时间" is filtered out
+    assert "发布时间" not in works_xml, "column '发布时间' should be filtered out"

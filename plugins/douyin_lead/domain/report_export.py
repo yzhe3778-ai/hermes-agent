@@ -68,6 +68,48 @@ FIELD_DESCRIPTIONS: tuple[tuple[str, str, str], ...] = (
     ("评分理由", "需求线索", "AI 判断理由；可被人工复核覆盖为当前展示值。"),
 )
 
+# Column-to-field-key mapping per sheet. None means always included (structural column).
+_SHEET_COLUMN_FIELD_KEYS: dict[str, list[str | None]] = {
+    "任务摘要": [
+        "job_label",        # 任务标签
+        "job_status",       # 采集状态
+        "analysis_status",  # 分析状态
+        None,               # 已分析数
+        None,               # 输入数
+        None,               # 部分分析导出
+        None,               # 作品数
+        None,               # 评论数
+        None,               # 线索数
+    ],
+    "作品": [
+        "job_label",           # 任务标签
+        "work_title",          # 标题
+        "work_author_label",   # 作者
+        "work_published_at",   # 发布时间
+        "work_url",            # 链接
+    ],
+    "评论": [
+        "job_label",              # 任务标签
+        "comment_author_label",   # 评论作者
+        "comment_text",           # 评论内容
+        "comment_published_at",   # 发布时间
+        None,                     # 作品标题
+        None,                     # 作品链接
+    ],
+    "需求线索": [
+        "job_label",     # 任务标签
+        "lead_status",   # 状态
+        "intent_score",  # 意向分
+        "intent_labels", # 意向标签
+        "risk_labels",   # 风险标签
+        "rationale",     # 评分理由
+        None,            # 评论作者
+        None,            # 评论内容
+        None,            # 作品标题
+        None,            # 作品链接
+    ],
+}
+
 
 @dataclass(frozen=True)
 class ReportPreviewIssue:
@@ -127,6 +169,25 @@ def sanitize_field_keys(field_keys: Sequence[str] | None) -> list[str]:
         if value not in cleaned:
             cleaned.append(value)
     return cleaned or list(DEFAULT_FIELD_KEYS)
+
+
+def _apply_field_key_filter(
+    sheets: list[tuple[str, tuple[str, ...], list[tuple[object, ...]]]],
+    field_keys: Sequence[str],
+) -> list[tuple[str, tuple[str, ...], list[tuple[object, ...]]]]:
+    """Filter each sheet's columns to only those whose field_key is in the whitelist."""
+    field_set = set(field_keys)
+    result: list[tuple[str, tuple[str, ...], list[tuple[object, ...]]]] = []
+    for name, headers, rows in sheets:
+        mapping = _SHEET_COLUMN_FIELD_KEYS.get(name)
+        if mapping is None:
+            result.append((name, headers, rows))
+            continue
+        indices = [j for j, fk in enumerate(mapping) if fk is None or fk in field_set]
+        new_headers = tuple(headers[j] for j in indices)
+        new_rows = [tuple(row[j] for j in indices) for row in rows]
+        result.append((name, new_headers, new_rows))
+    return result
 
 
 def job_label(job: CollectionJobRecord) -> str:
@@ -350,6 +411,7 @@ def build_research_report_xlsx(
     comments_by_job: dict[str, list[dict[str, Any]]],
     leads_by_job: dict[str, list[dict[str, Any]]],
     include_partial_analysis: bool,
+    field_keys: Sequence[str] | None = None,
 ) -> bytes:
     summary_rows: list[tuple[object, ...]] = []
     work_rows: list[tuple[object, ...]] = []
@@ -361,10 +423,8 @@ def build_research_report_xlsx(
         summary_rows.append(
             (
                 job_label(job),
-                job.id,
                 job.status,
                 analysis_status_label(run),
-                run.id if run else "",
                 run.analyzed_count if run else 0,
                 run.input_count if run else 0,
                 "是" if include_partial_analysis and run and run.status != "completed" else "否",
@@ -415,58 +475,49 @@ def build_research_report_xlsx(
             )
 
     field_rows = [(name, sheet, desc) for name, sheet, desc in FIELD_DESCRIPTIONS]
-    return build_collection_results_xlsx(
+    sheets: list[tuple[str, tuple[str, ...], list[tuple[object, ...]]]] = [
         (
+            "任务摘要",
             (
-                "任务摘要",
-                (
-                    "任务标签",
-                    "任务ID",
-                    "采集状态",
-                    "分析状态",
-                    "分析批次ID",
-                    "已分析数",
-                    "输入数",
-                    "部分分析导出",
-                    "作品数",
-                    "评论数",
-                    "线索数",
-                ),
-                summary_rows,
+                "任务标签",
+                "采集状态",
+                "分析状态",
+                "已分析数",
+                "输入数",
+                "部分分析导出",
+                "作品数",
+                "评论数",
+                "线索数",
             ),
+            summary_rows,
+        ),
+        (
+            "作品",
+            ("任务标签", "标题", "作者", "发布时间", "链接"),
+            work_rows,
+        ),
+        (
+            "评论",
+            ("任务标签", "评论作者", "评论内容", "发布时间", "作品标题", "作品链接"),
+            comment_rows,
+        ),
+        (
+            "需求线索",
             (
-                "作品",
-                ("任务标签", "标题", "作者", "发布时间", "链接"),
-                work_rows,
+                "任务标签", "状态", "意向分", "意向标签", "风险标签",
+                "评分理由", "评论作者", "评论内容", "作品标题", "作品链接",
             ),
-            (
-                "评论",
-                ("任务标签", "评论作者", "评论内容", "发布时间", "作品标题", "作品链接"),
-                comment_rows,
-            ),
-            (
-                "需求线索",
-                (
-                    "任务标签",
-                    "状态",
-                    "意向分",
-                    "意向标签",
-                    "风险标签",
-                    "评分理由",
-                    "评论作者",
-                    "评论内容",
-                    "作品标题",
-                    "作品链接",
-                ),
-                lead_rows,
-            ),
-            (
-                "字段说明",
-                ("字段", "工作表", "说明"),
-                field_rows,
-            ),
-        )
-    )
+            lead_rows,
+        ),
+        (
+            "字段说明",
+            ("字段", "工作表", "说明"),
+            field_rows,
+        ),
+    ]
+    if field_keys is not None:
+        sheets = _apply_field_key_filter(sheets, field_keys)
+    return build_collection_results_xlsx(tuple(sheets))
 
 
 def write_export_file(
