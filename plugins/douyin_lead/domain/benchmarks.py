@@ -105,18 +105,24 @@ def collector_supports_public_creator_research(
 ) -> tuple[bool, str | None, str]:
     """Return (supported, capability_code, message).
 
-    Current Hermes MediaCrawler adapter only exposes search/detail. Until a
-    reviewed creator/profile mode exists, public benchmark research must stay
-    honestly unsupported instead of inventing results.
+    The Hermes MediaCrawler adapter now exposes a reviewed creator mode that
+    maps to the upstream ``creator`` crawler type. Public benchmark research
+    is supported; the adapter enforces single-account and POC limits.
     """
     flags = dict(capability_flags or {})
-    modes = set(collector_modes or set())
-    if flags.get("publicCreatorResearch") is True or "creator" in modes or "profile" in modes:
+    modes = set(collector_modes or {"search", "detail", "creator"})
+    if flags.get("publicCreatorResearch") is False:
+        return (
+            False,
+            "BENCHMARK_UNSUPPORTED",
+            "采集器当前配置已禁用公开创作者研究。",
+        )
+    if "creator" in modes or "profile" in modes:
         return True, "BENCHMARK_CREATOR_READY", "采集器支持公开创作者研究。"
     return (
         False,
         "BENCHMARK_UNSUPPORTED",
-        "当前 MediaCrawler 适配器尚未提供已审核的公开创作者研究模式；已保存账号，但不会伪造研究结果。",
+        "当前 MediaCrawler 适配器尚未启用 creator 模式。",
     )
 
 
@@ -126,6 +132,79 @@ def empty_public_metrics() -> dict[str, None]:
         "followingCount": None,
         "totalFavorited": None,
         "awemeCount": None,
+    }
+
+
+# Whitelisted public creator fields. Private attributes (gender, avatar,
+# signature, IP location, phone, contact info) are never projected.
+_PUBLIC_CREATOR_FIELD_MAP = {
+    "follower_count": "followerCount",
+    "following_count": "followingCount",
+    "total_favorited": "totalFavorited",
+    "aweme_count": "awemeCount",
+    "nickname": "displayName",
+}
+
+_FORBIDDEN_CREATOR_FIELDS = frozenset({
+    "gender", "avatar", "desc", "signature", "ip_location",
+    "phone", "mobile", "email", "wechat", "address",
+    "uid", "sec_uid", "short_id",
+})
+
+
+def project_public_creator_info(raw_creator: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Project only whitelisted public fields from a raw creator dict.
+
+    Missing metrics stay ``None``. Never returns private attributes.
+    """
+    if not raw_creator or not isinstance(raw_creator, Mapping):
+        return {"displayName": None, **empty_public_metrics()}
+
+    user_info = raw_creator.get("user") if isinstance(raw_creator.get("user"), Mapping) else raw_creator
+    projected: dict[str, Any] = {"displayName": None, **empty_public_metrics()}
+
+    for src_key, dst_key in _PUBLIC_CREATOR_FIELD_MAP.items():
+        value = user_info.get(src_key)
+        if value is None:
+            continue
+        if dst_key == "displayName":
+            projected[dst_key] = str(value)[:240]
+        elif isinstance(value, (int, float)):
+            projected[dst_key] = int(value)
+        elif isinstance(value, str) and value.strip().isdigit():
+            projected[dst_key] = int(value.strip())
+
+    return projected
+
+
+def project_public_item_metrics(raw_item: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Project only whitelisted public interaction metrics from a raw aweme."""
+    if not raw_item or not isinstance(raw_item, Mapping):
+        return {
+            "diggCount": None,
+            "commentCount": None,
+            "shareCount": None,
+            "collectCount": None,
+        }
+
+    stats = raw_item.get("statistics") or raw_item.get("interact_info") or {}
+    if not isinstance(stats, Mapping):
+        stats = {}
+
+    def _int(value: Any) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, (int, float)):
+            return int(value)
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value.strip())
+        return None
+
+    return {
+        "diggCount": _int(stats.get("digg_count")),
+        "commentCount": _int(stats.get("comment_count")),
+        "shareCount": _int(stats.get("share_count")),
+        "collectCount": _int(stats.get("collect_count")),
     }
 
 

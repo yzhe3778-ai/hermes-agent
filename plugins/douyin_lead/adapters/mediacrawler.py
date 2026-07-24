@@ -374,6 +374,8 @@ class MediaCrawlerAdapter:
         }
         if spec.mode == "detail":
             payload["specified_ids"] = ",".join(spec.specified_ids)
+        elif spec.mode == "creator":
+            payload["creator_ids"] = ",".join(spec.creator_ids)
         else:
             payload["keywords"] = ",".join(spec.keywords)
         started = self._request_json("POST", "/api/crawler/start", json=payload)
@@ -473,7 +475,9 @@ class MediaCrawlerAdapter:
         if self.status(run.id).state != "completed":
             raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler run is not complete")
         run_work_ids = (
-            self._detail_work_ids(run)
+            self._creator_work_ids(run)
+            if run.spec.mode == "creator"
+            else self._detail_work_ids(run)
             if run.spec.mode == "detail"
             else self._search_work_ids(run)
         )
@@ -489,11 +493,11 @@ class MediaCrawlerAdapter:
             if not data_file.name.startswith(f"{run.spec.mode}_"):
                 continue
             baseline = run.baseline_counts.get(data_file.path, 0)
-            # Detail storage is upserted by aweme/comment ID. Re-collecting the
-            # same video can therefore leave record counts unchanged. When the
-            # requested aweme ID is known, read the bounded file and filter by
-            # that ID instead of relying on append-only slicing.
-            start_index = 0 if run_work_ids else baseline
+            # Detail/creator storage is upserted by aweme/comment ID. Re-collecting
+            # the same video or creator can therefore leave record counts unchanged.
+            # When the requested IDs are known (detail) or in creator mode (which
+            # always reads the full file filtered by works_limit), read from start.
+            start_index = 0 if run_work_ids or run.spec.mode == "creator" else baseline
             if data_file.record_count <= start_index:
                 continue
             path = self._safe_data_path(data_file.path)
@@ -588,6 +592,13 @@ class MediaCrawlerAdapter:
                 work_ids.add(match.group(1))
         return work_ids
 
+    @staticmethod
+    def _creator_work_ids(run: _MediaCrawlerRun) -> set[str]:
+        # Creator mode does not have a pre-known set of aweme IDs. Upstream
+        # emits them into the data files; we allow all files matching the
+        # creator_ prefix and rely on the works_limit cap in iter_records.
+        return set()
+
     def _list_data_files(self) -> list[_DataFile]:
         payload = self._request_json(
             "GET",
@@ -605,7 +616,7 @@ class MediaCrawlerAdapter:
                 continue
             name = str(raw.get("name") or "")
             path = str(raw.get("path") or "")
-            if not name.startswith(("search_", "detail_")) or not name.endswith(".json"):
+            if not name.startswith(("search_", "detail_", "creator_")) or not name.endswith(".json"):
                 continue
             if "_contents_" not in name and "_comments_" not in name:
                 continue

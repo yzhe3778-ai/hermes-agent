@@ -15,8 +15,9 @@ class CollectionSpec:
     works_limit: int
     comments_per_work: int
     poc: bool
-    mode: Literal["search", "detail"] = "search"
+    mode: Literal["search", "detail", "creator"] = "search"
     specified_ids: tuple[str, ...] = ()
+    creator_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.mode == "search" and (
@@ -28,6 +29,11 @@ class CollectionSpec:
             or any(not specified_id.strip() for specified_id in self.specified_ids)
         ):
             raise ValueError("detail mode requires at least one non-empty specified id")
+        if self.mode == "creator" and (
+            not self.creator_ids
+            or any(not creator_id.strip() for creator_id in self.creator_ids)
+        ):
+            raise ValueError("creator mode requires at least one non-empty creator id")
         if self.works_limit < 1 or self.comments_per_work < 1:
             raise ValueError("collection limits must be positive")
 

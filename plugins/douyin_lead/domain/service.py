@@ -798,13 +798,198 @@ class DouyinLeadService:
             )
             return self.get_benchmark_account_detail(workspace_id, account.id)
 
-        # Future reviewed creator mode will collect real public works/comments here.
-        # Keep fail-closed until that adapter path exists.
-        raise DouyinLeadServiceError(
-            "BENCHMARK_UNSUPPORTED",
-            "公开创作者研究能力尚未接入。",
-            status=501,
+        # Creator mode is now supported: run a real restricted public research
+        # collection through the MediaCrawler adapter.
+        return self._execute_benchmark_creator_run(
+            workspace_id, account, snapshot, capability_code, capability_message
         )
+
+    def _execute_benchmark_creator_run(
+        self,
+        workspace_id: str,
+        account: Any,
+        snapshot: Any,
+        capability_code: str | None,
+        capability_message: str,
+    ) -> dict[str, Any]:
+        from plugins.douyin_lead.adapters.collector import CollectionSpec
+        from plugins.douyin_lead.domain.benchmarks import (
+            draft_summary_from_public_evidence,
+            empty_public_metrics,
+            project_public_creator_info,
+            project_public_item_metrics,
+        )
+
+        works_limit = 3 if not self.config.commercial_use_authorized else 20
+        comments_per_work = (
+            20 if not self.config.commercial_use_authorized else 50
+        )
+        creator_id = account.platform_account_id or account.profile_url
+        spec = CollectionSpec(
+            keywords=(),
+            works_limit=works_limit,
+            comments_per_work=comments_per_work,
+            poc=True,
+            mode="creator",
+            creator_ids=(creator_id,),
+        )
+        try:
+            from plugins.douyin_lead.domain.runner_runtime import (
+                get_collection_runner_coordinator,
+            )
+
+            coordinator = get_collection_runner_coordinator()
+            if coordinator is None:
+                raise DouyinLeadServiceError(
+                    "COLLECTOR_UNAVAILABLE",
+                    "采集服务未配置，无法启动公开创作者研究。",
+                    status=409,
+                )
+            runner = coordinator.runner
+            if runner.ensure_collector_ready is not None:
+                runner.ensure_collector_ready()
+            external = runner.collector.start(spec)
+            current = external
+            import time
+
+            for _ in range(300):
+                status = runner.collector.status(current.id)
+                if status.state in {"completed", "failed", "stopped"}:
+                    break
+                time.sleep(2)
+            if status.state != "completed":
+                raise DouyinLeadServiceError(
+                    "COLLECTOR_TIMEOUT",
+                    "公开创作者研究采集超时或失败，请重试。",
+                    status=504,
+                )
+            records = list(runner.collector.iter_records(current.id))
+        except DouyinLeadServiceError:
+            raise
+        except Exception as exc:
+            self.benchmarks.finish_snapshot(
+                workspace_id,
+                snapshot.id,
+                status="failed",
+                error_code="COLLECTOR_UNAVAILABLE",
+                error_message="公开创作者研究采集失败。",
+                capability_code=capability_code,
+            )
+            self.benchmarks.update_account_status(
+                workspace_id,
+                account.id,
+                research_status="failed",
+                last_error_code="COLLECTOR_UNAVAILABLE",
+                last_error_message="公开创作者研究采集失败。",
+            )
+            raise DouyinLeadServiceError(
+                "COLLECTOR_UNAVAILABLE",
+                "公开创作者研究采集失败。",
+                status=502,
+            ) from exc
+
+        works: list[dict[str, Any]] = []
+        comments: list[dict[str, Any]] = []
+        item_snapshots: list[Any] = []
+        creator_info: dict[str, Any] | None = None
+        from plugins.douyin_lead.adapters.collector import RawContentItem, RawComment
+
+        for record in records:
+            if isinstance(record, RawContentItem):
+                metrics = project_public_item_metrics(
+                    record.source_metadata or {}
+                )
+                works.append(
+                    {
+                        "title": record.title,
+                        "url": record.url,
+                        "authorLabel": record.author_label,
+                        "publishedAt": record.published_at,
+                        **metrics,
+                    }
+                )
+                item_snapshots.append(
+                    self.benchmarks.create_item_snapshot(
+                        workspace_id=workspace_id,
+                        benchmark_snapshot_id=snapshot.id,
+                        content_item_id=None,
+                        platform_item_id=record.platform_item_id,
+                        title=record.title,
+                        url=record.url,
+                        digg_count=metrics.get("diggCount"),
+                        comment_count=metrics.get("commentCount"),
+                        share_count=metrics.get("shareCount"),
+                        collect_count=metrics.get("collectCount"),
+                        published_at=record.published_at,
+                    )
+                )
+            elif isinstance(record, RawComment):
+                comments.append(
+                    {
+                        "text": record.text,
+                        "authorLabel": record.author_label,
+                        "publishedAt": record.published_at,
+                    }
+                )
+
+        projected = project_public_creator_info(creator_info)
+        draft = draft_summary_from_public_evidence(
+            display_name=projected.get("displayName") or account.display_name,
+            profile_url=account.profile_url,
+            works=works,
+            comments=comments,
+            capability_code=capability_code,
+        )
+        finished = self.benchmarks.finish_snapshot(
+            workspace_id,
+            snapshot.id,
+            status="completed",
+            follower_count=projected.get("followerCount"),
+            following_count=projected.get("followingCount"),
+            total_favorited=projected.get("totalFavorited"),
+            aweme_count=projected.get("awemeCount"),
+            works_collected=len(works),
+            comments_collected=len(comments),
+            coverage={
+                "mode": "public_creator_profile",
+                "requested": True,
+                "completed": True,
+                "worksLimit": works_limit,
+                "commentsPerWork": comments_per_work,
+            },
+            summary={
+                "draft": draft,
+                "metrics": projected,
+                "representativeComments": comments[:5],
+                "representativeWorks": [
+                    {"title": w.get("title"), "url": w.get("url")} for w in works[:5]
+                ],
+            },
+            data_as_of=_now_iso(),
+            capability_code=capability_code,
+        )
+        updated_account = self.benchmarks.update_account_status(
+            workspace_id,
+            account.id,
+            research_status="completed",
+            display_name=projected.get("displayName"),
+            platform_account_id=account.platform_account_id,
+            last_error_code=None,
+            last_error_message=None,
+        )
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="current-user",
+            action="benchmark_research.completed",
+            target=updated_account.id,
+            result="accepted",
+            payload={
+                "snapshot_id": finished.id,
+                "works": len(works),
+                "comments": len(comments),
+            },
+        )
+        return self.get_benchmark_account_detail(workspace_id, updated_account.id)
 
     def list_report_exports(
         self, workspace_id: str, *, limit: int = 50
@@ -1911,6 +2096,12 @@ class DouyinLeadService:
             payload={"from": job.status, "to": target},
         )
         return updated
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat()
 
 
 def collection_job_to_dict(

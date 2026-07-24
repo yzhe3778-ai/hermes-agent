@@ -375,6 +375,99 @@ def test_detail_mode_reads_existing_upserted_detail_files_for_the_requested_vide
     assert [record.platform_item_id for record in records] == [video_id, video_id]
 
 
+def test_start_creator_mode_sends_creator_ids_without_keywords(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    adapter.start(CollectionSpec(
+        keywords=(),
+        works_limit=3,
+        comments_per_work=20,
+        poc=True,
+        mode="creator",
+        creator_ids=("MS4wLjABAAAA_test_sec_user_id",),
+    ))
+
+    assert fake_server.start_payload == {
+        "platform": "dy",
+        "login_type": "qrcode",
+        "crawler_type": "creator",
+        "creator_ids": "MS4wLjABAAAA_test_sec_user_id",
+        "start_page": 1,
+        "enable_comments": True,
+        "enable_sub_comments": False,
+        "save_option": "json",
+        "headless": False,
+        "max_notes_count": 3,
+        "max_comments_count": 20,
+    }
+    assert "keywords" not in fake_server.start_payload
+    assert "specified_ids" not in fake_server.start_payload
+
+
+def test_creator_mode_reads_creator_prefix_files_and_caps_works(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    fake_server.data_prefix = "creator"
+    fake_server.baseline_has_all_records = True
+    fake_server.content_records = [
+        {
+            "aweme_id": "creator-work-1",
+            "aweme_url": "https://www.douyin.com/video/creator-work-1",
+            "title": "创作者作品1",
+        },
+        {
+            "aweme_id": "creator-work-2",
+            "aweme_url": "https://www.douyin.com/video/creator-work-2",
+            "title": "创作者作品2",
+        },
+        {
+            "aweme_id": "creator-work-3",
+            "aweme_url": "https://www.douyin.com/video/creator-work-3",
+            "title": "创作者作品3",
+        },
+        {
+            "aweme_id": "creator-work-4",
+            "aweme_url": "https://www.douyin.com/video/creator-work-4",
+            "title": "超出上限",
+        },
+    ]
+    fake_server.comment_records = [
+        {"comment_id": "c-comment-1", "aweme_id": "creator-work-1", "content": "真实评论"},
+    ]
+
+    run = adapter.start(CollectionSpec(
+        keywords=(),
+        works_limit=3,
+        comments_per_work=20,
+        poc=True,
+        mode="creator",
+        creator_ids=("MS4wLjABAAAA_test",),
+    ))
+    fake_server.status = "idle"
+    records = list(adapter.iter_records(run.id))
+
+    contents = [r for r in records if isinstance(r, RawContentItem)]
+    comments = [r for r in records if isinstance(r, RawComment)]
+    assert len(contents) == 3
+    assert [r.platform_item_id for r in contents] == [
+        "creator-work-1", "creator-work-2", "creator-work-3",
+    ]
+    assert len(comments) == 1
+    assert comments[0].platform_item_id == "creator-work-1"
+
+
+def test_creator_mode_requires_creator_ids() -> None:
+    with pytest.raises(ValueError, match="creator mode requires"):
+        CollectionSpec(
+            keywords=(),
+            works_limit=3,
+            comments_per_work=20,
+            poc=True,
+            mode="creator",
+            creator_ids=(),
+        )
+
+
 def test_detail_mode_rejects_successful_run_without_the_requested_video(
     adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
 ) -> None:

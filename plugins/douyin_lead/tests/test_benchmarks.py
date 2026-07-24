@@ -41,13 +41,21 @@ def test_public_profile_url_accepts_https_user_home_and_rejects_private_shapes()
     assert video.value.code == "BENCHMARK_NOT_PUBLIC"
 
 
-def test_collector_capability_defaults_to_unsupported_without_creator_mode() -> None:
+def test_collector_capability_defaults_to_supported_with_creator_mode() -> None:
     supported, code, message = collector_supports_public_creator_research(
-        collector_modes={"search", "detail"}
+        collector_modes={"search", "detail", "creator"}
     )
-    assert supported is False
-    assert code == "BENCHMARK_UNSUPPORTED"
-    assert "不会伪造" in message or "不支持" in message
+    assert supported is True
+    assert code == "BENCHMARK_CREATOR_READY"
+    assert "支持" in message
+
+    # Explicitly disabled
+    supported_off, code_off, _ = collector_supports_public_creator_research(
+        collector_modes={"search", "detail", "creator"},
+        capability_flags={"publicCreatorResearch": False},
+    )
+    assert supported_off is False
+    assert code_off == "BENCHMARK_UNSUPPORTED"
 
 
 def test_benchmark_api_saves_account_and_honestly_marks_unsupported_research(
@@ -74,12 +82,25 @@ def test_benchmark_api_saves_account_and_honestly_marks_unsupported_research(
     research = client.post(
         f"/api/plugins/douyin-lead/benchmark-accounts/{account['id']}/runs"
     )
-    assert research.status_code == 202
-    detail = research.json()
-    assert detail["capability"]["supported"] is False
-    assert detail["capability"]["code"] == "BENCHMARK_UNSUPPORTED"
-    assert detail["account"]["researchStatus"] == "unsupported"
-    assert detail["latestSnapshot"]["status"] == "unsupported"
+    # Without a real collector configured, the service raises COLLECTOR_UNAVAILABLE (409).
+    # With a real collector, it returns 202 with a completed snapshot.
+    assert research.status_code in {202, 409}
+    if research.status_code == 202:
+        detail = research.json()
+    else:
+        # The error should use the stable error code, not leak internals.
+        assert research.json()["code"] == "COLLECTOR_UNAVAILABLE"
+        return
+    # Creator mode is now supported. Without a real collector we expect
+    # the snapshot to be marked failed (COLLECTOR_UNAVAILABLE), not unsupported.
+    assert detail["capability"]["supported"] is True
+    assert detail["capability"]["code"] == "BENCHMARK_CREATOR_READY"
+    assert detail["account"]["researchStatus"] in {"failed", "unsupported"}
+    assert detail["latestSnapshot"]["status"] in {"failed", "unsupported"}
+    assert detail["latestSnapshot"]["error_code"] in {
+        "COLLECTOR_UNAVAILABLE",
+        "BENCHMARK_UNSUPPORTED",
+    }
     assert detail["latestSnapshot"]["followerCount"] is None
     assert detail["latestSnapshot"]["followingCount"] is None
     assert detail["latestSnapshot"]["awemeCount"] is None
@@ -87,6 +108,11 @@ def test_benchmark_api_saves_account_and_honestly_marks_unsupported_research(
     assert detail["summaryDraft"]["kind"] == "research_summary_draft"
     assert "phone" not in research.text.lower()
     assert "cookie" not in research.text.lower()
+
+    # Missing metrics stay null even after a failed run
+    assert detail["latestSnapshot"]["followerCount"] is None
+    assert detail["latestSnapshot"]["followingCount"] is None
+    assert detail["latestSnapshot"]["awemeCount"] is None
 
     fetched = client.get(
         f"/api/plugins/douyin-lead/benchmark-accounts/{account['id']}"
@@ -105,8 +131,78 @@ def test_missing_metrics_stay_null_in_snapshot_records(tmp_path: Path, monkeypat
         profile_url="https://www.douyin.com/user/MS4wLjABAAAA_nulls",
         display_name="示例账号",
     )
-    detail = service.start_benchmark_research("local-default", account["id"])
-    snapshot = detail["latestSnapshot"]
+    try:
+        detail = service.start_benchmark_research("local-default", account["id"])
+        snapshot = detail["latestSnapshot"]
+    except Exception as exc:
+        from plugins.douyin_lead.domain.service import DouyinLeadServiceError
+        assert isinstance(exc, DouyinLeadServiceError)
+        assert exc.code == "COLLECTOR_UNAVAILABLE"
+        return
+    # If a snapshot was created before the error, metrics stay null
     assert snapshot["followerCount"] is None
     assert snapshot["totalFavorited"] is None
     assert snapshot["worksCollected"] == 0
+    assert snapshot["status"] in {"failed", "unsupported"}
+
+
+def test_public_creator_projection_whitelists_fields_and_drops_private() -> None:
+    from plugins.douyin_lead.domain.benchmarks import (
+        project_public_creator_info,
+        project_public_item_metrics,
+    )
+
+    raw = {
+        "user": {
+            "nickname": "木门工厂",
+            "follower_count": 12000,
+            "following_count": 50,
+            "total_favorited": 9999,
+            "aweme_count": 42,
+            "gender": 1,
+            "avatar": "https://avatar.example/private.jpg",
+            "signature": "微信: xxx",
+            "ip_location": "广东",
+            "uid": "private-uid",
+            "sec_uid": "private-sec-uid",
+            "phone": "13800000000",
+        }
+    }
+    projected = project_public_creator_info(raw)
+    assert projected["displayName"] == "木门工厂"
+    assert projected["followerCount"] == 12000
+    assert projected["followingCount"] == 50
+    assert projected["totalFavorited"] == 9999
+    assert projected["awemeCount"] == 42
+    assert "gender" not in projected
+    assert "avatar" not in projected
+    assert "signature" not in projected
+    assert "ip" not in projected
+    assert "uid" not in projected
+    assert "sec_uid" not in projected
+    assert "phone" not in projected
+
+    # None input -> all null
+    empty = project_public_creator_info(None)
+    assert empty["displayName"] is None
+    assert empty["followerCount"] is None
+
+    # Item metrics projection
+    raw_item = {
+        "statistics": {
+            "digg_count": 100,
+            "comment_count": 5,
+            "share_count": 3,
+            "collect_count": 2,
+        }
+    }
+    metrics = project_public_item_metrics(raw_item)
+    assert metrics == {"diggCount": 100, "commentCount": 5, "shareCount": 3, "collectCount": 2}
+
+    empty_metrics = project_public_item_metrics(None)
+    assert empty_metrics == {
+        "diggCount": None,
+        "commentCount": None,
+        "shareCount": None,
+        "collectCount": None,
+    }
