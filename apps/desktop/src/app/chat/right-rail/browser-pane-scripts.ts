@@ -80,13 +80,17 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
     return parts.join('>')
   }
   const MAX_SHADOW_DEPTH = 6
-  const queryAllDeep = (selector, root = document, depth = 0, out = []) => {
-    if (!root || !root.querySelectorAll) return out
+  const MAX_SHADOW_SCAN = 4000
+  const queryAllDeep = (selector, root = document, depth = 0, out = [], budget = { n: MAX_SHADOW_SCAN }) => {
+    if (!root || !root.querySelectorAll || budget.n <= 0) return out
     root.querySelectorAll(selector).forEach(element => out.push(element))
     if (depth >= MAX_SHADOW_DEPTH) return out
-    root.querySelectorAll('*').forEach(element => {
-      if (element.shadowRoot) queryAllDeep(selector, element.shadowRoot, depth + 1, out)
-    })
+    const all = root.querySelectorAll('*')
+    for (let i = 0; i < all.length && budget.n > 0; i += 1) {
+      budget.n -= 1
+      const shadow = all[i].shadowRoot
+      if (shadow) queryAllDeep(selector, shadow, depth + 1, out, budget)
+    }
     return out
   }
   const elementLabel = element =>
@@ -116,7 +120,7 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
     .filter(item => item.text)
 
   const semanticElements = queryAllDeep(${JSON.stringify(TARGET_SELECTOR.replace('[data-hermes-browser-ref],', ''))})
-  const pointerElements = queryAllDeep('div,span,svg')
+  const pointerElements = Array.from(document.querySelectorAll('div,span,svg'))
     .slice(0, MAX_POINTER_SCAN)
     .filter(element => {
       const parentIsPointer = element.parentElement && window.getComputedStyle(element.parentElement).cursor === 'pointer'
@@ -235,13 +239,17 @@ export function browserActionScript(action: BrowserExecutableAction): string {
     return element.innerText || element.textContent || elementLabel(element) || element.getAttribute('data-placeholder') || ''
   }
   const MAX_SHADOW_DEPTH = 6
-  const queryAllDeep = (selector, root = document, depth = 0, out = []) => {
-    if (!root || !root.querySelectorAll) return out
+  const MAX_SHADOW_SCAN = 4000
+  const queryAllDeep = (selector, root = document, depth = 0, out = [], budget = { n: MAX_SHADOW_SCAN }) => {
+    if (!root || !root.querySelectorAll || budget.n <= 0) return out
     root.querySelectorAll(selector).forEach(element => out.push(element))
     if (depth >= MAX_SHADOW_DEPTH) return out
-    root.querySelectorAll('*').forEach(element => {
-      if (element.shadowRoot) queryAllDeep(selector, element.shadowRoot, depth + 1, out)
-    })
+    const all = root.querySelectorAll('*')
+    for (let i = 0; i < all.length && budget.n > 0; i += 1) {
+      budget.n -= 1
+      const shadow = all[i].shadowRoot
+      if (shadow) queryAllDeep(selector, shadow, depth + 1, out, budget)
+    }
     return out
   }
   const targetInfo = (element, index) => ({
