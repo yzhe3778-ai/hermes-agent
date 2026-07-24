@@ -16,7 +16,23 @@ from .tools import register_tools
 def register(ctx: Any) -> None:
     """Register local tools, host-owned model adapters, and the analysis skill."""
 
-    configure_runtime_analysis_adapter(ProfileBackedLeadIntelligenceAdapter(ctx.llm))
+    ctx.register_auxiliary_task(
+        key="douyin_lead_analysis",
+        display_name="Douyin comment analysis",
+        description="Score collected public Douyin comments into traceable demand insights.",
+        defaults={
+            "provider": "custom:yunwu",
+            "model": "gpt-5.6-luna",
+            "timeout": 60,
+        },
+    )
+    configure_runtime_analysis_adapter(
+        ProfileBackedLeadIntelligenceAdapter(
+            ctx.llm,
+            provider="custom:yunwu",
+            model="gpt-5.6-luna",
+        )
+    )
     configure_runtime_draft_adapter(ProfileBackedDraftAdapter(ctx.llm))
     register_tools(ctx)
 

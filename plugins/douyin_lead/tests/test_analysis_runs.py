@@ -162,3 +162,56 @@ def test_manual_analysis_can_start_after_collect_only(service: DouyinLeadService
     assert created == 1
     assert len(runs) == 1
     assert runs[0].status == "completed"
+
+
+def test_analysis_truncates_oversized_public_context_instead_of_stranding_run(
+    service: DouyinLeadService,
+) -> None:
+    job_id = _seed_completed_job(service)
+    with service.database.transaction() as conn:
+        conn.execute(
+            "UPDATE content_items SET title = ? WHERE platform_item_id = ?",
+            ("超长公开作品标题" * 100, "work-analysis-1"),
+        )
+
+    run = service.create_analysis_run("local-default", job_id, trigger_kind="manual")
+    finished = service.execute_analysis_run("local-default", run.id)
+
+    assert finished.status == "completed"
+    assert finished.analyzed_count == 1
+    assert finished.failed_count == 0
+
+
+def test_unhandled_analysis_error_finishes_run_as_failed(
+    service: DouyinLeadService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = _seed_completed_job(service)
+    run = service.create_analysis_run("local-default", job_id, trigger_kind="manual")
+
+    def fail_listing(*_args, **_kwargs):
+        raise RuntimeError("database read failed")
+
+    monkeypatch.setattr(service.evidence, "list_job_comments", fail_listing)
+
+    with pytest.raises(DouyinLeadServiceError) as captured:
+        service.execute_analysis_run("local-default", run.id)
+
+    failed = service.get_analysis_run("local-default", run.id)
+    assert captured.value.code == "ANALYSIS_FAILED"
+    assert failed.status == "failed"
+    assert failed.error_code == "ANALYSIS_FAILED"
+
+
+def test_after_collection_reuses_existing_active_run(service: DouyinLeadService) -> None:
+    job_id = _seed_completed_job(service)
+
+    first = service.create_analysis_run(
+        "local-default", job_id, trigger_kind="after_collection"
+    )
+    second = service.create_analysis_run(
+        "local-default", job_id, trigger_kind="after_collection"
+    )
+
+    assert second.id == first.id
+    runs = service.list_analysis_runs("local-default", collection_job_id=job_id)
+    assert len(runs) == 1

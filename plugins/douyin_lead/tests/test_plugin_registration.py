@@ -11,12 +11,16 @@ class FakeContext:
         self.llm = object()
         self.tools: list[dict] = []
         self.skills: list[tuple[str, Path, str]] = []
+        self.auxiliary_tasks: list[tuple[str, dict]] = []
 
     def register_tool(self, **kwargs) -> None:
         self.tools.append(kwargs)
 
     def register_skill(self, name: str, path: Path, description: str) -> None:
         self.skills.append((name, path, description))
+
+    def register_auxiliary_task(self, key: str, **kwargs) -> None:
+        self.auxiliary_tasks.append((key, kwargs))
 
 
 def test_plugin_registers_bounded_tools_adapters_and_namespaced_skill() -> None:
@@ -33,3 +37,8 @@ def test_plugin_registers_bounded_tools_adapters_and_namespaced_skill() -> None:
     assert path.name == "SKILL.md"
     assert path.is_file()
     assert "review" in description
+    assert len(ctx.auxiliary_tasks) == 1
+    key, task = ctx.auxiliary_tasks[0]
+    assert key == "douyin_lead_analysis"
+    assert task["defaults"]["provider"] == "custom:yunwu"
+    assert task["defaults"]["model"] == "gpt-5.6-luna"

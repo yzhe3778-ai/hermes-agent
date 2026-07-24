@@ -317,8 +317,22 @@ _ANALYSIS_SCHEMA = {
 class ProfileBackedLeadIntelligenceAdapter:
     """Run bounded structured analysis through Hermes' host-owned LLM facade."""
 
-    def __init__(self, llm: Any) -> None:
+    def __init__(
+        self,
+        llm: Any,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> None:
         self.llm = llm
+        self.provider = provider
+        self.model = model
+
+    @property
+    def model_ref(self) -> str:
+        if self.provider and self.model:
+            return f"{self.provider}/{self.model}"
+        return self.model or "configured-llm"
 
     def analyze(self, evidence: LeadAnalysisInput) -> LeadAnalysis:
         result = self.llm.complete_structured(
@@ -342,6 +356,8 @@ class ProfileBackedLeadIntelligenceAdapter:
             max_tokens=1_200,
             timeout=60,
             purpose="douyin-lead-analysis",
+            provider=self.provider,
+            model=self.model,
         )
         if not isinstance(result.parsed, Mapping):
             raise AnalysisValidationError(

@@ -90,7 +90,11 @@ class FakePluginLlm:
 
 def test_profile_adapter_sends_only_bounded_normalized_evidence() -> None:
     llm = FakePluginLlm()
-    adapter = ProfileBackedLeadIntelligenceAdapter(llm)
+    adapter = ProfileBackedLeadIntelligenceAdapter(
+        llm,
+        provider="custom:yunwu",
+        model="gpt-5.6-luna",
+    )
     evidence = LeadAnalysisInput(
         source_id="comment-1",
         source_kind="comment",
@@ -113,6 +117,8 @@ def test_profile_adapter_sends_only_bounded_normalized_evidence() -> None:
 
     assert analysis.model_ref == "fake-provider/fake-model"
     assert llm.kwargs["purpose"] == "douyin-lead-analysis"
+    assert llm.kwargs["provider"] == "custom:yunwu"
+    assert llm.kwargs["model"] == "gpt-5.6-luna"
     serialized = json.dumps(llm.kwargs["input"], ensure_ascii=False, default=str)
     assert "想了解木门报价" in serialized
     assert "支持按空间需求" in serialized
