@@ -79,6 +79,16 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
     }
     return parts.join('>')
   }
+  const MAX_SHADOW_DEPTH = 6
+  const queryAllDeep = (selector, root = document, depth = 0, out = []) => {
+    if (!root || !root.querySelectorAll) return out
+    root.querySelectorAll(selector).forEach(element => out.push(element))
+    if (depth >= MAX_SHADOW_DEPTH) return out
+    root.querySelectorAll('*').forEach(element => {
+      if (element.shadowRoot) queryAllDeep(selector, element.shadowRoot, depth + 1, out)
+    })
+    return out
+  }
   const elementLabel = element =>
     element.getAttribute('aria-label') ||
     element.getAttribute('title') ||
@@ -105,10 +115,8 @@ export const BROWSER_SNAPSHOT_SCRIPT = String.raw`(() => {
     }))
     .filter(item => item.text)
 
-  const semanticElements = Array.from(
-    document.querySelectorAll(${JSON.stringify(TARGET_SELECTOR.replace('[data-hermes-browser-ref],', ''))})
-  )
-  const pointerElements = Array.from(document.querySelectorAll('div,span,svg'))
+  const semanticElements = queryAllDeep(${JSON.stringify(TARGET_SELECTOR.replace('[data-hermes-browser-ref],', ''))})
+  const pointerElements = queryAllDeep('div,span,svg')
     .slice(0, MAX_POINTER_SCAN)
     .filter(element => {
       const parentIsPointer = element.parentElement && window.getComputedStyle(element.parentElement).cursor === 'pointer'
@@ -226,6 +234,16 @@ export function browserActionScript(action: BrowserExecutableAction): string {
 
     return element.innerText || element.textContent || elementLabel(element) || element.getAttribute('data-placeholder') || ''
   }
+  const MAX_SHADOW_DEPTH = 6
+  const queryAllDeep = (selector, root = document, depth = 0, out = []) => {
+    if (!root || !root.querySelectorAll) return out
+    root.querySelectorAll(selector).forEach(element => out.push(element))
+    if (depth >= MAX_SHADOW_DEPTH) return out
+    root.querySelectorAll('*').forEach(element => {
+      if (element.shadowRoot) queryAllDeep(selector, element.shadowRoot, depth + 1, out)
+    })
+    return out
+  }
   const targetInfo = (element, index) => ({
     ariaLabel: elementLabel(element) || undefined,
     hermesRef: element.getAttribute('data-hermes-browser-ref') || undefined,
@@ -243,7 +261,7 @@ export function browserActionScript(action: BrowserExecutableAction): string {
     if (action.target && typeof action.target === 'object') {
       const fingerprint = Object.entries(action.target).filter(([, value]) => typeof value === 'string' && value)
       if (!fingerprint.length) return { element: null, error: 'Target fingerprint is empty', index: -1 }
-      const elements = Array.from(document.querySelectorAll(TARGET_SELECTOR))
+      const elements = queryAllDeep(TARGET_SELECTOR)
       const matches = elements
         .map((element, index) => ({ element, index, info: targetInfo(element, index) }))
         .filter(candidate => fingerprint.every(([key, value]) => candidate.info[key] === value))
@@ -254,12 +272,12 @@ export function browserActionScript(action: BrowserExecutableAction): string {
 
     if (typeof action.selector === 'string' && action.selector.trim()) {
       const element = document.querySelector(action.selector)
-      const index = Array.from(document.querySelectorAll(TARGET_SELECTOR)).indexOf(element)
+      const index = queryAllDeep(TARGET_SELECTOR).indexOf(element)
       return { element, index }
     }
 
     if (Number.isInteger(action.index)) {
-      const elements = Array.from(document.querySelectorAll(TARGET_SELECTOR))
+      const elements = queryAllDeep(TARGET_SELECTOR)
       return { element: elements[action.index], index: action.index }
     }
 
