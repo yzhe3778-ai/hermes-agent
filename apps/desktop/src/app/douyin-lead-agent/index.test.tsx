@@ -54,6 +54,8 @@ const requestReplyApproval = vi.fn()
 const executeReplyAction = vi.fn()
 const verifyReplyAction = vi.fn()
 const createLiveSession = vi.fn()
+const enqueueProfileLookup = vi.fn()
+const listProfileLookups = vi.fn()
 const listLiveEvents = vi.fn()
 const stopLiveSession = vi.fn()
 const listBenchmarkAccounts = vi.fn()
@@ -245,6 +247,7 @@ function renderView() {
     cancelJob,
     createJob,
     createLiveSession,
+    enqueueProfileLookup,
     executeReplyAction,
     getCollectorService,
     getJob,
@@ -258,6 +261,7 @@ function renderView() {
     listLeads,
     updateLeadStatus,
     listLiveEvents,
+    listProfileLookups,
     listReplyActions,
     openCollectorLogin,
     pauseJob,
@@ -699,7 +703,7 @@ describe('DouyinLeadAgentView', () => {
     await waitFor(() =>
       expect(onLaunchAgent).toHaveBeenCalledWith({
         cwd: '/workspaces/hermes',
-        presentation: 'window',
+        preserveWorkspace: true,
         profileId: 'douyin-lead-agent',
         prompt: expect.stringMatching(/douyin\.com.*扫码登录.*不要采集.*不要.*发送/)
       })

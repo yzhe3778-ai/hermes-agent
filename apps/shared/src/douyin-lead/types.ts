@@ -756,3 +756,20 @@ export interface CreateBenchmarkAccountInput {
   displayName?: string;
   profileUrl: string;
 }
+
+export interface ProfileLookup {
+  createdAt: IsoDateTime;
+  douyinId: null | string;
+  id: string;
+  nickname: string;
+  profileUrl: null | string;
+  roomUrl: string;
+  source: string;
+  status: "ambiguous" | "blocked" | "not_found" | "queued" | "verified";
+  updatedAt: IsoDateTime;
+}
+
+export interface EnqueueProfileLookupInput {
+  nickname: string;
+  roomUrl: string;
+}

@@ -265,6 +265,25 @@ def test_live_monitor_waits_for_the_live_comment_container(
     assert [args["live"] for name, args in callback.calls if name == "browser_snapshot"] == ["start", "start"]
 
 
+def test_live_monitor_allows_slow_douyin_comment_container_boot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(live_monitor_module, "sleep", lambda _seconds: None, raising=False)
+    callback = FakeDesktopCallback([_watch_failure()] * 6 + [_watch_result()])
+    service = LiveMonitorService(DouyinLeadDatabase(tmp_path / "douyin_lead.db"))
+
+    session = service.start(
+        workspace_id="local-default",
+        room_url=ROOM_URL,
+        keywords=(),
+        browser_partition="douyin-operator",
+        adapter=DesktopBrowserLiveAdapter(callback),
+    )
+
+    assert session.status == "watching"
+    assert [args["live"] for name, args in callback.calls if name == "browser_snapshot"] == ["start"] * 7
+
+
 def test_live_monitor_reports_page_not_ready_without_claiming_the_browser_disconnected(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

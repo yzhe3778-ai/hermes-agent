@@ -31,6 +31,7 @@ function generateMessage(target: DmTarget, rules: KnowledgeRule[]): string {
 
   for (const rule of enabledRules) {
     const matched = rule.triggerKeywords.some(kw => comment.includes(kw.toLowerCase()))
+
     if (matched) {
       return rule.replyTemplate
     }
@@ -45,12 +46,12 @@ export function DmSender({ className, knowledgeRules, onSend, target }: DmSender
   const [result, setResult] = useState<{ error?: string; success: boolean } | null>(null)
 
   const handleGenerate = () => {
-    if (!target) return
+    if (!target) {return}
     setMessage(generateMessage(target, knowledgeRules))
   }
 
   const handleSend = async () => {
-    if (!target || !message.trim()) return
+    if (!target || !message.trim()) {return}
 
     setSending(true)
     setResult(null)
@@ -86,7 +87,7 @@ export function DmSender({ className, knowledgeRules, onSend, target }: DmSender
       <div className="border-b border-(--ui-stroke-tertiary) px-4 py-3">
         <h2 className="flex items-center gap-2 text-sm font-semibold text-(--ui-text-primary)">
           <Codicon className="text-(--ui-text-tertiary)" name="mail" />
-          发送私信
+          私信审批
         </h2>
       </div>
 
@@ -128,10 +129,10 @@ export function DmSender({ className, knowledgeRules, onSend, target }: DmSender
               size="sm"
             >
               <Codicon name={sending ? 'loading' : 'send'} spinning={sending} />
-              {sending ? '发送中…' : '发送私信'}
+              {sending ? '正在创建审批…' : '提交审批'}
             </Button>
             <span className="text-[0.65rem] text-(--ui-text-tertiary)">
-              每个用户每天仅发送一次，请确认内容无误
+              提交后不会立即发送；需在独立审批会话明确通过
             </span>
           </div>
         </div>
@@ -139,9 +140,9 @@ export function DmSender({ className, knowledgeRules, onSend, target }: DmSender
         {result && (
           <Alert className="mt-3" variant={result.success ? 'default' : 'destructive'}>
             <Codicon name={result.success ? 'check' : 'error'} />
-            <AlertTitle>{result.success ? '发送成功' : '发送失败'}</AlertTitle>
+            <AlertTitle>{result.success ? '审批会话已创建' : '审批创建失败'}</AlertTitle>
             <AlertDescription>
-              {result.success ? '私信已发送并验证。' : result.error || '请稍后重试'}
+              {result.success ? '请在独立会话审核；通过后执行链路只发送一次并回读验证。' : result.error || '请稍后重试'}
             </AlertDescription>
           </Alert>
         )}

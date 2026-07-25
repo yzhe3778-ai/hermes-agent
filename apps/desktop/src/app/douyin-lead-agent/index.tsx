@@ -22,11 +22,13 @@ export type DouyinLeadWorkspaceClient = TaskCenterClient &
   DemandRadarClient &
   ReplyReviewClient &
   React.ComponentProps<typeof CommentInsights>['client'] &
-  React.ComponentProps<typeof ReportExportPage>['client']
+  React.ComponentProps<typeof ReportExportPage>['client'] &
+  React.ComponentProps<typeof LeadGenFlow>['client']
 
 export interface LaunchDouyinLeadAgentRequest {
   cwd: string
   presentation?: 'current' | 'window'
+  preserveWorkspace?: boolean
   profileId: string
   prompt: string
 }
@@ -86,7 +88,7 @@ export function DouyinLeadAgentView({
       ) : activeView === 'reports' ? (
         <ReportExportPage client={client} />
       ) : activeView === 'lead-gen' ? (
-        <LeadGenFlow />
+        <LeadGenFlow client={client} cwd={cwd} onLaunchAgent={onLaunchAgent} />
       ) : null}
     </section>
   )

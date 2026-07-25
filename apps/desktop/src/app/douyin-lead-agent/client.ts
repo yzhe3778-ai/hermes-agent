@@ -26,6 +26,7 @@ import {
   type DouyinLeadConfig,
   type DouyinLeadErrorPayload,
   type DouyinLeadHealth,
+  type EnqueueProfileLookupInput,
   type GenerateDraftInput,
   type GetDemandRadarInput,
   type InsightReviewInput,
@@ -40,6 +41,7 @@ import {
   type ListReplyActionsInput,
   type LiveEventPage,
   type LiveSession,
+  type ProfileLookup,
   type ReplyAction,
   type ReplyActionResult,
   type ReplyDraft,
@@ -161,7 +163,10 @@ function normalizeApiError(error: unknown): DouyinLeadApiError {
 }
 
 export class DesktopDouyinLeadClient implements DouyinLeadClient {
-  constructor(private readonly getOperatorSessionId: () => null | string = () => $activeSessionId.get()) {}
+  constructor(private readonly getOperatorSessionId: () => null | string = () => $activeSessionId.get()) {
+    // Keep this dependency injectable for tests while the default always reads
+    // the live runtime session used by the Desktop browser callback registry.
+  }
 
   private operatorSessionId(): string {
     const sessionId = this.getOperatorSessionId()?.trim()
@@ -422,6 +427,14 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
       ...input,
       operatorSessionId: this.operatorSessionId()
     })
+  }
+
+  enqueueProfileLookup(input: EnqueueProfileLookupInput): Promise<ProfileLookup> {
+    return this.request('/profile-lookups', 'POST', input)
+  }
+
+  listProfileLookups(input: { limit?: number } = {}): Promise<CursorPage<ProfileLookup>> {
+    return this.request(withQuery('/profile-lookups', { limit: input.limit }))
   }
 
   async stopLiveSession(liveSessionId: string): Promise<LiveSession> {

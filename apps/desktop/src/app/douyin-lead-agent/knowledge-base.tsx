@@ -92,7 +92,7 @@ export function KnowledgeBase({ className, onRulesChange, rules }: KnowledgeBase
           <Textarea
             className="min-h-20"
             onChange={e => setNewRuleTemplate(e.target.value)}
-            placeholder="回复模板，如：亲，我们这里有爱马仕正品，价格很优惠，可以私聊我了解更多详情哦～"
+            placeholder="回复模板，如：你好，看到你在直播间咨询价格，这里有对应商品信息，可以继续告诉我你想了解的款式。"
             value={newRuleTemplate}
           />
           <Button className="w-fit" disabled={!newRuleName.trim() || !newRuleTemplate.trim()} onClick={addRule} size="sm">

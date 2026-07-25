@@ -23,6 +23,7 @@ import type {
   DouyinLeadConfig,
   DemandRadar,
   DouyinLeadHealth,
+  EnqueueProfileLookupInput,
   GenerateDraftInput,
   GetDemandRadarInput,
   InsightReviewInput,
@@ -37,6 +38,7 @@ import type {
   ListReplyActionsInput,
   LiveEventPage,
   LiveSession,
+  ProfileLookup,
   ReplyAction,
   ReplyActionResult,
   ReplyDraft,
@@ -79,6 +81,7 @@ export interface DouyinLeadClient {
   getCollectorService(): Promise<CollectorServiceStatus>;
   createJob(input: CreateCollectionJobInput): Promise<CollectionJob>;
   createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession>;
+  enqueueProfileLookup(input: EnqueueProfileLookupInput): Promise<ProfileLookup>;
   executeReplyAction(actionId: string): Promise<ReplyActionResult>;
   generateDrafts(
     leadId: string,
@@ -105,6 +108,9 @@ export interface DouyinLeadClient {
     liveSessionId: string,
     input: ListLiveEventsInput,
   ): Promise<LiveEventPage>;
+  listProfileLookups(input?: {
+    limit?: number;
+  }): Promise<CursorPage<ProfileLookup>>;
   listReplyActions(
     input: ListReplyActionsInput,
   ): Promise<CursorPage<ReplyAction>>;

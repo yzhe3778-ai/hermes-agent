@@ -68,6 +68,8 @@ describe('DesktopDouyinLeadClient', () => {
     await client.reviseDraft('draft/a?', { text: '新的待审核版本' })
     await client.prepareReplyAction('draft/a?')
     await client.createLiveSession({ keywords: ['报价'], roomUrl: 'https://live.douyin.com/123' })
+    await client.enqueueProfileLookup({ nickname: '需要报价', roomUrl: 'https://live.douyin.com/123' })
+    await client.listProfileLookups({ limit: 25 })
     await client.stopLiveSession('live/a?')
     await client.listLiveEvents('live/a?', { cursor: 'event cursor', eventType: 'comment', limit: 50 })
     await client.listReplyActions({ cursor: 'reply cursor', limit: 30, status: 'pending_approval' })
@@ -76,7 +78,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.executeReplyAction('action/a?')
     await client.verifyReplyAction('action/a?')
 
-    expect(api).toHaveBeenCalledTimes(39)
+    expect(api).toHaveBeenCalledTimes(41)
     const requests = api.mock.calls.map(([request]) => request)
 
     for (const request of requests) {
@@ -171,6 +173,16 @@ describe('DesktopDouyinLeadClient', () => {
     expect(requests.find(request => request.path.includes('/live-sessions/live%2Fa%3F/events'))?.path).toBe(
       '/api/plugins/douyin-lead/live-sessions/live%2Fa%3F/events?cursor=event+cursor&eventType=comment&limit=50&operatorSessionId=desktop-session-1'
     )
+    expect(requests).toContainEqual({
+      body: { nickname: '需要报价', roomUrl: 'https://live.douyin.com/123' },
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/profile-lookups',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/profile-lookups?limit=25',
+      profile: 'douyin-lead-agent'
+    })
     expect(requests).toContainEqual({
       body: { text: '新的待审核版本' },
       method: 'POST',

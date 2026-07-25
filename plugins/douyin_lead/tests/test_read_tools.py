@@ -13,6 +13,7 @@ from plugins.douyin_lead.tools.read_tools import (
     handle_submit_analysis,
     handle_enqueue_profile_lookup,
     handle_list_profile_lookups,
+    handle_submit_profile_lookup,
 )
 
 
@@ -132,3 +133,13 @@ def test_profile_lookup_handoff_is_public_and_read_only(
     assert listed["items"][0]["nickname"] == "爱马仕"
     assert "cookies" not in json.dumps(listed, ensure_ascii=False).lower()
     assert len(list_lookups(database, "local-default")) == 1
+
+    verified = json.loads(handle_submit_profile_lookup({
+        "lookup_id": queued["lookup"]["id"],
+        "nickname": "爱马仕",
+        "profile_url": "https://www.douyin.com/user/public-profile-token",
+        "douyin_id": "37304029145",
+    }))
+    assert verified["ok"] is True
+    assert verified["lookup"]["status"] == "verified"
+    assert verified["lookup"]["douyin_id"] == "37304029145"

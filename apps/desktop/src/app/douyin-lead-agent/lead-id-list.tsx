@@ -1,31 +1,25 @@
-import type { DouyinLeadClient } from '@hermes/shared'
-import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
-export type LeadIdListClient = Pick<DouyinLeadClient, 'listLeads'>
-
-interface LeadIdEntry {
+export interface LeadIdEntry {
   id: string
   nickname: string
   douyinId: string | null
   profileUrl: string | null
   sourceRoom: string
-  status: 'pending' | 'verified' | 'failed'
+  status: 'ambiguous' | 'blocked' | 'failed' | 'not_found' | 'pending' | 'queued' | 'verified'
   comment: string
   addedAt: string
 }
 
 interface LeadIdListProps {
   className?: string
-  client: LeadIdListClient
   entries: LeadIdEntry[]
-  onLookupId?: (entry: LeadIdEntry) => void
+  onLookupId?: (entry: LeadIdEntry) => Promise<void>
   onRemoveEntry?: (id: string) => void
   onSendDm?: (entry: LeadIdEntry) => void
 }
@@ -35,6 +29,7 @@ export function LeadIdList({ className, entries, onLookupId, onRemoveEntry, onSe
 
   const handleLookup = async (entry: LeadIdEntry) => {
     setLookupLoading(entry.id)
+
     try {
       await onLookupId?.(entry)
     } finally {
@@ -99,11 +94,17 @@ export function LeadIdList({ className, entries, onLookupId, onRemoveEntry, onSe
                   </td>
                   <td className="px-3 py-3 align-top">
                     <Badge
-                      variant={
-                        entry.status === 'verified' ? 'default' : entry.status === 'failed' ? 'destructive' : 'muted'
-                      }
+                      variant={entry.status === 'verified' ? 'default' : ['failed', 'not_found', 'blocked'].includes(entry.status) ? 'destructive' : 'muted'}
                     >
-                      {entry.status === 'verified' ? '已验证' : entry.status === 'failed' ? '获取失败' : '待获取'}
+                      {entry.status === 'verified'
+                        ? '已验证'
+                        : entry.status === 'queued'
+                          ? '等待核对'
+                          : entry.status === 'ambiguous'
+                            ? '需要人工核对'
+                            : ['failed', 'not_found', 'blocked'].includes(entry.status)
+                              ? '获取失败'
+                              : '待获取'}
                     </Badge>
                   </td>
                   <td className="px-3 py-3 align-top">

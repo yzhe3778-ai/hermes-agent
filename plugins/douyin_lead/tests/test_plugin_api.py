@@ -215,6 +215,40 @@ def test_health_rejects_an_attached_non_douyin_page_as_operator_ready(
     }
 
 
+def test_profile_lookup_create_and_list(client: TestClient) -> None:
+    created = client.post(
+        "/api/plugins/douyin-lead/profile-lookups",
+        json={
+            "nickname": "需要价格",
+            "roomUrl": "https://live.douyin.com/20764739274",
+        },
+    )
+
+    assert created.status_code == 201
+    lookup = created.json()
+    assert lookup["nickname"] == "需要价格"
+    assert lookup["roomUrl"] == "https://live.douyin.com/20764739274"
+    assert lookup["status"] == "queued"
+    assert lookup["douyinId"] is None
+    assert lookup["profileUrl"] is None
+
+    listed = client.get(
+        "/api/plugins/douyin-lead/profile-lookups", params={"limit": 10}
+    )
+
+    assert listed.status_code == 200
+    assert listed.json() == {"items": [lookup], "nextCursor": None}
+
+
+def test_profile_lookup_rejects_non_live_room_url(client: TestClient) -> None:
+    response = client.post(
+        "/api/plugins/douyin-lead/profile-lookups",
+        json={"nickname": "需要价格", "roomUrl": "https://example.com/room"},
+    )
+
+    assert response.status_code == 422
+
+
 def test_job_create_list_get_start_and_cancel(client: TestClient) -> None:
     created_response = client.post("/api/plugins/douyin-lead/jobs", json=_job_payload())
     assert created_response.status_code == 201

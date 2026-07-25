@@ -44,6 +44,7 @@ interface TaskCenterProps {
   onLaunchAgent: (request: {
     cwd: string
     presentation?: 'current' | 'window'
+    preserveWorkspace?: boolean
     profileId: string
     prompt: string
   }) => Promise<boolean>
@@ -184,7 +185,7 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
   const launchAgent = async (
     kind: 'agent' | 'operator',
     prompt: string,
-    presentation: 'current' | 'window' = 'current'
+    presentation?: 'current' | 'window'
   ) => {
     setLaunching(kind)
     setActionError(null)
@@ -198,7 +199,8 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
 
       const launched = await onLaunchAgent({
         cwd,
-        ...(presentation === 'window' ? { presentation } : {}),
+        ...(presentation ? { presentation } : {}),
+        ...(kind === 'operator' ? { preserveWorkspace: true } : {}),
         profileId: profile.profileId,
         prompt
       })
@@ -342,7 +344,11 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
           health={healthQuery.data ?? null}
           loginBusy={collectorLoginMutation.isPending}
           onOpenCollectorLogin={() => collectorLoginMutation.mutate()}
-          onOpenOperatorBrowser={() => void launchAgent('operator', OPERATOR_BROWSER_PROMPT, 'window')}
+          // Keep the operator browser in this Desktop session. A secondary
+          // chat window resumes the stored session with a new runtime id, so
+          // the workspace health check would query one session while the
+          // browser rail answers another.
+          onOpenOperatorBrowser={() => void launchAgent('operator', OPERATOR_BROWSER_PROMPT)}
           onStartCollector={() => collectorServiceMutation.mutate('start')}
           operatorBusy={launching === 'operator'}
         />

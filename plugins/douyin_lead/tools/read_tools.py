@@ -13,7 +13,11 @@ from typing import Any, Callable
 
 from plugins.douyin_lead.domain.drafts import DraftCandidate, DraftValidationError
 from plugins.douyin_lead.domain.knowledge import KnowledgeError
-from plugins.douyin_lead.domain.native_chrome_handoff import enqueue_lookup, list_lookups
+from plugins.douyin_lead.domain.native_chrome_handoff import (
+    enqueue_lookup,
+    list_lookups,
+    save_verified_lookup,
+)
 from plugins.douyin_lead.domain.scoring import AnalysisValidationError, LeadAnalysis
 from plugins.douyin_lead.domain.service import (
     DouyinLeadService,
@@ -280,6 +284,21 @@ def handle_list_profile_lookups(args: dict[str, Any], **_: Any) -> str:
     return _safe_call(run)
 
 
+def handle_submit_profile_lookup(args: dict[str, Any], **_: Any) -> str:
+    def run() -> str:
+        record = save_verified_lookup(
+            _service().database,
+            _WORKSPACE_ID,
+            _required_string(args, "lookup_id", max_length=180),
+            nickname=_required_string(args, "nickname", max_length=240),
+            profile_url=_required_string(args, "profile_url", max_length=600),
+            douyin_id=_required_string(args, "douyin_id", max_length=80),
+        )
+        return _success(lookup=record.to_dict())
+
+    return _safe_call(run)
+
+
 _NO_EXTRA = {"additionalProperties": False, "type": "object"}
 _LIMIT = {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_LIST_LIMIT}}
 _STRING_ARRAY = {"type": "array", "items": {"type": "string"}, "maxItems": 8}
@@ -429,6 +448,21 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         "List public native Chrome lookup records and their verified status without browser credentials or storage.",
         {**_NO_EXTRA, "properties": _LIMIT},
         handle_list_profile_lookups,
+    ),
+    ToolSpec(
+        "douyin_lead_submit_profile_lookup",
+        "Save a public profile URL and visible Douyin ID for one queued lookup after read-only native Chrome verification.",
+        {
+            **_NO_EXTRA,
+            "properties": {
+                "lookup_id": {"type": "string", "minLength": 1, "maxLength": 180},
+                "nickname": {"type": "string", "minLength": 1, "maxLength": 240},
+                "profile_url": {"type": "string", "pattern": "^https://www\\.douyin\\.com/user/"},
+                "douyin_id": {"type": "string", "minLength": 1, "maxLength": 80},
+            },
+            "required": ["lookup_id", "nickname", "profile_url", "douyin_id"],
+        },
+        handle_submit_profile_lookup,
     ),
 )
 

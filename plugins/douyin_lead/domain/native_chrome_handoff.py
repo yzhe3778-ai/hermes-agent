@@ -56,6 +56,7 @@ def _validate_room_url(value: str) -> str:
 
 
 def initialize_handoff_schema(database: DouyinLeadDatabase) -> None:
+    database.path.parent.mkdir(parents=True, exist_ok=True)
     with database.transaction() as conn:
         conn.executescript(
             """

@@ -23,6 +23,26 @@ from unittest.mock import MagicMock, patch
 class TestResolveAutoMainFirst:
     """_resolve_auto() must prefer main provider + main model for every user."""
 
+    def test_named_custom_main_resolves_named_runtime_for_auto(self, monkeypatch):
+        """Named custom providers must not fall back to bare custom/OpenRouter."""
+        with patch(
+            "agent.auxiliary_client._read_main_provider",
+            return_value="custom:火山方舟",
+        ), patch(
+            "hermes_cli.runtime_provider.resolve_runtime_provider",
+            return_value={
+                "provider": "custom",
+                "base_url": "https://ark.example/v3",
+                "api_key": "ark-test-key",
+                "api_mode": "chat_completions",
+            },
+        ):
+            from agent.auxiliary_client import _resolve_custom_runtime
+
+            runtime = _resolve_custom_runtime()
+
+        assert runtime == ("https://ark.example/v3", "ark-test-key", "chat_completions")
+
     def test_openrouter_main_uses_main_model_for_aux(self, monkeypatch):
         """OpenRouter main user → aux uses their picked OR model, not Gemini Flash."""
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-test-key")

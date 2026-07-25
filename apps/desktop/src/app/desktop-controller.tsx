@@ -766,10 +766,12 @@ export function DesktopController() {
       cwd,
       presentation = 'current',
       profileId,
-      prompt
+      prompt,
+      preserveWorkspace = false
     }: {
       cwd: string
       presentation?: 'current' | 'window'
+      preserveWorkspace?: boolean
       profileId: string
       prompt: string
     }) => {
@@ -793,8 +795,17 @@ export function DesktopController() {
 
       const launched = Boolean(await submitText(prompt))
 
-      if (!launched || presentation !== 'window') {
-        return launched
+      if (!launched) {
+        return false
+      }
+
+      if (presentation !== 'window' && preserveWorkspace) {
+        // Keep the operator browser and the workspace on the same runtime
+        // session. A secondary window resumes the stored session with a new
+        // runtime id, which makes operatorSessionId point at the wrong rail.
+        navigate(returnRoute)
+
+        return true
       }
 
       const sessionId = $selectedStoredSessionId.get()

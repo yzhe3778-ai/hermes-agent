@@ -26,6 +26,10 @@ from plugins.douyin_lead.domain.live_monitor import (
     live_event_to_dict,
     live_session_to_dict,
 )
+from plugins.douyin_lead.domain.native_chrome_handoff import (
+    enqueue_lookup,
+    list_lookups,
+)
 from plugins.douyin_lead.domain.reply_actions import (
     ReplyActionError,
     ReplyActionService,
@@ -225,6 +229,18 @@ class CreateLiveSessionRequest(ApiModel):
 
 class RequestReplyApprovalRequest(ApiModel):
     expires_in_seconds: int = Field(ge=30, le=900)
+
+
+class EnqueueProfileLookupRequest(ApiModel):
+    nickname: str = Field(min_length=1, max_length=240)
+    room_url: str = Field(min_length=1, max_length=500)
+
+    @field_validator("room_url")
+    @classmethod
+    def validate_room_url(cls, value: str) -> str:
+        if not value.startswith("https://live.douyin.com/"):
+            raise ValueError("room_url must be a public Douyin live-room URL")
+        return value
 
 
 class ReplyBrowserRequest(ApiModel):
@@ -1271,3 +1287,49 @@ def stop_live_session(
     except LiveMonitorError as exc:
         return _problem(exc)
     return live_session_to_dict(session)
+
+
+def _profile_lookup_to_dict(lookup) -> dict[str, Any]:
+    return {
+        "createdAt": lookup.created_at,
+        "douyinId": lookup.douyin_id,
+        "id": lookup.id,
+        "nickname": lookup.nickname,
+        "profileUrl": lookup.profile_url,
+        "roomUrl": lookup.room_url,
+        "source": lookup.source,
+        "status": lookup.status,
+        "updatedAt": lookup.updated_at,
+    }
+
+
+@router.post("/profile-lookups", status_code=201, response_model=None)
+def enqueue_profile_lookup(
+    payload: EnqueueProfileLookupRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    try:
+        record = enqueue_lookup(
+            _service().database,
+            _workspace_id(request),
+            nickname=payload.nickname,
+            room_url=payload.room_url,
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={"code": "INVALID_REQUEST", "message": str(exc), "retryable": False},
+        )
+    return _profile_lookup_to_dict(record)
+
+
+@router.get("/profile-lookups", response_model=None)
+def list_profile_lookups(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any]:
+    items = list_lookups(_service().database, _workspace_id(request), limit=limit)
+    return {
+        "items": [_profile_lookup_to_dict(item) for item in items],
+        "nextCursor": None,
+    }

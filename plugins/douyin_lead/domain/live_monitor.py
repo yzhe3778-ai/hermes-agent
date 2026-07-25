@@ -23,7 +23,7 @@ from plugins.douyin_lead.storage.repositories import LiveEventRepository
 
 _ROOM_PATH = re.compile(r"^/[0-9]{1,32}/?$")
 _EVENT_TYPES = {"comment", "enter", "follow", "gift", "system", "unknown"}
-_LIVE_START_RETRY_DELAYS_SECONDS = (0.35, 0.65, 1.1)
+_LIVE_START_RETRY_DELAYS_SECONDS = (0.35, 0.65, 1.1, 1.8, 2.6, 3.5, 4.5)
 
 
 class LiveMonitorError(RuntimeError):
