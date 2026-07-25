@@ -19,22 +19,22 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 
 const {
-  OFFICIAL_REPO_HTTPS_URL,
-  OFFICIAL_REPO_CANONICAL,
+  PRODUCT_REPO_HTTPS_URL,
+  PRODUCT_REPO_CANONICAL,
   canonicalGitHubRemote,
   isSshRemote,
-  isOfficialSshRemote
+  isProductSshRemote
 } = require('./update-remote.cjs')
 
 test('canonicalGitHubRemote normalizes SSH and HTTPS forms to the same value', () => {
-  assert.equal(canonicalGitHubRemote('git@github.com:NousResearch/hermes-agent.git'), OFFICIAL_REPO_CANONICAL)
-  assert.equal(canonicalGitHubRemote('git@github.com:NousResearch/hermes-agent'), OFFICIAL_REPO_CANONICAL)
-  assert.equal(canonicalGitHubRemote('ssh://git@github.com/NousResearch/hermes-agent.git'), OFFICIAL_REPO_CANONICAL)
-  assert.equal(canonicalGitHubRemote('https://github.com/NousResearch/hermes-agent.git'), OFFICIAL_REPO_CANONICAL)
+  assert.equal(canonicalGitHubRemote('git@github.com:yzhe3778-ai/hermes-agent.git'), PRODUCT_REPO_CANONICAL)
+  assert.equal(canonicalGitHubRemote('git@github.com:yzhe3778-ai/hermes-agent'), PRODUCT_REPO_CANONICAL)
+  assert.equal(canonicalGitHubRemote('ssh://git@github.com/yzhe3778-ai/hermes-agent.git'), PRODUCT_REPO_CANONICAL)
+  assert.equal(canonicalGitHubRemote('https://github.com/yzhe3778-ai/hermes-agent.git'), PRODUCT_REPO_CANONICAL)
   // Case-insensitive: an uppercased owner still canonicalizes to the same repo.
-  assert.equal(canonicalGitHubRemote('git@github.com:nousresearch/hermes-agent.git'), OFFICIAL_REPO_CANONICAL)
+  assert.equal(canonicalGitHubRemote('git@github.com:YZHE3778-AI/hermes-agent.git'), PRODUCT_REPO_CANONICAL)
   // Trailing slashes are stripped.
-  assert.equal(canonicalGitHubRemote('https://github.com/NousResearch/hermes-agent/'), OFFICIAL_REPO_CANONICAL)
+  assert.equal(canonicalGitHubRemote('https://github.com/yzhe3778-ai/hermes-agent/'), PRODUCT_REPO_CANONICAL)
 })
 
 test('canonicalGitHubRemote is empty for falsy input', () => {
@@ -51,28 +51,28 @@ test('isSshRemote detects scp-like and ssh:// forms only', () => {
   assert.equal(isSshRemote(null), false)
 })
 
-test('isOfficialSshRemote is true only for the official repo over SSH', () => {
-  assert.equal(isOfficialSshRemote('git@github.com:NousResearch/hermes-agent.git'), true)
-  assert.equal(isOfficialSshRemote('git@github.com:NousResearch/hermes-agent'), true)
-  assert.equal(isOfficialSshRemote('ssh://git@github.com/NousResearch/hermes-agent.git'), true)
+test('isProductSshRemote is true only for the product repo over SSH', () => {
+  assert.equal(isProductSshRemote('git@github.com:yzhe3778-ai/hermes-agent.git'), true)
+  assert.equal(isProductSshRemote('git@github.com:yzhe3778-ai/hermes-agent'), true)
+  assert.equal(isProductSshRemote('ssh://git@github.com/yzhe3778-ai/hermes-agent.git'), true)
   // Case-insensitive owner/repo match.
-  assert.equal(isOfficialSshRemote('git@github.com:nousresearch/hermes-agent.git'), true)
+  assert.equal(isProductSshRemote('git@github.com:YZHE3778-AI/hermes-agent.git'), true)
 })
 
-test('isOfficialSshRemote does NOT match forks, other hosts, or HTTPS', () => {
+test('isProductSshRemote does NOT match other repos, other hosts, or HTTPS', () => {
   // A fork over SSH belongs to the user — fetching it is their own remote,
   // not the official upstream, so the SSH-avoidance swap must not apply.
-  assert.equal(isOfficialSshRemote('git@github.com:someuser/hermes-agent.git'), false)
+  assert.equal(isProductSshRemote('git@github.com:someuser/hermes-agent.git'), false)
   // Same repo name on a different host is not the official repo.
-  assert.equal(isOfficialSshRemote('git@gitlab.com:NousResearch/hermes-agent.git'), false)
+  assert.equal(isProductSshRemote('git@gitlab.com:yzhe3778-ai/hermes-agent.git'), false)
   // HTTPS to the official repo never prompts for SSH/FIDO2, so it keeps the
   // normal fetch path — must not be flagged as an official SSH remote.
-  assert.equal(isOfficialSshRemote('https://github.com/NousResearch/hermes-agent.git'), false)
-  assert.equal(isOfficialSshRemote(''), false)
-  assert.equal(isOfficialSshRemote(null), false)
+  assert.equal(isProductSshRemote('https://github.com/yzhe3778-ai/hermes-agent.git'), false)
+  assert.equal(isProductSshRemote(''), false)
+  assert.equal(isProductSshRemote(null), false)
 })
 
-test('OFFICIAL_REPO_HTTPS_URL canonicalizes to OFFICIAL_REPO_CANONICAL', () => {
+test('PRODUCT_REPO_HTTPS_URL canonicalizes to PRODUCT_REPO_CANONICAL', () => {
   // Invariant: the URL we substitute in must be the same repo we detect.
-  assert.equal(canonicalGitHubRemote(OFFICIAL_REPO_HTTPS_URL), OFFICIAL_REPO_CANONICAL)
+  assert.equal(canonicalGitHubRemote(PRODUCT_REPO_HTTPS_URL), PRODUCT_REPO_CANONICAL)
 })

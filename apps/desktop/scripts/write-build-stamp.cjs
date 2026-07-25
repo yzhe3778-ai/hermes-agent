@@ -48,7 +48,14 @@ function tryExec(cmd, opts) {
 function fromCI() {
   const sha = process.env.GITHUB_SHA
   if (!sha) return null
-  const branch = process.env.GITHUB_REF_NAME || process.env.GITHUB_HEAD_REF || null
+  // A release tag is immutable and is already represented by `commit`.
+  // Keep a real update branch in the stamp so later self-update checks do not
+  // try to fetch a branch with the tag's name (for example
+  // `ai-store-brain-v0.1.0`).  CI can override the branch explicitly when a
+  // product uses a different release line.
+  const refName = process.env.GITHUB_REF_NAME || process.env.GITHUB_HEAD_REF || null
+  const isTag = process.env.GITHUB_REF_TYPE === 'tag' || Boolean(process.env.GITHUB_REF && /refs\/tags\//.test(process.env.GITHUB_REF))
+  const branch = process.env.HERMES_INSTALL_BRANCH || (isTag ? 'SaaS1-2' : refName)
   return {
     commit: sha,
     branch: branch,

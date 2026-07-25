@@ -1,8 +1,8 @@
 {
-  "name": "hermes",
-  "productName": "Hermes",
+  "name": "ai-store-brain",
+  "productName": "AI Store Brain",
   "private": true,
-  "version": "0.17.0",
+  "version": "0.1.0",
   "description": "Native desktop shell for Hermes Agent.",
   "author": "Nous Research",
   "type": "module",
@@ -148,18 +148,18 @@
   },
   "build": {
     "electronVersion": "40.10.2",
-    "appId": "com.nousresearch.hermes",
-    "productName": "Hermes",
-    "executableName": "Hermes",
+    "appId": "com.yzhe.aistorebrain",
+    "productName": "AI Store Brain",
+    "executableName": "AI Store Brain",
     "protocols": [
       {
-        "name": "Hermes Protocol",
+        "name": "AI Store Brain Protocol",
         "schemes": [
-          "hermes"
+          "aistorebrain"
         ]
       }
     ],
-    "artifactName": "Hermes-${version}-${os}-${arch}.${ext}",
+    "artifactName": "AI-Store-Brain-${version}-${os}-${arch}.${ext}",
     "icon": "assets/icon",
     "directories": {
       "output": "release"
@@ -200,9 +200,9 @@
       "entitlements": "electron/entitlements.mac.plist",
       "entitlementsInherit": "electron/entitlements.mac.inherit.plist",
       "extendInfo": {
-        "CFBundleDisplayName": "Hermes",
-        "CFBundleExecutable": "Hermes",
-        "CFBundleName": "Hermes",
+        "CFBundleDisplayName": "AI Store Brain",
+        "CFBundleExecutable": "AI Store Brain",
+        "CFBundleName": "AI Store Brain",
         "NSAudioCaptureUsageDescription": "Hermes uses audio capture for voice conversations.",
         "NSMicrophoneUsageDescription": "Hermes uses the microphone for voice input and voice conversations."
       },
@@ -214,7 +214,7 @@
       ]
     },
     "dmg": {
-      "title": "Install Hermes",
+      "title": "Install AI Store Brain",
       "backgroundColor": "#f5f5f7",
       "iconSize": 96,
       "window": {
@@ -236,7 +236,7 @@
       ]
     },
     "win": {
-      "legalTrademarks": "Hermes",
+      "legalTrademarks": "AI Store Brain",
       "target": [
         "nsis",
         "msi"
@@ -245,8 +245,8 @@
     },
     "linux": {
       "category": "Development",
-      "maintainer": "Nous Research <support@nousresearch.com>",
-      "synopsis": "Native desktop shell for Hermes Agent.",
+      "maintainer": "yzhe3778-ai",
+      "synopsis": "Local AI operations desktop application.",
       "target": [
         "AppImage",
         "deb",
@@ -257,8 +257,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,
-      "shortcutName": "Hermes",
-      "uninstallDisplayName": "Hermes",
+      "shortcutName": "AI Store Brain",
+      "uninstallDisplayName": "AI Store Brain",
       "warningsAsErrors": false
     }
   }

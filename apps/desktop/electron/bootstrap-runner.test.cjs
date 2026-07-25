@@ -8,7 +8,8 @@ const {
   runBootstrap,
   resolveInstallScript,
   installedAgentInstallScript,
-  cachedScriptPath
+  cachedScriptPath,
+  installScriptDownloadUrl
 } = require('./bootstrap-runner.cjs')
 
 const SCRIPT_NAME = process.platform === 'win32' ? 'install.ps1' : 'install.sh'
@@ -16,6 +17,14 @@ const SCRIPT_NAME = process.platform === 'win32' ? 'install.ps1' : 'install.sh'
 function mkTmpHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-bootstrap-test-'))
 }
+
+test('packaged bootstrap downloads the pinned installer from the product repository', () => {
+  const commit = 'a'.repeat(40)
+  assert.equal(
+    installScriptDownloadUrl(commit, 'install.ps1'),
+    `https://raw.githubusercontent.com/yzhe3778-ai/hermes-agent/${commit}/scripts/install.ps1`
+  )
+})
 
 test('runBootstrap bails immediately when the signal is already aborted', async () => {
   const controller = new AbortController()
