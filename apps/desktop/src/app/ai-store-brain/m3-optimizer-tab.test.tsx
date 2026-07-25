@@ -73,7 +73,7 @@ describe('优化方案页', () => {
         creditsConsumed: null,
         createdAt: capturedAt,
         id: 'asset-task-1',
-        modelRef: 'gemini-3.1-flash-lite-image',
+        modelRef: 'gpt-image-2',
         outputAssetIds: ['asset-owned-1'],
         outputs: [
           {
@@ -99,7 +99,7 @@ describe('优化方案页', () => {
         creditsConsumed: null,
         createdAt: capturedAt,
         id: 'asset-task-1',
-        modelRef: 'gemini-3.1-flash-lite-image',
+        modelRef: 'gpt-image-2',
         outputAssetIds: ['asset-owned-1'],
         outputs: [
           {
@@ -174,7 +174,7 @@ describe('优化方案页', () => {
     )
 
     fireEvent.click(await screen.findByRole('checkbox', { name: '选用参考素材 tea.png' }))
-    expect(screen.getByText('gemini-3.1-flash-lite-image · 固定 1:1、单张；生成结果仍需人工选择后才能进入方案。')).toBeTruthy()
+    expect(screen.getByText('gpt-image-2 · 固定 1:1、单张；生成结果仍需人工选择后才能进入方案。')).toBeTruthy()
     expect(screen.getByText(/已选 1 张本店参考图，将使用 Yunwu 图生图/)).toBeTruthy()
     expect(screen.getByRole('button', { name: '确认并生成 1 张' }).hasAttribute('disabled')).toBe(true)
     expect(client.createAssetTask).not.toHaveBeenCalled()
@@ -184,14 +184,14 @@ describe('优化方案页', () => {
     expect(client.createAssetTask).toHaveBeenCalledWith(
       expect.objectContaining({
         confirmed: true,
-        modelRef: 'gemini-3.1-flash-lite-image',
+        modelRef: 'gpt-image-2',
         planId: plan.id,
         referenceAssetIds: ['owned-asset-1']
       })
     )
 
     expect(await screen.findByRole('img', { name: 'Yunwu 生成的商品封面候选' })).toBeTruthy()
-    expect(screen.getByText('Provider：Yunwu · gemini-3.1-flash-lite-image')).toBeTruthy()
+    expect(screen.getByText('Provider：Yunwu · gpt-image-2')).toBeTruthy()
     expect(client.getAssetOutput).toHaveBeenCalledWith('asset-task-1', 'asset-owned-1')
     fireEvent.click(screen.getByRole('checkbox', { name: /人工选用此素材进入方案/ }))
 

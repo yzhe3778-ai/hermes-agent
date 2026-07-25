@@ -70,7 +70,7 @@ describe('DesktopStoreBrainClient', () => {
       aspectRatio: '1:1',
       count: 1,
       confirmed: true,
-      modelRef: 'gemini-3.1-flash-lite-image',
+      modelRef: 'gpt-image-2',
       planId: 'plan/a?',
       prompt: '本店下午茶封面',
       referenceAssetIds: []

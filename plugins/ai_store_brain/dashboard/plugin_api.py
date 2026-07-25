@@ -299,8 +299,8 @@ class CreateImageProviderTaskRequest(ApiModel):
     aspect_ratio: Literal["1:1"] = "1:1"
     confirmed: bool
     count: int = Field(default=1, ge=1, le=4)
-    model_ref: Literal["gemini-3.1-flash-lite-image"] = (
-        "gemini-3.1-flash-lite-image"
+    model_ref: Literal["gpt-image-2"] = (
+        "gpt-image-2"
     )
     plan_id: str = Field(min_length=1, max_length=200)
     prompt: str = Field(min_length=1, max_length=4_000)

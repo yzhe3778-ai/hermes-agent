@@ -25,7 +25,7 @@ from .image_provider import (
 
 
 YUNWU_BASE_URL = "https://yunwu.ai/v1"
-YUNWU_DEFAULT_MODEL = "gemini-3.1-flash-lite-image"
+YUNWU_DEFAULT_MODEL = "gpt-image-2"
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 SUPPORTED_IMAGE_MIME = {"image/jpeg", "image/png", "image/webp"}
 

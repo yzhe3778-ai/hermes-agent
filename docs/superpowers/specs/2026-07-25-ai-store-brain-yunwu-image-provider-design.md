@@ -4,7 +4,7 @@
 
 ## 目标
 
-在不改变 AI 店脑“先诊断、再对标、再生成草稿、人工审批后执行”的安全边界下，把商品封面生成从 Dreamina 单实现升级为可替换的图片 Provider，并接入 Yunwu 的 `gemini-3.1-flash-lite-image`。
+在不改变 AI 店脑“先诊断、再对标、再生成草稿、人工审批后执行”的安全边界下，把商品封面生成从 Dreamina 单实现升级为可替换的图片 Provider，并接入 Yunwu 的 `gpt-image-2`。
 
 本次同时修复经营总览首次加载与切换门店时使用滚动七天、无法命中已同步完整自然日指标的问题。
 
@@ -77,7 +77,7 @@ Provider 至少提供：
 - 标准化输出：图片 bytes 或受信 HTTPS URL、MIME、宽高、Provider request ID；
 - 标准化错误：未配置、模型不支持、认证失败、额度不足、限流、超时、响应无效、生成失败。
 
-Yunwu Provider 默认模型固定为 `gemini-3.1-flash-lite-image`。本次不允许前端提交任意 base URL 或模型名。
+Yunwu Provider 默认模型固定为 `gpt-image-2`。本次不允许前端提交任意 base URL 或模型名。
 
 ### 凭证与配置
 
@@ -90,7 +90,7 @@ Yunwu Provider 默认模型固定为 `gemini-3.1-flash-lite-image`。本次不�
 
 ### Yunwu 端点协商
 
-Yunwu 公开站点声明支持 `/v1/chat/completions`、`/v1/images/generations` 和 `/v1/images/edits`。适配器先使用模型适配测试确定 `gemini-3.1-flash-lite-image` 的真实端点和响应形态，然后固化为一个受测实现，不在生产请求时盲目轮询多个端点。
+Yunwu 公开站点声明支持 `/v1/chat/completions`、`/v1/images/generations` 和 `/v1/images/edits`。适配器先使用模型适配测试确定 `gpt-image-2` 的真实端点和响应形态，然后固化为一个受测实现，不在生产请求时盲目轮询多个端点。
 
 适配器必须兼容并严格校验两类常见成功输出：
 

@@ -317,7 +317,7 @@ export function ProductOptimizerTab({
           aspectRatio: '1:1',
           count: 1,
           confirmed: generationConfirmed,
-          modelRef: 'gemini-3.1-flash-lite-image',
+          modelRef: 'gpt-image-2',
           planId: plan.id,
           prompt: prompt.trim(),
           referenceAssetIds
@@ -659,7 +659,7 @@ export function ProductOptimizerTab({
             <div>
               <h2 className="text-sm font-semibold">Yunwu 商品封面候选</h2>
               <p className="mt-1 text-xs text-(--ui-text-tertiary)">
-                gemini-3.1-flash-lite-image · 固定 1:1、单张；生成结果仍需人工选择后才能进入方案。
+                gpt-image-2 · 固定 1:1、单张；生成结果仍需人工选择后才能进入方案。
               </p>
             </div>
             {assetTask && <Badge variant="outline">任务：{assetTask.status}</Badge>}
@@ -740,7 +740,7 @@ export function ProductOptimizerTab({
               onChange={event => setGenerationConfirmed(event.target.checked)}
               type="checkbox"
             />
-            我确认本次将向 Yunwu 发送提示词和所选本店图片，并调用 gemini-3.1-flash-lite-image。
+            我确认本次将向 Yunwu 发送提示词和所选本店图片，并调用 gpt-image-2。
           </label>
           <div className="mt-3 flex flex-wrap gap-2">
             <Button

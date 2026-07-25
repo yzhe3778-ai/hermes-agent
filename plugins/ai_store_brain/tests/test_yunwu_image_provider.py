@@ -37,7 +37,7 @@ def test_text_to_image_accepts_b64_json() -> None:
 
     result = provider.generate(
         prompt="tea product, no text",
-        model_ref="gemini-3.1-flash-lite-image",
+        model_ref="gpt-image-2",
         aspect_ratio="1:1",
         count=1,
         reference_paths=[],
@@ -59,7 +59,7 @@ def test_image_to_image_uses_multipart_edit(tmp_path: Path) -> None:
 
     result = provider.generate(
         prompt="preserve the tea product, no text",
-        model_ref="gemini-3.1-flash-lite-image",
+        model_ref="gpt-image-2",
         aspect_ratio="1:1",
         count=1,
         reference_paths=[str(image_path)],
@@ -93,7 +93,7 @@ def test_http_errors_are_mapped_and_key_is_redacted(
     with pytest.raises(ImageProviderError) as captured:
         provider.generate(
             prompt="tea",
-            model_ref="gemini-3.1-flash-lite-image",
+            model_ref="gpt-image-2",
             aspect_ratio="1:1",
             count=1,
             reference_paths=[],
@@ -111,7 +111,7 @@ def test_rejects_private_output_url_without_downloading() -> None:
     with pytest.raises(ImageProviderError, match="不安全") as captured:
         provider.generate(
             prompt="tea",
-            model_ref="gemini-3.1-flash-lite-image",
+            model_ref="gpt-image-2",
             aspect_ratio="1:1",
             count=1,
             reference_paths=[],
@@ -141,7 +141,7 @@ def test_rejects_download_redirect_to_private_target(monkeypatch: pytest.MonkeyP
     with pytest.raises(ImageProviderError, match="不安全") as captured:
         provider.generate(
             prompt="tea",
-            model_ref="gemini-3.1-flash-lite-image",
+            model_ref="gpt-image-2",
             aspect_ratio="1:1",
             count=1,
             reference_paths=[],
@@ -155,7 +155,7 @@ def test_rejects_missing_key_invalid_image_and_too_many_references(tmp_path: Pat
     with pytest.raises(ImageProviderError) as missing:
         YunwuImageProvider(api_key="").generate(
             prompt="tea",
-            model_ref="gemini-3.1-flash-lite-image",
+            model_ref="gpt-image-2",
             aspect_ratio="1:1",
             count=1,
             reference_paths=[],
@@ -166,7 +166,7 @@ def test_rejects_missing_key_invalid_image_and_too_many_references(tmp_path: Pat
     with pytest.raises(ImageProviderError) as malformed:
         YunwuImageProvider(api_key="key", transport=invalid).generate(
             prompt="tea",
-            model_ref="gemini-3.1-flash-lite-image",
+            model_ref="gpt-image-2",
             aspect_ratio="1:1",
             count=1,
             reference_paths=[],
@@ -181,7 +181,7 @@ def test_rejects_missing_key_invalid_image_and_too_many_references(tmp_path: Pat
     with pytest.raises(ImageProviderError) as references:
         YunwuImageProvider(api_key="key").generate(
             prompt="tea",
-            model_ref="gemini-3.1-flash-lite-image",
+            model_ref="gpt-image-2",
             aspect_ratio="1:1",
             count=1,
             reference_paths=paths,

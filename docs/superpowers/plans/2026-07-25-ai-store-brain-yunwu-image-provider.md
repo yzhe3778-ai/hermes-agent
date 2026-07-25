@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 修复经营总览自然日查询，并让 AI 店脑以图生图优先、文生图兜底的方式通过 Yunwu `gemini-3.1-flash-lite-image` 生成可审核商品封面。
+**Goal:** 修复经营总览自然日查询，并让 AI 店脑以图生图优先、文生图兜底的方式通过 Yunwu `gpt-image-2` 生成可审核商品封面。
 
 **Architecture:** 在 `plugins/ai_store_brain` 内新增图片 Provider 接口和 Yunwu HTTP 适配器，保持 Dreamina 兼容；业务服务统一管理任务、素材校验、输出落盘和审计。Renderer 只收到脱敏任务状态和 data URL，不接触 API Key、Provider 原始响应或本地路径。
 
@@ -117,7 +117,7 @@ class ImageProviderError(RuntimeError):
 
 - `YUNWU_API_KEY` 只从环境读取；
 - host 固定 `yunwu.ai`，base URL 固定 `/v1`；
-- 默认模型 `gemini-3.1-flash-lite-image`；
+- 默认模型 `gpt-image-2`；
 - 文生图调用经过真实协议测试确认的固定端点；
 - 图生图只上传 1 至 4 张已审核参考图；
 - 支持 `b64_json`、HTTPS URL 或明确的 chat image part；
@@ -179,7 +179,7 @@ CHECK(provider IN ('dreamina_cli', 'yunwu'))
 
 - [ ] **Step 5: API 输入限制**
 
-`CreateGeneratedAssetTaskRequest` 的默认模型改为 `gemini-3.1-flash-lite-image`，候选数限制为 1 至 4，参考图限制为 4。输出路由从 Provider 名称无关的 `/assets/generated/...` 暴露，同时保留旧 Dreamina 路由兼容现有客户端。
+`CreateGeneratedAssetTaskRequest` 的默认模型改为 `gpt-image-2`，候选数限制为 1 至 4，参考图限制为 4。输出路由从 Provider 名称无关的 `/assets/generated/...` 暴露，同时保留旧 Dreamina 路由兼容现有客户端。
 
 - [ ] **Step 6: 运行 Python 回归**
 
@@ -207,7 +207,7 @@ Expected: 全部 PASS。
 
 断言：
 
-- 页面显示 `Yunwu · gemini-3.1-flash-lite-image`；
+- 页面显示 `Yunwu · gpt-image-2`；
 - 有审核素材时提示“图生图”，无素材时提示“文生图兜底”；
 - 最多可选 4 张参考图；
 - 用户必须确认外部 API 调用；
