@@ -583,6 +583,13 @@ class TestCheckWebApiKey:
             from tools.web_tools import check_web_api_key
             assert check_web_api_key() is True
 
+    def test_search_backend_only_enables_web_tools(self):
+        """Split web config must not hide web_search behind empty backend."""
+        with patch("tools.web_tools._load_web_config", return_value={"search_backend": "tavily"}), \
+             patch("tools.web_tools._is_backend_available", side_effect=lambda backend: backend == "tavily"):
+            from tools.web_tools import check_web_api_key
+            assert check_web_api_key() is True
+
     def test_no_keys_returns_false(self):
         from tools.web_tools import check_web_api_key
         with patch("tools.web_tools._ddgs_package_importable", return_value=False):

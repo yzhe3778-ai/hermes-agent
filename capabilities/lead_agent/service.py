@@ -31,7 +31,11 @@ from .workbook import (
 
 
 HERMES_HOME = get_hermes_home()
-DATA_ROOT = HERMES_HOME / "data" / "lead-agent"
+# A dedicated Agent profile keeps its credentials and sessions isolated, but a
+# Desktop-created lead job belongs to the Desktop capability store.  The
+# launching prompt pins this root for every callback so the research Agent
+# cannot accidentally create a second, profile-local task state tree.
+DATA_ROOT = Path(os.environ.get("HERMES_LEAD_AGENT_DATA_ROOT", HERMES_HOME / "data" / "lead-agent")).expanduser()
 STATE_ROOT = DATA_ROOT / "state"
 JOBS_ROOT = STATE_ROOT / "jobs"
 OUTPUT_ROOT = DATA_ROOT / "outputs"
@@ -57,6 +61,12 @@ FEISHU_REQUIRED_FIELDS = (
     "回复摘要",
     "回复时间",
 )
+RESEARCH_STRATEGIES = ("hybrid", "api", "browser")
+RESEARCH_STRATEGY_LABELS = {
+    "hybrid": "混合型（API 建候选池 + 浏览器核验）",
+    "api": "API 型（Tavily 搜索与提取）",
+    "browser": "浏览器型（逐站搜索与核验）",
+}
 PUBLIC_MAIL_DOMAINS = {
     "126.com",
     "163.com",
@@ -304,6 +314,19 @@ def _sendable_target(parsed: dict[str, Any]) -> int:
     return target_count if target_count else 1
 
 
+def normalize_research_strategy(value: object) -> str:
+    """Return the stable per-job research strategy or reject unknown values."""
+    strategy = str(value or "hybrid").strip().lower()
+    if strategy not in RESEARCH_STRATEGIES:
+        raise ValueError("research_strategy 必须是 hybrid、api 或 browser")
+    return strategy
+
+
+def _research_strategy(job: dict[str, Any]) -> str:
+    """Read persisted strategy while keeping jobs created before this field usable."""
+    return normalize_research_strategy(job.get("research_strategy") or "hybrid")
+
+
 def _quality_retrospective(quality: dict[str, Any]) -> dict[str, Any]:
     failure_codes: list[str] = []
     if int(quality.get("rows") or 0) < int(quality.get("target_count") or 0):
@@ -370,7 +393,8 @@ def attach_dataset(job_id: str, dataset_path: str) -> dict[str, Any]:
     path = _runtime_path(dataset_path)
     if path.suffix.lower() != ".csv" or not path.is_file():
         raise ValueError("数据集必须是存在的 CSV 文件")
-    contract = validate_dataset_contract(path)
+    strategy = _research_strategy(job)
+    contract = validate_dataset_contract(path, require_company_profile=strategy == "api")
     parsed = job["parsed"]
     target_count = int(parsed.get("target_count") or 0)
     sendable_target_count = _sendable_target(parsed)
@@ -477,14 +501,16 @@ def attach_dataset(job_id: str, dataset_path: str) -> dict[str, Any]:
     return save_job(job)
 
 
-def create_job(prompt: str) -> dict[str, Any]:
+def create_job(prompt: str, research_strategy: str = "hybrid") -> dict[str, Any]:
     brief = parse_lead_prompt(prompt)
+    strategy = normalize_research_strategy(research_strategy)
     created_at = now_iso()
     job_id = f"lead-{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid4().hex[:8]}"
     job: dict[str, Any] = {
         "id": job_id,
         "prompt": prompt.strip(),
         "parsed": brief.to_dict(),
+        "research_strategy": strategy,
         "status": "needs_review" if brief.needs_review else "research_pending",
         "created_at": created_at,
         "updated_at": created_at,
@@ -572,16 +598,41 @@ def agent_prompt(job_id: str) -> dict[str, Any]:
     sendable = _sendable_target(parsed)
     city = str(parsed.get("city") or "")
     industry = str(parsed.get("industry") or "")
+    strategy = _research_strategy(job)
     prompt_lines = [
         f"创建企业获客研究任务：{job['prompt']}",
         f"目标：{city} 做 {industry} 的制造企业，候选 {target} 家，严格可发送 {sendable} 家。",
+        f"本任务共享数据根目录：{DATA_ROOT}。调用 python -m capabilities.lead_agent.cli 前，必须在同一命令前缀设置 HERMES_LEAD_AGENT_DATA_ROOT={DATA_ROOT}，确保回写此任务而非专用 profile 的空目录。",
+        f"本轮检索策略：{RESEARCH_STRATEGY_LABELS[strategy]}。必须严格遵循，不得自行切换策略。",
         "只使用公开可追溯来源（官网、展会、B2B 平台），不抓取个人联系方式。",
-        "若 web_search 可用，先用已配置的 Tavily API 以中英文、细分类目建立约 3-4 倍候选池；搜索摘要和目录页只能作为候选线索。",
-        "随后必须用浏览器打开官网、展会或其他可追溯公开页面逐家核验；不要因 Tavily 有结果而跳过官网核验。",
-        "每次发现候选页面后，必须回到官网逐家核验制造商身份、产品、出口/规模证据和公开业务联系入口。",
         "输出 CSV 必须包含所有必需字段，且 status 字段为 Ready 或 Review。",
         "研究发现写入 research-events 接口逐步回报进度；完成且数据集绑定后调用 completed。",
     ]
+    if strategy == "hybrid":
+        prompt_lines.extend(
+            [
+                "先用已配置的 Tavily API（web_search）以中英文、细分类目建立约 3-4 倍候选池；搜索摘要和目录页只能作为候选线索。",
+                "随后必须用浏览器打开官网、展会或其他可追溯公开页面逐家核验；不要因 Tavily 有结果而跳过官网核验。",
+                "每次发现候选页面后，必须回到官网逐家核验制造商身份、产品、出口/规模证据和公开业务联系入口。",
+            ]
+        )
+    elif strategy == "api":
+        prompt_lines.extend(
+            [
+                "只使用 Tavily 的 web_search 和 web_extract 建立并核验候选，不得调用浏览器工具或改走网页搜索。",
+                "每家企业必须从可追溯公开页面提取：company_overview（企业简介）、main_business（主营范围）、public_business_phone（公开业务电话；无公开电话写“未公开”）、public_business_contact（公开业务邮箱；无公开邮箱保留为空）、contact_route（官网联系页或表单）与 source_url。",
+                "同时填写 email_personalization_fact：用于首封邮件的单条真实公开事实，必须来自 source_url，不得从摘要臆测或拼造。",
+                "用 web_extract 读取候选官网、展会或公开目录页面；无法从 API 返回内容核验企业简介、主营范围或公开联系路径的企业一律标为 Review，不得补造证据或联系方式。",
+                "此策略用于可预测 API 成本与广覆盖；最终 Ready 只允许保留 API 内容中可追溯到公开页面的证据。只有公开企业邮箱 + 公开来源 + MX 已验证才可进入邮件发送队列；电话仅供人工复核，不自动外呼。",
+            ]
+        )
+    else:
+        prompt_lines.extend(
+            [
+                "只使用浏览器工具搜索、打开候选和核验页面；不得调用 web_search 或 web_extract，也不得消耗 Tavily API 配额。",
+                "通过中英文与细分类目逐步扩大搜索范围，并逐家打开官网、展会或其他可追溯公开页面核验制造商身份、产品、出口/规模证据和公开业务联系入口。",
+            ]
+        )
     if prior:
         prompt_lines.append(
             f"历史安全复盘：同一城市/行业上一次任务可发送 {prior.get('sendable_actual', '?')}/{prior.get('sendable_target', '?')}，"

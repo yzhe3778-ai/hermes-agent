@@ -11,6 +11,8 @@ from plugins.douyin_lead.tools.read_tools import (
     handle_list_evidence,
     handle_list_leads,
     handle_submit_analysis,
+    handle_enqueue_profile_lookup,
+    handle_list_profile_lookups,
 )
 
 
@@ -101,3 +103,32 @@ def test_invalid_analysis_returns_a_stable_local_error(seeded_comment: str) -> N
 
     assert result["ok"] is False
     assert result["error"]["code"] == "INVALID_REQUEST"
+
+
+def test_profile_lookup_handoff_is_public_and_read_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from plugins.douyin_lead.domain.native_chrome_handoff import list_lookups
+    from plugins.douyin_lead.storage.database import DouyinLeadDatabase
+
+    database = DouyinLeadDatabase(tmp_path / "lead.db")
+    database.initialize()
+    monkeypatch.setattr(
+        "plugins.douyin_lead.tools.read_tools._service",
+        lambda: type("Service", (), {"database": database})(),
+    )
+
+    queued = json.loads(handle_enqueue_profile_lookup({
+        "nickname": "爱马仕",
+        "room_url": "https://live.douyin.com/20764739274",
+    }))
+    assert queued["ok"] is True
+    assert queued["lookup"]["status"] == "queued"
+    assert queued["lookup"]["profile_url"] is None
+    assert queued["lookup"]["douyin_id"] is None
+
+    listed = json.loads(handle_list_profile_lookups({"limit": 10}))
+    assert listed["ok"] is True
+    assert listed["items"][0]["nickname"] == "爱马仕"
+    assert "cookies" not in json.dumps(listed, ensure_ascii=False).lower()
+    assert len(list_lookups(database, "local-default")) == 1

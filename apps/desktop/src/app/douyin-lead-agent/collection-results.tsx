@@ -155,55 +155,67 @@ function LeadRows({
     return <EmptyResults label="需求线索" />
   }
 
+  // 高意向在前，同分按创建顺序保持稳定
+  const sorted = [...items].sort((a, b) => b.lead.intentScore - a.lead.intentScore)
+
   return (
     <div className="divide-y divide-(--ui-stroke-tertiary)">
-      {items.map(item => (
-        <article className="grid gap-2 px-4 py-3" key={item.lead.id}>
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={item.lead.intentScore >= 70 ? 'default' : 'muted'}>
-              {item.lead.intentScore >= 70 ? 'AI 高意向' : 'AI 候选'} · 意向 {item.lead.intentScore}
-            </Badge>
-            <span className="text-xs text-(--ui-text-secondary)">{item.evidence.authorLabel || '评论用户'}</span>
-          </div>
-          <p className="text-sm leading-5 text-(--ui-text-primary)">{item.evidence.text}</p>
-          <p className="text-xs leading-5 text-(--ui-text-tertiary)">{item.lead.rationale}</p>
-          {item.lead.intentLabels.length > 0 && (
-            <div className="flex flex-wrap gap-1">
-              {item.lead.intentLabels.map(label => (
-                <Badge key={label} variant="muted">
-                  {INTENT_LABELS[label] || label}
-                </Badge>
-              ))}
-            </div>
-          )}
-          <div className="flex flex-wrap items-center gap-3 border-t border-(--ui-stroke-tertiary) pt-2">
-            <label className="flex items-center gap-2 text-xs text-(--ui-text-secondary)">
-              <Checkbox
-                aria-label={`确认高价值用户：${item.evidence.authorLabel || item.lead.id}`}
-                checked={item.lead.status === 'qualified'}
-                disabled={item.lead.status === 'dismissed' || updatingLeadId === item.lead.id}
-                onCheckedChange={checked => {
-                  onStatusChange(item.lead.id, checked ? 'qualified' : 'candidate')
-                }}
-              />
-              确认高价值用户
-            </label>
-            {item.lead.status === 'qualified' && <Badge>已确认</Badge>}
-            {item.lead.status === 'dismissed' ? (
-              <Badge variant="warn">已排除</Badge>
-            ) : (
-              <Button
-                disabled={updatingLeadId === item.lead.id}
-                onClick={() => onStatusChange(item.lead.id, 'dismissed')}
-                size="xs"
-                variant="text"
-              >
-                排除
-              </Button>
+      {sorted.map(item => {
+        const isHighIntent = item.lead.intentScore >= 70
+        return (
+          <article
+            className={cn(
+              'grid gap-2 px-4 py-3',
+              isHighIntent && 'border-l-2 border-l-(--ui-accent) bg-(--ui-accent-soft, transparent)'
             )}
-          </div>
-        </article>
-      ))}
+            key={item.lead.id}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={isHighIntent ? 'default' : 'muted'}>
+                {isHighIntent ? '🔥 AI 高意向' : 'AI 候选'} · 意向 {item.lead.intentScore}
+              </Badge>
+              <span className="text-xs text-(--ui-text-secondary)">{item.evidence.authorLabel || '评论用户'}</span>
+            </div>
+            <p className="text-sm leading-5 text-(--ui-text-primary)">{item.evidence.text}</p>
+            <p className="text-xs leading-5 text-(--ui-text-tertiary)">{item.lead.rationale}</p>
+            {item.lead.intentLabels.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {item.lead.intentLabels.map(label => (
+                  <Badge key={label} variant="muted">
+                    {INTENT_LABELS[label] || label}
+                  </Badge>
+                ))}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-3 border-t border-(--ui-stroke-tertiary) pt-2">
+              <label className="flex items-center gap-2 text-xs text-(--ui-text-secondary)">
+                <Checkbox
+                  aria-label={`确认高价值用户：${item.evidence.authorLabel || item.lead.id}`}
+                  checked={item.lead.status === 'qualified'}
+                  disabled={item.lead.status === 'dismissed' || updatingLeadId === item.lead.id}
+                  onCheckedChange={checked => {
+                    onStatusChange(item.lead.id, checked ? 'qualified' : 'candidate')
+                  }}
+                />
+                确认高价值用户
+              </label>
+              {item.lead.status === 'qualified' && <Badge>已确认</Badge>}
+              {item.lead.status === 'dismissed' ? (
+                <Badge variant="warn">已排除</Badge>
+              ) : (
+                <Button
+                  disabled={updatingLeadId === item.lead.id}
+                  onClick={() => onStatusChange(item.lead.id, 'dismissed')}
+                  size="xs"
+                  variant="text"
+                >
+                  排除
+                </Button>
+              )}
+            </div>
+          </article>
+        )
+      })}
     </div>
   )
 }
@@ -237,7 +249,7 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
     mutationFn: () => client.analyzeJob(job.id),
     onSuccess: async acceptedJob => {
       setAnalysisRequested(true)
-      setAnalysisRequestedAt(acceptedJob.updatedAt)
+      setAnalysisRequestedAt(acceptedJob.latestAnalysisRun?.id ?? acceptedJob.updatedAt)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'job-results', job.id, 'leads'] }),
         queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'jobs'] })
@@ -250,16 +262,23 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
     queryKey: ['douyin-lead', 'job-analysis-status', job.id],
     refetchInterval: query => {
       const current = query.state.data
-      return current && analysisRequestedAt && current.updatedAt !== analysisRequestedAt ? false : 2_000
+      const run = current?.latestAnalysisRun
+      if (!analysisRequested || !run) return 2_000
+      // 终态停止轮询
+      if (run.status === 'completed' || run.status === 'partial' || run.status === 'failed' || run.status === 'cancelled') {
+        return false
+      }
+      return 2_000
     }
   })
-  const analysisComplete =
-    analysisRequested &&
-    Boolean(
-      analysisRequestedAt &&
-        analysisStatusQuery.data &&
-        analysisStatusQuery.data.updatedAt !== analysisRequestedAt
-    )
+  const analysisRun = analysisStatusQuery.data?.latestAnalysisRun ?? null
+  const analysisRunTerminal =
+    analysisRun &&
+    (analysisRun.status === 'completed' ||
+      analysisRun.status === 'partial' ||
+      analysisRun.status === 'failed' ||
+      analysisRun.status === 'cancelled')
+  const analysisComplete = analysisRequested && Boolean(analysisRunTerminal)
 
   useEffect(() => {
     if (!analysisComplete) {
@@ -269,7 +288,11 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
       queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'job-results', job.id, 'leads'] }),
       queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'jobs'] })
     ])
-  }, [analysisComplete, job.id, queryClient])
+    // 分析完成且产生了线索，自动切到“需求线索”让用户立刻看到高意向结果
+    if ((analysisRun?.analyzedCount ?? 0) > 0) {
+      setTab('leads')
+    }
+  }, [analysisComplete, analysisRun?.analyzedCount, job.id, queryClient])
 
   const loadedCount = resultQuery.data ? `${resultItems.length}${resultQuery.hasNextPage ? '+' : ''}` : null
 

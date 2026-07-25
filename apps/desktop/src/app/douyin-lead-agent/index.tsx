@@ -10,6 +10,7 @@ import { type BenchmarkAccountsClient, BenchmarkAccountsPage } from './benchmark
 import { douyinLeadClient } from './client'
 import { CommentInsights } from './comment-insights'
 import { type DemandRadarClient, DemandRadarPage } from './demand-radar'
+import { LeadGenFlow } from './lead-gen-flow'
 import { DOUYIN_LEAD_PROFILE_ID } from './profile'
 import { type ReplyReviewClient, ReplyReviewPage } from './reply-review-page'
 import { ReportExportPage } from './report-export'
@@ -84,6 +85,8 @@ export function DouyinLeadAgentView({
         <ReplyReviewPage client={client} />
       ) : activeView === 'reports' ? (
         <ReportExportPage client={client} />
+      ) : activeView === 'lead-gen' ? (
+        <LeadGenFlow />
       ) : null}
     </section>
   )

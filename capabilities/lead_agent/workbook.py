@@ -31,6 +31,12 @@ REQUIRED_DATASET_COLUMNS = (
     "research_note",
 )
 QUEUE_DATASET_COLUMNS = ("email_public_listing", "email_domain_mx")
+PROFILE_DATASET_COLUMNS = (
+    "company_overview",
+    "main_business",
+    "public_business_phone",
+    "email_personalization_fact",
+)
 DEPRECATED_COLUMN_ALIASES = {
     "products": "product_focus",
     "mail_status": "status",
@@ -56,7 +62,7 @@ UNRESOLVED_MARKERS = (
 )
 
 
-def validate_dataset_contract(csv_path: Path) -> dict[str, object]:
+def validate_dataset_contract(csv_path: Path, *, require_company_profile: bool = False) -> dict[str, object]:
     """Fail closed when an Agent invents aliases instead of the project schema."""
 
     with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
@@ -65,7 +71,8 @@ def validate_dataset_contract(csv_path: Path) -> dict[str, object]:
         rows = list(reader)
     duplicate_headers = sorted({header for header in headers if headers.count(header) > 1})
     deprecated_aliases = sorted(alias for alias in DEPRECATED_COLUMN_ALIASES if alias in headers)
-    missing = [column for column in REQUIRED_DATASET_COLUMNS if column not in headers]
+    required_columns = REQUIRED_DATASET_COLUMNS + (PROFILE_DATASET_COLUMNS if require_company_profile else ())
+    missing = [column for column in required_columns if column not in headers]
     ready_rows = [row for row in rows if (row.get("status") or "").strip() == "Ready"]
     if ready_rows:
         missing.extend(column for column in QUEUE_DATASET_COLUMNS if column not in headers)
@@ -87,11 +94,37 @@ def validate_dataset_contract(csv_path: Path) -> dict[str, object]:
         if alias_hints:
             parts.append(f"检测到禁用别名：{'，'.join(alias_hints)}")
         raise ValueError("CSV 字段合同不合格；" + "；".join(parts))
+    profile_incomplete_rows: list[dict[str, object]] = []
+    if require_company_profile:
+        for index, row in enumerate(rows, start=1):
+            missing_profile_fields = [
+                field
+                for field in ("company_overview", "main_business", "email_personalization_fact")
+                if not has_resolved_value(row, field)
+            ]
+            has_public_contact_path = any(
+                has_resolved_value(row, field)
+                for field in ("public_business_contact", "public_business_phone", "contact_route")
+            )
+            if missing_profile_fields or not has_public_contact_path:
+                profile_incomplete_rows.append(
+                    {
+                        "row": index,
+                        "missing": missing_profile_fields
+                        + ([] if has_public_contact_path else ["公开电话、邮箱或联系入口"]),
+                    }
+                )
+    if profile_incomplete_rows:
+        details = "；".join(
+            f"第{item['row']}行缺少{'、'.join(item['missing'])}" for item in profile_incomplete_rows
+        )
+        raise ValueError("API 企业档案不完整；" + details)
     return {
         "headers": headers,
         "row_count": len(rows),
         "ready_row_count": len(ready_rows),
         "deprecated_aliases": deprecated_aliases,
+        "require_company_profile": require_company_profile,
     }
 
 
@@ -134,7 +167,9 @@ def is_queue_ready(row: dict[str, str]) -> bool:
 def personalized_draft(row: dict[str, str], offer_name: str, offer_price: int) -> tuple[str, str]:
     company = row.get("company_name", "贵司")
     fact = (
-        row.get("export_or_market_evidence")
+        row.get("email_personalization_fact")
+        or row.get("main_business")
+        or row.get("export_or_market_evidence")
         or row.get("scale_evidence")
         or row.get("research_note")
         or "贵司已在公开渠道展示产品与海外业务"
@@ -205,7 +240,8 @@ def build_workbook(
     leads.title = "外联名单"
     lead_headers = [
         "序号", "优先级", "企业名称", "地区", "产品重点", "出口/市场证据", "规模证据",
-        "公开商务联系方式", "联系路径", "公开性", "MX 状态", "证据 URL", "适配分", "状态", "研究备注",
+        "企业简介", "主营范围", "公开业务电话", "公开商务邮箱/联系入口", "联系路径", "公开性", "MX 状态",
+        "邮件个性化事实", "证据 URL", "适配分", "状态", "研究备注",
     ]
     leads.append(lead_headers)
     for row in rows:
@@ -213,14 +249,15 @@ def build_workbook(
             [
                 row.get("rank"), row.get("priority"), row.get("company_name"), row.get("location"),
                 row.get("product_focus"), row.get("export_or_market_evidence"), row.get("scale_evidence"),
+                row.get("company_overview"), row.get("main_business"), row.get("public_business_phone"),
                 row.get("public_business_contact"), row.get("contact_route"), row.get("email_public_listing"),
-                row.get("email_domain_mx"), row.get("source_url"), row.get("fit_score"), row.get("status"),
+                row.get("email_domain_mx"), row.get("email_personalization_fact"), row.get("source_url"), row.get("fit_score"), row.get("status"),
                 row.get("research_note"),
             ]
         )
     _style_sheet(
         leads,
-        [8, 10, 34, 16, 28, 48, 42, 30, 22, 18, 16, 44, 10, 12, 46],
+        [8, 10, 34, 16, 28, 42, 38, 42, 38, 22, 28, 30, 22, 18, 16, 42, 44, 10, 12, 46],
         fit_to_width=2,
     )
 

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 import hashlib
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from hermes_constants import get_hermes_home
 
@@ -1359,7 +1362,15 @@ class DouyinLeadService:
                         )
                         try:
                             analysis = adapter.analyze(evidence)
-                        except Exception:
+                        except Exception as adapter_exc:
+                            logger.warning(
+                                "douyin-lead analysis adapter %s failed for comment %s; "
+                                "falling back to deterministic: %s: %s",
+                                type(adapter).__name__,
+                                comment.id,
+                                type(adapter_exc).__name__,
+                                str(adapter_exc)[:300],
+                            )
                             analysis = fallback.analyze(evidence)
                         insight = self._persist_comment_insight(
                             workspace_id=workspace_id,

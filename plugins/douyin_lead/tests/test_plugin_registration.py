@@ -40,5 +40,5 @@ def test_plugin_registers_bounded_tools_adapters_and_namespaced_skill() -> None:
     assert len(ctx.auxiliary_tasks) == 1
     key, task = ctx.auxiliary_tasks[0]
     assert key == "douyin_lead_analysis"
-    assert task["defaults"]["provider"] == "custom:yunwu"
-    assert task["defaults"]["model"] == "gpt-5.6-luna"
+    assert task["defaults"]["provider"] == "auto"
+    assert task["defaults"]["model"] == ""

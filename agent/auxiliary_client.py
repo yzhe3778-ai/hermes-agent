@@ -2045,11 +2045,23 @@ def _resolve_custom_runtime() -> Tuple[Optional[str], Optional[str], Optional[st
     This covers both env-driven OPENAI_BASE_URL setups and config-saved custom
     endpoints where the base URL lives in config.yaml instead of the live
     environment.
+
+    When the main provider is a named custom entry (``custom:<name>``) the
+    request must go through that name — a bare ``custom`` lookup falls back
+    to OpenRouter and loses the user's actual endpoint/credentials.
     """
+    requested = "custom"
+    try:
+        main_provider = (_read_main_provider() or "").strip().lower()
+        if main_provider.startswith("custom:"):
+            requested = main_provider
+    except Exception:
+        pass
+
     try:
         from hermes_cli.runtime_provider import resolve_runtime_provider
 
-        runtime = resolve_runtime_provider(requested="custom")
+        runtime = resolve_runtime_provider(requested=requested)
     except Exception as exc:
         logger.debug("Auxiliary client: custom runtime resolution failed: %s", exc)
         runtime = None

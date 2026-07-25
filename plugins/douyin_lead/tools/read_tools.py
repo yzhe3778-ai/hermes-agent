@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from plugins.douyin_lead.domain.drafts import DraftCandidate, DraftValidationError
 from plugins.douyin_lead.domain.knowledge import KnowledgeError
+from plugins.douyin_lead.domain.native_chrome_handoff import enqueue_lookup, list_lookups
 from plugins.douyin_lead.domain.scoring import AnalysisValidationError, LeadAnalysis
 from plugins.douyin_lead.domain.service import (
     DouyinLeadService,
@@ -258,6 +259,27 @@ def handle_submit_draft(args: dict[str, Any], **_: Any) -> str:
     return _safe_call(run)
 
 
+def handle_enqueue_profile_lookup(args: dict[str, Any], **_: Any) -> str:
+    def run() -> str:
+        record = enqueue_lookup(
+            _service().database,
+            _WORKSPACE_ID,
+            nickname=_required_string(args, "nickname", max_length=240),
+            room_url=_required_string(args, "room_url", max_length=500),
+        )
+        return _success(lookup=record.to_dict())
+
+    return _safe_call(run)
+
+
+def handle_list_profile_lookups(args: dict[str, Any], **_: Any) -> str:
+    def run() -> str:
+        items = list_lookups(_service().database, _WORKSPACE_ID, limit=_limit(args))
+        return _success(items=[item.to_dict() for item in items], nextCursor=None)
+
+    return _safe_call(run)
+
+
 _NO_EXTRA = {"additionalProperties": False, "type": "object"}
 _LIMIT = {"limit": {"type": "integer", "minimum": 1, "maximum": _MAX_LIST_LIMIT}}
 _STRING_ARRAY = {"type": "array", "items": {"type": "string"}, "maxItems": 8}
@@ -388,6 +410,25 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
             ],
         },
         handle_submit_draft,
+    ),
+    ToolSpec(
+        "douyin_lead_enqueue_profile_lookup",
+        "Queue one public live-room nickname for read-only native Chrome profile lookup. No message or follow action is performed.",
+        {
+            **_NO_EXTRA,
+            "properties": {
+                "nickname": {"type": "string", "minLength": 1, "maxLength": 240},
+                "room_url": {"type": "string", "pattern": "^https://live\\.douyin\\.com/"},
+            },
+            "required": ["nickname", "room_url"],
+        },
+        handle_enqueue_profile_lookup,
+    ),
+    ToolSpec(
+        "douyin_lead_list_profile_lookups",
+        "List public native Chrome lookup records and their verified status without browser credentials or storage.",
+        {**_NO_EXTRA, "properties": _LIMIT},
+        handle_list_profile_lookups,
     ),
 )
 

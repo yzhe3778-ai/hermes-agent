@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-export const DOUYIN_WORKSPACE_VIEWS = ['tasks', 'comments', 'benchmarks', 'radar', 'replies', 'reports'] as const
+export const DOUYIN_WORKSPACE_VIEWS = ['tasks', 'comments', 'benchmarks', 'radar', 'replies', 'reports', 'lead-gen'] as const
 
 export type DouyinWorkspaceView = (typeof DOUYIN_WORKSPACE_VIEWS)[number]
 
@@ -14,7 +14,8 @@ export const DOUYIN_WORKSPACE_PAGES: ReadonlyArray<{
   { id: 'benchmarks', label: '对标账号' },
   { id: 'radar', label: '需求雷达' },
   { id: 'replies', label: '回复审核' },
-  { id: 'reports', label: '报告导出' }
+  { id: 'reports', label: '报告导出' },
+  { id: 'lead-gen', label: '获客流程' }
 ]
 
 interface WorkspaceNavProps {

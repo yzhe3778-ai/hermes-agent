@@ -100,7 +100,7 @@ def handle_lead_agent_request(
                 prompt = str(body.get('prompt') or '').strip()
                 if not prompt:
                     return _error_response('请输入一句话获客需求')
-                return _json_response(create_job(prompt), 201)
+                return _json_response(create_job(prompt, str(body.get('research_strategy') or 'hybrid')), 201)
             parts = clean.split('/')
             if len(parts) == 5 and parts[1:3] == ['api', 'jobs']:
                 job_id, action = parts[3], parts[4]

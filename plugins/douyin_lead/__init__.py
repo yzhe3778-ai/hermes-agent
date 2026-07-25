@@ -21,18 +21,16 @@ def register(ctx: Any) -> None:
         display_name="Douyin comment analysis",
         description="Score collected public Douyin comments into traceable demand insights.",
         defaults={
-            "provider": "custom:yunwu",
-            "model": "gpt-5.6-luna",
+            "provider": "auto",
+            "model": "",
             "timeout": 60,
         },
     )
-    configure_runtime_analysis_adapter(
-        ProfileBackedLeadIntelligenceAdapter(
-            ctx.llm,
-            provider="custom:yunwu",
-            model="gpt-5.6-luna",
-        )
-    )
+    # Follow the host's active model instead of pinning a specific provider/model.
+    # Pinning custom:yunwu/gpt-5.6-luna breaks whenever the user switches main models
+    # (the trust gate denies the override and every call silently falls back to
+    # deterministic/v1). Using the host default keeps analysis working across model changes.
+    configure_runtime_analysis_adapter(ProfileBackedLeadIntelligenceAdapter(ctx.llm))
     configure_runtime_draft_adapter(ProfileBackedDraftAdapter(ctx.llm))
     register_tools(ctx)
 

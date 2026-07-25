@@ -16,11 +16,38 @@ import {
   leadAgentClient,
   type LeadAgentConfig,
   type LeadJob,
+  type LeadResearchStrategy,
   type LeadReviewQueueItem
 } from './client'
 import { ensureLeadAcquisitionProfile, LEAD_PROFILE_ID } from './profile'
 
 const DEFAULT_PROMPT = '找杭州做宠物用品、有出口欧美经验的中型工厂，筛30家，做2999海外获客诊断外联名单。'
+
+const RESEARCH_STRATEGIES: Array<{
+  description: string
+  id: LeadResearchStrategy
+  label: string
+}> = [
+  {
+    id: 'hybrid',
+    label: '混合型（推荐）',
+    description: 'Tavily 先建候选池，再用浏览器逐家核验；兼顾成本、速度和证据质量。'
+  },
+  {
+    id: 'api',
+    label: 'API 型',
+    description: '只使用 Tavily 搜索与提取，成本和覆盖范围可预测；证据不足的企业保留 Review。'
+  },
+  {
+    id: 'browser',
+    label: '浏览器型',
+    description: '只用浏览器搜索与核验，不消耗 Tavily 配额；适合小批量或需人工可见路径的任务。'
+  }
+]
+
+function researchStrategyLabel(strategy: LeadResearchStrategy | undefined): string {
+  return RESEARCH_STRATEGIES.find(item => item.id === (strategy ?? 'hybrid'))?.label ?? '混合型（推荐）'
+}
 
 interface LeadAgentViewProps extends React.ComponentProps<'section'> {
   onLaunchAgent: (request: { cwd: string; profileId: string; prompt: string }) => Promise<boolean>
@@ -75,6 +102,7 @@ export function LeadAgentView({
   const [knowledge, setKnowledge] = useState<KnowledgeFile[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT)
+  const [researchStrategy, setResearchStrategy] = useState<LeadResearchStrategy>('hybrid')
   const [datasetPath, setDatasetPath] = useState('')
   const [reviewItems, setReviewItems] = useState<LeadReviewQueueItem[]>([])
   const [reviewLoading, setReviewLoading] = useState(false)
@@ -228,7 +256,7 @@ export function LeadAgentView({
     setBusy('create')
 
     try {
-      const job = await leadAgentClient.createJob(prompt)
+      const job = await leadAgentClient.createJob(prompt, researchStrategy)
       upsertJob(job)
 
       if (job.status === 'research_pending') {
@@ -247,7 +275,7 @@ export function LeadAgentView({
     } finally {
       setBusy(null)
     }
-  }, [launchJob, prompt, upsertJob])
+  }, [launchJob, prompt, researchStrategy, upsertJob])
 
   const startAgent = useCallback(async () => {
     if (!selected) {
@@ -470,6 +498,27 @@ export function LeadAgentView({
               用一句话建任务
             </div>
             <Textarea className="min-h-28" onChange={event => setPrompt(event.target.value)} value={prompt} />
+            <div className="mt-4">
+              <div className="mb-2 text-sm font-medium">检索方式</div>
+              <div className="grid gap-2 md:grid-cols-3">
+                {RESEARCH_STRATEGIES.map(strategy => (
+                  <button
+                    className={cn(
+                      'rounded-xl border p-3 text-left transition-colors hover:bg-(--ui-control-hover-background)',
+                      researchStrategy === strategy.id
+                        ? 'border-(--ui-focus-ring) bg-(--ui-control-active-background)'
+                        : 'border-(--ui-stroke-tertiary)'
+                    )}
+                    key={strategy.id}
+                    onClick={() => setResearchStrategy(strategy.id)}
+                    type="button"
+                  >
+                    <div className="text-sm font-medium">{strategy.label}</div>
+                    <div className="mt-1 text-xs leading-5 text-(--ui-text-secondary)">{strategy.description}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="mt-3 flex flex-wrap gap-2">
               <Button
                 disabled={!prompt.trim() || busy === 'create' || Boolean(serviceError)}
@@ -525,7 +574,7 @@ export function LeadAgentView({
                     </div>
                     <div className="mt-1 flex items-center justify-between gap-2 text-xs text-(--ui-text-tertiary)">
                       <span>{statusLabel(job.status)}</span>
-                      <span>{job.parsed.target_count} 家</span>
+                      <span>{researchStrategyLabel(job.research_strategy)} · {job.parsed.target_count} 家</span>
                     </div>
                   </button>
                 ))}
@@ -557,7 +606,8 @@ export function LeadAgentView({
                         `${selected.artifact?.queue_ready ?? 0}/${selected.parsed.sendable_target_count ?? selected.parsed.target_count} 家`
                       ],
                       ['严格 Ready', `${selected.data_quality?.strict_ready_count ?? 0} 家`],
-                      ['出口市场', selected.parsed.export_markets.join('、') || '待核验']
+                      ['出口市场', selected.parsed.export_markets.join('、') || '待核验'],
+                      ['检索方式', researchStrategyLabel(selected.research_strategy)]
                     ].map(([label, value]) => (
                       <div className="rounded-xl bg-(--ui-chat-surface-background) p-3" key={label}>
                         <div className="text-xs text-(--ui-text-tertiary)">{label}</div>

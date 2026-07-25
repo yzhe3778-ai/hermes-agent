@@ -1,5 +1,7 @@
 const LEAD_AGENT_API = '/api/capabilities/lead-agent'
 
+export type LeadResearchStrategy = 'api' | 'browser' | 'hybrid'
+
 export interface LeadBrief {
   city: string
   company_size: string
@@ -61,6 +63,7 @@ export interface LeadJob {
   parsed: LeadBrief
   prompt: string
   queue_companies?: string[]
+  research_strategy?: LeadResearchStrategy
   research?: {
     last_event?: string
     last_message?: string
@@ -167,7 +170,8 @@ export const leadAgentClient = {
       method: 'POST',
       body: JSON.stringify({ dataset_path: datasetPath })
     }),
-  createJob: (prompt: string) => api<LeadJob>('/jobs', { method: 'POST', body: JSON.stringify({ prompt }) }),
+  createJob: (prompt: string, researchStrategy: LeadResearchStrategy) =>
+    api<LeadJob>('/jobs', { method: 'POST', body: JSON.stringify({ prompt, research_strategy: researchStrategy }) }),
   getAgentPrompt: (jobId: string) =>
     api<{ destination_csv: string; job_id: string; prompt: string }>(`/jobs/${encodeURIComponent(jobId)}/agent-prompt`),
   getConfig: () => api<LeadAgentConfig>('/config'),
