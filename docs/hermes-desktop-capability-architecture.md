@@ -529,7 +529,66 @@ apps/desktop/build/native-deps/<capability>/<platform>/<arch>/
 4. 下载必须有校验和、版本锁定、失败恢复；
 5. 离线模式下能力应该明确显示不可用原因。
 
-### 9.3 首次启动自动配置
+### 9.3 打包环境隔离红线
+
+`node_modules` 是本地开发运行时的一部分，不是只读构建缓存。Desktop
+打包或依赖复现验证不得破坏正在使用的开发环境。
+
+#### RULE-DESKTOP-PACK-001：禁止在活跃开发工作区运行跳过安装脚本的全量重装
+
+以下命令禁止在正在运行或准备继续使用的 Desktop 开发工作区执行：
+
+```bash
+npm ci --ignore-scripts
+```
+
+原因链：
+
+```text
+npm ci 清空并重建 node_modules
+  -> --ignore-scripts 阻止 electron/install.js
+  -> apps/desktop/node_modules/electron/dist 缺失
+  -> Vite 仍可监听 5174
+  -> Electron 主进程立即退出
+  -> concurrently -k 关闭 Vite
+  -> tmux 会话退出
+  -> hermes-dev-desktop start 可能短暂误报成功
+```
+
+允许使用 `npm ci --ignore-scripts` 的范围仅限：
+
+- 一次性的 CI job；
+- 隔离 worktree 或临时 checkout；
+- 只做静态检查、且后续不启动或打包 Electron 的环境。
+
+Desktop 构建、打包、运行和安装包验收必须执行带安装脚本的依赖安装：
+
+```bash
+npm ci
+```
+
+如果活跃开发工作区已经发生 Electron 二进制缺失，使用最小恢复动作：
+
+```bash
+node apps/desktop/node_modules/electron/install.js
+```
+
+恢复后必须验证实际二进制，而不是只检查 npm 包目录：
+
+```bash
+test -x "apps/desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+apps/desktop/node_modules/.bin/electron --version
+```
+
+发布流程推荐顺序：
+
+1. 活跃开发工作区保持不动；
+2. 在 GitHub Actions、干净 checkout 或隔离 worktree 中执行 `npm ci`；
+3. 在隔离环境中完成 typecheck、测试和 electron-builder 打包；
+4. 产物通过后再上传 Release；
+5. 不把发布验证产生的 `node_modules` 状态带回开发工作区。
+
+### 9.4 首次启动自动配置
 
 用户不应该手动修改 `~/.hermes/config.yaml` 才能使用内置能力。
 
@@ -551,7 +610,7 @@ mcp_servers:
 - 要可恢复默认；
 - 要保留用户自定义 MCP server。
 
-### 9.4 健康检查
+### 9.5 健康检查
 
 每个 capability 必须有健康检查：
 
@@ -677,6 +736,28 @@ licenses/
 - existing install；
 - 离线启动；
 - 无依赖环境启动。
+
+#### Desktop 启动四层健康门槛
+
+打包前后的开发版或安装版启动，不能仅以 Vite `5174` 端口作为成功依据。
+必须同时满足：
+
+1. **会话层**：`tmux has-session -t hermes-desktop-dev` 成功；
+2. **Renderer 层**：`http://127.0.0.1:5174/` 返回 HTTP 200；
+3. **Electron 层**：Electron 主进程持续存活，窗口能够创建；
+4. **Backend 层**：`python -m hermes_cli.main serve` 持续存活，动态端口已监听，日志出现 `Hermes backend is ready` 或等价健康信号。
+
+如果只有 5174 成功，结论只能是“Renderer 已启动”，不得报告“Desktop 已启动”。
+
+#### EVIDENCE-DESKTOP-PACK-001：2026-07-25 本地开发版假成功事故
+
+- 触发动作：在活跃开发 checkout 中执行 `npm ci --ignore-scripts`；
+- 直接损坏：Electron npm 包保留，但 `electron/dist` 未安装；
+- 表面现象：`hermes-dev-desktop start` 短暂报告 5174 正常；
+- 真实状态：Electron 立即退出，随后 tmux 和 Renderer 一起退出；
+- 数据影响：无，`state.db` 的 `PRAGMA quick_check` 返回 `ok`，35 个 sessions、10,296 条 messages 保留；
+- 恢复动作：运行 `node apps/desktop/node_modules/electron/install.js`，再按四层健康门槛复核；
+- 长期约束：Windows/macOS/Linux 发布构建统一放入隔离 CI 或 worktree，禁止复用活跃开发工作区做破坏性依赖复现。
 
 ---
 
