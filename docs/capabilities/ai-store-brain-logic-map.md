@@ -2,7 +2,7 @@
 
 > 产品：Hermes Desktop「AI 店脑」  
 > 路由：`/ai-store-brain`  
-> 状态：生产实现与真实商户验收 v2.3（M0—M5 本地闭环、真实会话失效恢复、后台繁忙时的非实时数据保护、Dreamina 真实产物链、正式专用 Agent/profile、命名空间技能 Cron 的首次自然运行和生产组件视觉审计已通过；平台异步审核已完成本地串行状态机，真实 A→B→A 仍待新版风险确认与外部审核验收）
+> 状态：生产实现与真实商户验收 v2.4（M0—M5 本地闭环、经营总览完整自然日回归、真实会话失效恢复、Dreamina 真实产物链、Yunwu 图片 Provider 本地链、正式专用 Agent/profile、命名空间技能 Cron 的首次自然运行和生产组件视觉审计已通过；Yunwu 指定 Gemini 模型当前无可用渠道，平台异步审核真实 A→B→A 仍待外部验收）
 > PRD：`docs/superpowers/specs/2026-07-20-ai-store-brain-design.md`  
 > 原型：`.superpowers/ai-store-brain-prototype/`  
 > 维护要求：本地图是后续增删改查的强制变更索引；代码、测试和地图必须在同一开发批次同步更新。
@@ -64,7 +64,7 @@ AI 店脑统一使用领域码 `SB`（Store Brain），避免与仓库其他逻�
 | `CAP-SB-006` | 商品诊断                   | 定位单个商品的问题、证据、机会值和建议动作          | `PAGE-SB-005`, `PAGE-SB-007` | `FLOW-SB-006` | `TEST-SB-018`, `TEST-SB-031`, `TEST-SB-034`, `TEST-SB-103`                               | M1       | `VERIFIED`         |
 | `CAP-SB-007` | 同行对标                   | 基于公开/授权样本分析封面、标题、权益和价格差距     | `PAGE-SB-006`, `PAGE-SB-008` | `FLOW-SB-007` | `TEST-SB-039`, `TEST-SB-040`, `TEST-SB-042`, `TEST-SB-044`, `TEST-SB-049`, `TEST-SB-100` | M2       | `VERIFIED`         |
 | `CAP-SB-008` | 商品优化草稿               | 编辑封面、标题、简介、标签、价格和权益并实时预览    | `PAGE-SB-009`                | `FLOW-SB-008` | `TEST-SB-037`, `TEST-SB-038`, `TEST-SB-047`, `TEST-SB-052`~`TEST-SB-055`, `TEST-SB-060`  | M3       | `VERIFIED`         |
-| `CAP-SB-009` | Dreamina 封面生成          | 使用本店素材生成可审核的商品封面候选                | `PAGE-SB-010`                | `FLOW-SB-009` | `TEST-SB-045`, `TEST-SB-046`, `TEST-SB-050`, `TEST-SB-051`, `TEST-SB-102`                | M3       | `VERIFIED`         |
+| `CAP-SB-009` | 图片 Provider 封面生成     | 使用本店素材通过 Dreamina/Yunwu 生成可审核候选      | `PAGE-SB-010`                | `FLOW-SB-009` | `TEST-SB-045`, `TEST-SB-046`, `TEST-SB-050`, `TEST-SB-051`, `TEST-SB-098`, `TEST-SB-102` | M3       | `VERIFIED`         |
 | `CAP-SB-010` | 人工审批                   | 对字段 Diff、证据、利润和风险做明确决策             | `PAGE-SB-011`, `PAGE-SB-012` | `FLOW-SB-010` | `TEST-SB-056`, `TEST-SB-061`, `TEST-SB-063`, `TEST-SB-074`                               | M4       | `VERIFIED`         |
 | `CAP-SB-011` | 受控执行与回滚             | 审批后修改平台并验证结果，异常时可回滚              | `PAGE-SB-011`, `PAGE-SB-013` | `FLOW-SB-011` | `TEST-SB-062`, `TEST-SB-072`~`TEST-SB-079`, `TEST-SB-105`~`TEST-SB-107`, `TEST-SB-110`~`TEST-SB-112` | M4       | `BLOCKED-EXTERNAL` |
 | `CAP-SB-012` | 专用 AI 店脑 Agent         | 交互式追问经营报告、诊断和方案                      | `PAGE-SB-001`, `PAGE-SB-014` | `FLOW-SB-012` | `TEST-SB-019`, `TEST-SB-020`, `TEST-SB-041`, `TEST-SB-104`                               | M1       | `VERIFIED`         |
@@ -531,7 +531,7 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | `API-SB-035` | `POST /executions/{id}/retry`                                                          | 仅为未成功字段创建新审批                             | `DATA-SB-012`, `DATA-SB-015`                | `LOCAL-VERIFIED` |
 | `API-SB-036` | `POST /executions/{id}/manual-verify`                                                  | 人工处理后用新快照逐字段复核                         | `DATA-SB-016`                               | `LOCAL-VERIFIED` |
 | `API-SB-037` | `POST /approvals/{id}/schedule` + `/scheduled-executions` claim/complete + Desktop IPC | 人工批准预约、租约领取、到点执行和终态回写           | `DATA-SB-015`, `DATA-SB-016`, `DATA-SB-023` | `LOCAL-VERIFIED` |
-| `API-SB-039` | `GET /assets/dreamina/{task_id}/outputs/{asset_id}`                                    | 以任务/素材 ID 返回校验后的 data URL，不暴露本地路径 | `DATA-SB-025`                               | `LOCAL-VERIFIED` |
+| `API-SB-039` | `GET /assets/generated/{task_id}/outputs/{asset_id}`（兼容旧 Dreamina 路由）            | 以任务/素材 ID 返回校验后的 data URL，不暴露本地路径 | `DATA-SB-025`                               | `LOCAL-VERIFIED` |
 | `API-SB-041` | `POST /executions/{id}/review-verify`                                                  | 以专用会话新快照解析异步审核结果                   | `DATA-SB-016`                               | `LOCAL-VERIFIED` |
 
 ### 7.3 Dreamina CLI 边界
@@ -542,6 +542,15 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 - `query_result --submit_id=<id>`：异步结果查询。
 - `user_credit`：显示预算或积分前检查。
 - 不在前端硬编码“所有命令都支持 5.0/5.0Pro/4K”；用户指定模型时，以当前 CLI help 为准。
+
+### 7.4 Yunwu 图片 Provider 边界
+
+- API Key 只从隔离 `ai-store-brain` profile 的 `YUNWU_API_KEY` 读取，不进入 Renderer、SQLite、审计、错误响应或 Git。
+- 默认模型固定为 `gemini-3.1-flash-lite-image`，页面不能提交任意 base URL 或模型名。
+- 有 1—4 张已审核本店素材时使用 `/v1/images/edits` 图生图；没有参考图时使用 `/v1/images/generations` 文生图兜底。
+- 仅接受 `data[].b64_json` 或公网 HTTPS 图片 URL；下载禁止自动重定向，每一跳先验证公网地址，最多 3 次重定向。
+- 生成图片必须通过 PNG/JPEG/WebP 文件签名、8 MB 上限、任务目录归属与 SHA-256 校验；页面只按素材 ID 读取 data URL。
+- 2026-07-25 真实最小请求已到达 Yunwu，但指定模型返回 HTTP 503“无可用渠道”；不得改用其他模型冒充通过。
 
 ---
 
@@ -887,6 +896,15 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | Product Design 生产组件审计                                  | PASS；1487/1280/1024 生产组件与 1297×768 真实 Electron IPC 主窗口均完成复核；三件真实商品、诊断、版本历史与巡店可达，P0/P1/P2 为 0                           |
 | `node scripts/check-ai-store-brain-logic-map.mjs`            | PASS；14 CAP / 15 PAGE / 93 BTN / 73 ACT / 14 FLOW / 25 DATA / 44 API / 70 RULE / 114 TEST                                                                   |
 
+### 14.1.1 2026-07-25 Yunwu Provider 与经营总览回归
+
+| 证据 | 结果 |
+| ---- | ---- |
+| 经营总览范围回归 | PASS；首次加载、切换门店和手动同步统一使用北京时间前 7 个完整自然日，当前已同步 GMV/订单可直接命中 |
+| Yunwu Provider 单元/安全测试 | PASS；文生图、multipart 图生图、base64、401/403/429/503、Key 脱敏、非法图片、私网 URL 与重定向拦截均覆盖 |
+| Provider/service/API/component 集成 | PASS；图生图优先、文生图兜底、migration 15、任务落盘、data URL、人工选图和旧 Dreamina 兼容均通过 |
+| 真实 Yunwu 模型请求 | `BLOCKED-EXTERNAL`；`/v1/images/generations` 返回 HTTP 503，指定 `gemini-3.1-flash-lite-image` 在当前账户分组下无可用渠道；Key 认证有效，未改用其他模型 |
+
 ### 14.2 已验证安全边界
 
 1. 固定专用分区 `persist:hermes-browser-ai-store-brain`；断开只清该分区。
@@ -902,13 +920,13 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 11. 平台异步审核必须二次确认并串行验真；新标题未在线生效前不生成恢复审批，避免 A/B 两次审核乱序。
 12. 审计表由 SQLite trigger 阻止更新/删除，导出不含 Cookie/Token/DOM。
 13. 预约执行绑定审批有效期，SQLite 租约保证单次领取；短期授权只在到点后生成，登录/页面/验真失败会终止并要求重新审批。
-14. 本店素材校验 PNG/JPEG/WebP 文件签名、MIME、8 MB 上限和 SHA-256 去重；只有人工批准素材能进入 Dreamina image2image。
+14. 本店素材校验 PNG/JPEG/WebP 文件签名、MIME、8 MB 上限和 SHA-256 去重；只有人工批准素材能进入 Dreamina/Yunwu 图生图，Yunwu 最多 4 张。
 15. 巡店报告统一指标区间、数据截止和覆盖率，最多输出 3 项优先动作；复制/导出保留“非因果”声明。
 16. 公开同行由用户点击后启动专用 Agent；CLI 严格拒绝 schema 外字段、凭证、DOM、图片和同行原文；价格口径、计价单位和来源发布日期独立保存，非精确整套价不进入套餐中位价。
 17. 门店聚合指标独立存入 `store_metrics`，不伪装成任一商品指标；平台“近 7 日”映射为北京时间前 7 个完整自然日，点击后等待异步卡片刷新再读取。
 18. 业务指标读取失败与“未授权”使用不同状态/错误码；缺失访问人数保留 `null`，不得写成 0。
 19. 标题站点动作支持当前固定商品编辑控件、类目提示与多步表单；若终点只有“提交审核”，在改变输入和点击前返回 `PLATFORM_REVIEW_REQUIRED`，不把异步审核冒充即时可回滚写入。
-20. Dreamina 真实返回兼容 `result_json.images`；生成文件只落到任务专属目录，并在服务端校验路径归属、图片签名和大小。页面只按素材 ID 获取 data URL，不接收本地路径；任务记录积分余额前后值与可计算消耗。
+20. 图片 Provider 输出统一落到任务专属目录并校验路径归属、图片签名和大小。Dreamina 兼容 `result_json.images` 并记录积分；Yunwu 支持 base64/公网 HTTPS 输出，逐跳阻止私网重定向。页面只按素材 ID 获取 data URL，不接收本地路径或原始 Provider 响应。
 21. 插件技能使用完整命名空间；Agent 子终端 PATH 把当前 Hermes 运行时放在旧全局 shim 之前。AI 店脑 CLI 不可用时立即失败关闭，不允许模型直接定位或读取 SQLite。
 22. 会话 connected 必须同时读到脱敏账号、选中门店和至少一个授权商品，不能只依赖 URL 或 Cookie 存在；断开会清除专用 partition 的全部站点存储，恢复导入前关闭旧验证窗口并替换同名 Cookie。系统错误、空商品页和失效态均不得解锁业务数据。
 23. profile 后台繁忙或经营 API 短暂超时时，不把已验证会话伪造成断开，也不抹去上次成功读取的数据；界面必须显示截止时间与非实时警告。首次加载尚无缓存时展示可重试的真实错误态。
@@ -919,10 +937,11 @@ PAGE-SB-015 → ACT-SB-070 → ACT-SB-071 → Hermes Cron job
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | 真实写入与回滚         | 已获测试商品授权并进入真实编辑页；当前页面只有“提交审核/保存草稿”，异步审核无法保证 B 生效后立即恢复 A。未填写、未提交，线上仍为 A           | 取得用户对“B 与恢复 A 都可能延迟或被拒”的新版明确确认后，只提交 B；专用会话验真 B 已上线后才创建并审批 A 的回滚，再提交 A 并验真。未确认前继续失败关闭；也可改用免审/沙箱商品 | `CAP-SB-011`, `TEST-SB-078`, `TEST-SB-101`, `TEST-SB-105`~`TEST-SB-107` |
 | 真实实验成功复盘       | 正式库已证明未执行方案不能启动实验，实验参数、停止条件、利润线与 append-only 审计的本地测试通过；当前没有真实成功执行和晚于基线的新指标       | 完成串行 A→B→A 中的真实成功执行后建立基线；等待新的经营数据覆盖实验期，再按周期与停止条件验收，不能伪造执行或提前宣称因果提升   | `CAP-SB-014`, `RULE-SB-038`, `RULE-SB-054`, `TEST-SB-109` |
+| Yunwu Gemini 图片渠道  | Key 和标准图片端点均可访问，但 `gemini-3.1-flash-lite-image` 不在账户模型列表，真实最小生成返回 HTTP 503“无可用渠道”                        | 由 Yunwu 为当前 Key/分组开通该模型，或由用户明确批准列表中的另一图片模型；开通后重跑文生图与已审核本店素材图生图，不自动写平台 | `CAP-SB-009`, `RULE-SB-029`, `RULE-SB-056`, `TEST-SB-098`, `TEST-SB-102` |
 
 ### 14.4 明确未冒充完成的范围
 
-- `API-SB-012` 巡店报告和 `API-SB-021` 本店素材库已本地验证；真实经营指标与 Dreamina 5.0 单张 2K 生成、落盘、预览和下载已通过。生成图尚未写入抖音封面，封面写入能力仍保持关闭。
+- `API-SB-012` 巡店报告和 `API-SB-021` 本店素材库已本地验证；真实经营指标与 Dreamina 5.0 单张 2K 生成已通过。Yunwu 代码链和安全链已本地验证，但指定 Gemini 模型真实生成仍受渠道阻塞。所有生成图均未写入抖音封面，封面写入能力保持关闭。
 - 同行对标已用真实成都商品完成一次公开外网发现、严格 JSON 导入和列表复核；本轮样本没有至少 2 个同口径精确整套价，因此系统诚实保留起售价/每人区间价，只提供结构参考而不输出误导性套餐中位价。
 - 正式数据库已用授权测试商品验证低毛利拦截和 price-only 高风险单字段审批，确认前拒绝、请求修改、审计和零执行均符合规则；这不等同于平台价格写入已验收。真实标题页已证明写入进入平台异步审核流，因此自动提交保持关闭；封面、简介、标签、价格、有效期、上下架未经过真实页面逐字段验证前继续关闭。
 - `批准并预约` 已具备 Desktop 在线/下次启动领取、一次性授权和失败终止的本地闭环；尚未在真实测试商品上执行，因此不把它标为平台 `VERIFIED`。
