@@ -1582,6 +1582,21 @@ class LiveEventRepository:
             raise KeyError(live_session_id)
         return _live_session(row)
 
+    def list_sessions(
+        self, workspace_id: str, *, limit: int = 20
+    ) -> list[LiveSessionRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM live_sessions
+                WHERE workspace_id = ?
+                ORDER BY updated_at DESC, id DESC
+                LIMIT ?
+                """,
+                (workspace_id, limit),
+            ).fetchall()
+        return [_live_session(row) for row in rows]
+
     def set_status(
         self,
         *,

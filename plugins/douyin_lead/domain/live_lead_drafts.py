@@ -127,7 +127,10 @@ class LiveLeadDraftService:
                     "id": match.message_rule_id,
                     "label": str(match.rule_snapshot.get("name") or "消息规则"),
                     "template_sha256": template_sha,
-                    "version": match.message_rule_version,
+                    "version": (
+                        f"message-rule:{match.message_rule_id}:"
+                        f"v{match.message_rule_version}"
+                    ),
                 }
             ],
             text=text,

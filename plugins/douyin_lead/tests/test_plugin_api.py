@@ -795,6 +795,45 @@ def test_ai_analysis_stays_candidate_until_user_confirms_or_dismisses(
     assert dismissed.json()["status"] == "dismissed"
 
 
+def test_high_intent_comment_lead_can_enqueue_one_profile_lookup(
+    client: TestClient,
+) -> None:
+    _, lead_id = _seed_lead()
+
+    first = client.post(
+        f"/api/plugins/douyin-lead/leads/{lead_id}/profile-lookup"
+    )
+    replay = client.post(
+        f"/api/plugins/douyin-lead/leads/{lead_id}/profile-lookup"
+    )
+
+    assert first.status_code == 201
+    lookup = first.json()
+    assert lookup["leadId"] == lead_id
+    assert lookup["source"] == "task-center-comment"
+    assert lookup["sourceUrl"] == "https://www.douyin.com/video/7420001"
+    assert lookup["roomUrl"] == lookup["sourceUrl"]
+    assert lookup["status"] == "queued"
+    assert replay.status_code == 201
+    assert replay.json()["id"] == lookup["id"]
+
+
+def test_dismissed_comment_lead_cannot_enqueue_profile_lookup(
+    client: TestClient,
+) -> None:
+    service, lead_id = _seed_lead()
+    service.evidence.update_lead_status(
+        "local-default", lead_id=lead_id, status="dismissed"
+    )
+
+    response = client.post(
+        f"/api/plugins/douyin-lead/leads/{lead_id}/profile-lookup"
+    )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "INVALID_STATE_TRANSITION"
+
+
 def test_completed_job_can_analyze_existing_comments_idempotently(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -985,9 +1024,15 @@ def test_message_rule_api_and_live_lead_restoration(client: TestClient) -> None:
         event=event,
     )
     assert qualified is not None
+    events.set_status(
+        workspace_id="local-default",
+        live_session_id=session.id,
+        status="watching",
+    )
 
     rules = client.get("/api/plugins/douyin-lead/message-rules")
     leads = client.get("/api/plugins/douyin-lead/live-leads")
+    sessions = client.get("/api/plugins/douyin-lead/live-sessions")
     detail = client.get(
         f"/api/plugins/douyin-lead/live-leads/{qualified.lead.id}"
     )
@@ -997,6 +1042,9 @@ def test_message_rule_api_and_live_lead_restoration(client: TestClient) -> None:
     assert leads.status_code == 200
     assert leads.json()["items"][0]["authorLabel"] == "测试用户"
     assert leads.json()["items"][0]["lookup"]["status"] == "queued"
+    assert sessions.status_code == 200
+    assert sessions.json()["items"][0]["id"] == session.id
+    assert sessions.json()["items"][0]["status"] == "watching"
     assert detail.status_code == 200
     assert detail.json()["matchedKeywords"] == ["ai 报价"]
 

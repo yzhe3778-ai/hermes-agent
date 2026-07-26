@@ -38,6 +38,7 @@ from plugins.douyin_lead.domain.models import (
     DemandClusterRecord,
     InsightReviewRecord,
     LeadRecord,
+    PublicProfileLookupRecord,
     ReplyDraftRecord,
     ReportExportRecord,
 )
@@ -77,6 +78,7 @@ from plugins.douyin_lead.storage.repositories import (
     InsightReviewRepository,
     BenchmarkRepository,
     ReportExportRepository,
+    ProfileLookupRepository,
 )
 
 
@@ -137,6 +139,7 @@ class DouyinLeadService:
         self.insight_reviews = InsightReviewRepository(self.database)
         self.report_exports = ReportExportRepository(self.database)
         self.benchmarks = BenchmarkRepository(self.database)
+        self.profile_lookups = ProfileLookupRepository(self.database)
         self.audit = AuditEventRepository(self.database)
         self.draft_adapter = draft_adapter
         self.knowledge = knowledge_store or KnowledgeStore.default()
@@ -427,10 +430,18 @@ class DouyinLeadService:
             records, next_offset = self.evidence.list_job_leads(
                 workspace_id, job_id, limit=limit, offset=offset
             )
+            lookups = self.profile_lookups.list_for_leads(
+                workspace_id, [lead.id for lead, _, _ in records]
+            )
             items = [
                 {
                     "evidence": comment_evidence_to_dict(comment, content),
                     "lead": lead_to_dict(lead),
+                    "profileLookup": (
+                        profile_lookup_to_dict(lookups[lead.id])
+                        if lead.id in lookups
+                        else None
+                    ),
                 }
                 for lead, comment, content in records
             ]
@@ -2159,6 +2170,70 @@ class DouyinLeadService:
         )
         return updated
 
+    def enqueue_comment_profile_lookup(
+        self, workspace_id: str, lead_id: str
+    ) -> PublicProfileLookupRecord:
+        self.initialize()
+        try:
+            lead = self.evidence.get_lead(workspace_id, lead_id)
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "线索不存在。", status=404
+            ) from exc
+        if lead.source_kind != "comment":
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST",
+                "只有公开视频评论线索可以从任务中心核对抖音号。",
+                status=422,
+            )
+        if lead.status == "dismissed" or (
+            lead.status != "qualified" and lead.intent_score < 70
+        ):
+            raise DouyinLeadServiceError(
+                "INVALID_STATE_TRANSITION",
+                "只有 AI 高意向或人工确认的用户可以核对抖音号。",
+                status=409,
+            )
+        existing = self.profile_lookups.get_for_lead(workspace_id, lead.id)
+        if existing is not None:
+            return existing
+        try:
+            comment = self.evidence.get_comment(workspace_id, lead.source_id)
+            content = self.evidence.get_content_item(
+                workspace_id, comment.content_item_id
+            )
+        except KeyError as exc:
+            raise DouyinLeadServiceError(
+                "NOT_FOUND", "线索对应的公开评论证据不存在。", status=404
+            ) from exc
+        nickname = " ".join((comment.author_label or "").split())
+        if not nickname:
+            raise DouyinLeadServiceError(
+                "INVALID_STATE_TRANSITION",
+                "该评论没有可用于公开主页核对的作者昵称。",
+                status=409,
+            )
+        lookup = self.profile_lookups.enqueue(
+            workspace_id=workspace_id,
+            nickname=nickname,
+            room_url=content.url,
+            source="task-center-comment",
+            lead_id=lead.id,
+        )
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="current-user",
+            action="profile_lookup.enqueued",
+            target=lookup.id,
+            result="queued",
+            payload={
+                "lead_id": lead.id,
+                "source_kind": "comment",
+                "source_url": content.url,
+            },
+        )
+        return lookup
+
     def list_leads(
         self,
         workspace_id: str,
@@ -2516,6 +2591,30 @@ def lead_to_dict(lead: LeadRecord) -> dict[str, Any]:
     }
 
 
+def profile_lookup_to_dict(
+    lookup: PublicProfileLookupRecord,
+) -> dict[str, Any]:
+    return {
+        "attemptCount": lookup.attempt_count,
+        "claimedAt": lookup.claimed_at,
+        "createdAt": lookup.created_at,
+        "douyinId": lookup.douyin_id,
+        "failureCode": lookup.failure_code,
+        "failureMessage": lookup.failure_message,
+        "id": lookup.id,
+        "leadId": lookup.lead_id,
+        "liveEventId": lookup.live_event_id,
+        "nickname": lookup.nickname,
+        "profileUrl": lookup.profile_url,
+        "resolvedAt": lookup.resolved_at,
+        "roomUrl": lookup.room_url,
+        "source": lookup.source,
+        "sourceUrl": lookup.room_url,
+        "status": lookup.status,
+        "updatedAt": lookup.updated_at,
+    }
+
+
 def reply_draft_to_dict(draft: ReplyDraftRecord) -> dict[str, Any]:
     return {
         "createdAt": draft.created_at,
@@ -2555,6 +2654,7 @@ def comment_evidence_to_dict(
         "publishedAt": comment.published_at,
         "text": comment.text,
     }
+
 
 def analysis_run_to_dict(run: AnalysisRunRecord) -> dict[str, Any]:
     return {

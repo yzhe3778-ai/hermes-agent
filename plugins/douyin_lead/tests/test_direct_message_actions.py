@@ -233,3 +233,37 @@ def test_concurrent_dispatch_claim_has_one_winner(tmp_path: Path) -> None:
         results = list(pool.map(lambda _index: claim(), range(2)))
 
     assert sorted(results) == ["lost", "won"]
+
+
+def test_automatic_mode_stays_manual_until_ten_verified_approvals(
+    tmp_path: Path,
+) -> None:
+    database, service, qualified, first = _seed_approved_action(tmp_path)
+    with database.transaction() as conn:
+        conn.execute(
+            "UPDATE direct_message_actions SET status = 'verified' WHERE id = ?",
+            (first.id,),
+        )
+    for day in range(2, 11):
+        action = service.prepare(
+            workspace_id="local-default",
+            lead_id=qualified.lead.id,
+            local_date=f"2026-07-{day:02d}",
+        )
+        approved = service.request_approval(
+            workspace_id="local-default",
+            action_id=action.id,
+            expires_in_seconds=300,
+        )
+        with database.transaction() as conn:
+            conn.execute(
+                "UPDATE direct_message_actions SET status = 'verified' WHERE id = ?",
+                (approved.id,),
+            )
+
+    status = service.automation_status("local-default")
+
+    assert status["verifiedManualSends"] == 10
+    assert status["minimumVerifiedManualSends"] == 10
+    assert status["eligibleForAutomatic"] is True
+    assert status["mode"] == "manual"

@@ -148,3 +148,24 @@ def test_api_reflects_unknown_without_exposing_redispatch_endpoint(
     assert detail.status_code == 200
     assert detail.json()["action"]["status"] == "unknown"
     assert unsupported_execute.status_code == 404
+
+
+def test_automation_policy_is_read_only_and_starts_in_manual_mode(
+    client: TestClient,
+) -> None:
+    response = client.get(
+        "/api/plugins/douyin-lead/direct-message-automation-policy"
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "circuitBreakerOpen": False,
+        "circuitBreakerReason": None,
+        "dailyCap": 10,
+        "eligibleForAutomatic": False,
+        "enabledRuleIds": [],
+        "minimumVerifiedManualSends": 10,
+        "mode": "manual",
+        "updatedAt": response.json()["updatedAt"],
+        "verifiedManualSends": 0,
+    }

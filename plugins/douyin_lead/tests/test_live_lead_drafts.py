@@ -79,7 +79,7 @@ def test_verified_lookup_automatically_creates_rule_grounded_draft(
     assert drafts[0].text == "你好 小林，可以给你介绍方案。"
     assert drafts[0].model_ref == "deterministic/message-rule-template"
     assert drafts[0].knowledge_refs[0]["id"] == rule.id
-    assert drafts[0].knowledge_refs[0]["version"] == 1
+    assert drafts[0].knowledge_refs[0]["version"] == f"message-rule:{rule.id}:v1"
 
 
 def test_draft_uses_match_snapshot_after_rule_changes(tmp_path: Path) -> None:
@@ -109,7 +109,7 @@ def test_draft_uses_match_snapshot_after_rule_changes(tmp_path: Path) -> None:
     )[0]
 
     assert draft.text == "第一版"
-    assert draft.knowledge_refs[0]["version"] == 1
+    assert draft.knowledge_refs[0]["version"] == f"message-rule:{rule.id}:v1"
 
 
 def test_draft_generation_requires_verified_lookup(tmp_path: Path) -> None:

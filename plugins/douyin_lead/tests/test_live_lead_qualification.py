@@ -152,3 +152,57 @@ def test_rule_snapshot_does_not_change_after_rule_edit(tmp_path: Path) -> None:
     )
 
     assert qualified.match.rule_snapshot["reply_template"] == "第一版"
+
+
+def test_all_matching_rules_and_keywords_are_snapshotted(tmp_path: Path) -> None:
+    database = _database(tmp_path)
+    rules = MessageRuleService(database)
+    first = rules.create(
+        workspace_id="local-default",
+        name="价格",
+        keywords=["价格", "报价"],
+        reply_template="价格模板",
+    )
+    second = rules.create(
+        workspace_id="local-default",
+        name="方案",
+        keywords=["方案", "报价"],
+        reply_template="方案模板",
+    )
+    events = LiveEventRepository(database)
+    session = events.create_session(
+        workspace_id="local-default",
+        room_url="https://live.douyin.com/123",
+        browser_partition="persist:hermes-browser-douyin-operator",
+    )
+    event, _ = events.append(
+        workspace_id="local-default",
+        live_session_id=session.id,
+        event_type="comment",
+        event_key="room:123:event:multi-rule",
+        payload={"author_label": "测试用户", "text": "想看价格方案和报价"},
+    )
+
+    qualified = LiveLeadQualificationService(database).qualify(
+        workspace_id="local-default",
+        room_url=session.room_url,
+        event=event,
+    )
+
+    assert qualified is not None
+    assert qualified.match.message_rule_id == first.id
+    assert qualified.match.matched_keywords == ["价格", "报价", "方案"]
+    assert qualified.match.rule_snapshot["all_matches"] == [
+        {
+            "id": first.id,
+            "matched_keywords": ["价格", "报价"],
+            "name": "价格",
+            "version": 1,
+        },
+        {
+            "id": second.id,
+            "matched_keywords": ["方案", "报价"],
+            "name": "方案",
+            "version": 1,
+        },
+    ]

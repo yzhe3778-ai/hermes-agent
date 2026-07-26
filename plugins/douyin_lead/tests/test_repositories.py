@@ -194,6 +194,25 @@ def test_live_event_key_is_unique(database: DouyinLeadDatabase) -> None:
     assert duplicate.id == first.id
 
 
+def test_live_sessions_restore_latest_first(
+    database: DouyinLeadDatabase,
+) -> None:
+    events = LiveEventRepository(database)
+    first = events.create_session(
+        workspace_id="local-default",
+        room_url="https://live.douyin.com/123",
+        browser_partition="persist:hermes-browser-douyin-operator",
+    )
+    second = events.create_session(
+        workspace_id="local-default",
+        room_url="https://live.douyin.com/456",
+        browser_partition="persist:hermes-browser-douyin-operator",
+    )
+    restored = events.list_sessions("local-default")
+
+    assert [item.id for item in restored] == [second.id, first.id]
+
+
 def test_reply_action_idempotency_key_is_unique(database: DouyinLeadDatabase) -> None:
     evidence = EvidenceRepository(database)
     content, _ = evidence.put_content_item(
@@ -410,6 +429,33 @@ def test_profile_lookup_claim_resolve_and_explicit_retry(
     )
     assert retried.status == "queued"
     assert retried.attempt_count == 1
+
+
+def test_profile_lookup_batch_reads_by_lead(
+    database: DouyinLeadDatabase,
+) -> None:
+    lookups = ProfileLookupRepository(database)
+    first = lookups.enqueue(
+        workspace_id="local-default",
+        lead_id="lead-comment-1",
+        nickname="测试用户甲",
+        room_url="https://www.douyin.com/video/123",
+        source="task-center-comment",
+    )
+    lookups.enqueue(
+        workspace_id="local-default",
+        lead_id="lead-comment-2",
+        nickname="测试用户乙",
+        room_url="https://www.douyin.com/video/456",
+        source="task-center-comment",
+    )
+
+    records = lookups.list_for_leads(
+        "local-default",
+        ["lead-comment-1", "lead-missing"],
+    )
+
+    assert records == {"lead-comment-1": first}
 
 
 def test_direct_message_dispatch_claim_is_at_most_once_and_audited(

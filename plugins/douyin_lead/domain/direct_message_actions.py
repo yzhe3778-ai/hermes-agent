@@ -20,6 +20,7 @@ from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
     AuditEventRepository,
     DirectMessageActionRepository,
+    DirectMessageAutomationPolicyRepository,
     DuplicateDirectMessageAction,
     EvidenceRepository,
     LeadRuleMatchRepository,
@@ -82,11 +83,44 @@ class DirectMessageActionService:
     def __init__(self, database: DouyinLeadDatabase) -> None:
         self.database = database
         self.actions = DirectMessageActionRepository(database)
+        self.automation = DirectMessageAutomationPolicyRepository(database)
         self.audit = AuditEventRepository(database)
         self.evidence = EvidenceRepository(database)
         self.lookups = ProfileLookupRepository(database)
         self.matches = LeadRuleMatchRepository(database)
         self.drafts = LiveLeadDraftService(database)
+
+    def automation_status(self, workspace_id: str) -> dict[str, Any]:
+        """Return the locked phase-B readiness without enabling automation."""
+        self.database.initialize()
+        policy = self.automation.get_or_create(workspace_id)
+        with self.database.connection() as conn:
+            verified_manual_count = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) FROM direct_message_actions
+                    WHERE workspace_id = ? AND status = 'verified'
+                      AND approval_id IS NOT NULL
+                    """,
+                    (workspace_id,),
+                ).fetchone()[0]
+            )
+        minimum = 10
+        eligible = (
+            verified_manual_count >= minimum
+            and not policy.circuit_breaker_open
+        )
+        return {
+            "circuitBreakerOpen": policy.circuit_breaker_open,
+            "circuitBreakerReason": policy.circuit_breaker_reason,
+            "dailyCap": policy.daily_cap,
+            "eligibleForAutomatic": eligible,
+            "enabledRuleIds": policy.enabled_rule_ids,
+            "minimumVerifiedManualSends": minimum,
+            "mode": policy.mode,
+            "updatedAt": policy.updated_at,
+            "verifiedManualSends": verified_manual_count,
+        }
 
     def prepare(
         self,

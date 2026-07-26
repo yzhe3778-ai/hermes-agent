@@ -178,8 +178,7 @@ class LiveLeadQualificationService:
                 """,
                 (workspace_id,),
             ).fetchall()
-        selected: MessageRuleRecord | None = None
-        selected_keywords: list[str] = []
+        matched_rules: list[tuple[MessageRuleRecord, list[str]]] = []
         rules = MessageRuleRepository(self.database)
         for row in rule_rows:
             rule = rules.get(workspace_id, row["id"])
@@ -189,11 +188,17 @@ class LiveLeadQualificationService:
                 if keyword in normalized_text
             ]
             if matched:
-                selected = rule
-                selected_keywords = matched
-                break
-        if selected is None:
+                matched_rules.append((rule, matched))
+        if not matched_rules:
             return None
+        selected, _primary_keywords = matched_rules[0]
+        selected_keywords = list(
+            dict.fromkeys(
+                keyword
+                for _rule, keywords in matched_rules
+                for keyword in keywords
+            )
+        )
 
         nickname = " ".join(str(event.payload.get("author_label") or "").split())[:240]
         source_sha = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
@@ -201,6 +206,15 @@ class LiveLeadQualificationService:
         lookup_id = _id("profile_lookup")
         now = event.observed_at
         snapshot = {
+            "all_matches": [
+                {
+                    "id": rule.id,
+                    "matched_keywords": keywords,
+                    "name": rule.name,
+                    "version": rule.version,
+                }
+                for rule, keywords in matched_rules
+            ],
             "id": selected.id,
             "name": selected.name,
             "keywords": selected.keywords,
@@ -221,8 +235,14 @@ class LiveLeadQualificationService:
                     lead_id,
                     workspace_id,
                     event.id,
-                    _json(["keyword_match", f"rule:{selected.id}"]),
-                    f"命中关键词规则：{selected.name}",
+                    _json(
+                        [
+                            "keyword_match",
+                            *[f"rule:{rule.id}" for rule, _ in matched_rules],
+                        ]
+                    ),
+                    "命中关键词规则："
+                    + "、".join(rule.name for rule, _ in matched_rules),
                     now,
                     now,
                 ),
@@ -299,6 +319,9 @@ class LiveLeadQualificationService:
                                 "live_event_id": event.id,
                                 "message_rule_id": selected.id,
                                 "message_rule_version": selected.version,
+                                "matched_rule_ids": [
+                                    rule.id for rule, _ in matched_rules
+                                ],
                                 "matched_keywords": selected_keywords,
                                 "lookup_enqueued": bool(nickname),
                             }

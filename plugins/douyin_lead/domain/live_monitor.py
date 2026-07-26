@@ -107,6 +107,12 @@ class LiveMonitorService:
         self.events = LiveEventRepository(database)
         self.qualifier = LiveLeadQualificationService(database)
 
+    def list_sessions(
+        self, *, workspace_id: str, limit: int = 20
+    ) -> list[LiveSessionRecord]:
+        self.database.initialize()
+        return self.events.list_sessions(workspace_id, limit=limit)
+
     def start(
         self,
         *,

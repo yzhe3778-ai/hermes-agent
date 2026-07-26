@@ -1461,6 +1461,13 @@ def list_direct_message_actions(
     }
 
 
+@router.get("/direct-message-automation-policy", response_model=None)
+def get_direct_message_automation_policy(
+    request: Request,
+) -> dict[str, Any]:
+    return _direct_message_service().automation_status(_workspace_id(request))
+
+
 @router.get("/direct-message-actions/{action_id}", response_model=None)
 def get_direct_message_action(
     action_id: str,
@@ -1543,6 +1550,21 @@ def create_live_session(
     except LiveMonitorError as exc:
         return _problem(exc)
     return live_session_to_dict(session)
+
+
+@router.get("/live-sessions", response_model=None)
+def list_live_sessions(
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict[str, Any]:
+    sessions = _live_monitor().list_sessions(
+        workspace_id=_workspace_id(request),
+        limit=limit,
+    )
+    return {
+        "items": [live_session_to_dict(session) for session in sessions],
+        "nextCursor": None,
+    }
 
 
 @router.get("/live-sessions/{live_session_id}", response_model=None)
