@@ -27,6 +27,7 @@ from plugins.douyin_lead.storage.repositories import (
     CollectionJobRepository,
     EvidenceRepository,
     LiveEventRepository,
+    ProfileLookupRepository,
 )
 
 
@@ -251,6 +252,45 @@ def test_profile_lookup_rejects_non_live_room_url(client: TestClient) -> None:
     )
 
     assert response.status_code == 422
+
+
+def test_profile_lookup_detail_and_explicit_retry(client: TestClient) -> None:
+    created = client.post(
+        "/api/plugins/douyin-lead/profile-lookups",
+        json={
+            "nickname": "测试用户",
+            "roomUrl": "https://live.douyin.com/123",
+        },
+    ).json()
+    database = DouyinLeadDatabase(
+        Path(os.environ["HERMES_HOME"]) / "douyin-lead" / "douyin_lead.db"
+    )
+    repository = ProfileLookupRepository(database)
+    repository.claim(
+        workspace_id="local-default",
+        lookup_id=created["id"],
+    )
+    repository.resolve(
+        workspace_id="local-default",
+        lookup_id=created["id"],
+        status="blocked",
+        failure_code="RISK_CONTROL",
+        failure_message="页面出现风险提示",
+    )
+
+    detail = client.get(
+        f"/api/plugins/douyin-lead/profile-lookups/{created['id']}"
+    )
+    retried = client.post(
+        f"/api/plugins/douyin-lead/profile-lookups/{created['id']}/retry"
+    )
+
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "blocked"
+    assert detail.json()["failureCode"] == "RISK_CONTROL"
+    assert retried.status_code == 200
+    assert retried.json()["status"] == "queued"
+    assert retried.json()["attemptCount"] == 1
 
 
 def test_job_create_list_get_start_and_cancel(client: TestClient) -> None:

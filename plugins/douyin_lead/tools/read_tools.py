@@ -8,15 +8,18 @@ The only mutations persist typed lead analysis and reply drafts with
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
 from plugins.douyin_lead.domain.drafts import DraftCandidate, DraftValidationError
 from plugins.douyin_lead.domain.knowledge import KnowledgeError
 from plugins.douyin_lead.domain.native_chrome_handoff import (
+    claim_lookup,
     enqueue_lookup,
+    get_lookup,
     list_lookups,
     save_verified_lookup,
+    submit_lookup_result,
 )
 from plugins.douyin_lead.domain.scoring import AnalysisValidationError, LeadAnalysis
 from plugins.douyin_lead.domain.service import (
@@ -26,6 +29,7 @@ from plugins.douyin_lead.domain.service import (
     lead_to_dict,
     reply_draft_to_dict,
 )
+from plugins.douyin_lead.domain.state_machine import InvalidStateTransition
 
 
 _WORKSPACE_ID = "local-default"
@@ -139,6 +143,10 @@ def _safe_call(callback: Callable[[], str]) -> str:
         ValueError,
     ) as exc:
         return _error("INVALID_REQUEST", str(exc))
+    except KeyError as exc:
+        return _error("NOT_FOUND", f"记录不存在：{exc.args[0]}")
+    except InvalidStateTransition as exc:
+        return _error(exc.code, str(exc))
     except Exception:
         return _error(
             "INTERNAL_ERROR",
@@ -271,7 +279,7 @@ def handle_enqueue_profile_lookup(args: dict[str, Any], **_: Any) -> str:
             nickname=_required_string(args, "nickname", max_length=240),
             room_url=_required_string(args, "room_url", max_length=500),
         )
-        return _success(lookup=record.to_dict())
+        return _success(lookup=asdict(record))
 
     return _safe_call(run)
 
@@ -279,7 +287,7 @@ def handle_enqueue_profile_lookup(args: dict[str, Any], **_: Any) -> str:
 def handle_list_profile_lookups(args: dict[str, Any], **_: Any) -> str:
     def run() -> str:
         items = list_lookups(_service().database, _WORKSPACE_ID, limit=_limit(args))
-        return _success(items=[item.to_dict() for item in items], nextCursor=None)
+        return _success(items=[asdict(item) for item in items], nextCursor=None)
 
     return _safe_call(run)
 
@@ -294,7 +302,54 @@ def handle_submit_profile_lookup(args: dict[str, Any], **_: Any) -> str:
             profile_url=_required_string(args, "profile_url", max_length=600),
             douyin_id=_required_string(args, "douyin_id", max_length=80),
         )
-        return _success(lookup=record.to_dict())
+        return _success(lookup=asdict(record))
+
+    return _safe_call(run)
+
+
+def handle_get_profile_lookup(args: dict[str, Any], **_: Any) -> str:
+    def run() -> str:
+        record = get_lookup(
+            _service().database,
+            _WORKSPACE_ID,
+            _required_string(args, "lookup_id", max_length=180),
+        )
+        return _success(lookup=asdict(record))
+
+    return _safe_call(run)
+
+
+def handle_claim_profile_lookup(args: dict[str, Any], **_: Any) -> str:
+    def run() -> str:
+        record = claim_lookup(
+            _service().database,
+            _WORKSPACE_ID,
+            _required_string(args, "lookup_id", max_length=180),
+        )
+        return _success(lookup=asdict(record))
+
+    return _safe_call(run)
+
+
+def handle_submit_profile_lookup_result(
+    args: dict[str, Any], **_: Any
+) -> str:
+    def run() -> str:
+        record = submit_lookup_result(
+            _service().database,
+            _WORKSPACE_ID,
+            _required_string(args, "lookup_id", max_length=180),
+            status=_required_string(args, "status", max_length=40),
+            profile_url=_optional_string(args, "profile_url", max_length=600),
+            douyin_id=_optional_string(args, "douyin_id", max_length=80),
+            failure_code=_optional_string(
+                args, "failure_code", max_length=80
+            ),
+            failure_message=_optional_string(
+                args, "failure_message", max_length=500
+            ),
+        )
+        return _success(lookup=asdict(record))
 
     return _safe_call(run)
 
@@ -448,6 +503,82 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         "List public native Chrome lookup records and their verified status without browser credentials or storage.",
         {**_NO_EXTRA, "properties": _LIMIT},
         handle_list_profile_lookups,
+    ),
+    ToolSpec(
+        "douyin_lead_get_profile_lookup",
+        "Read one immutable public profile lookup task by ID.",
+        {
+            **_NO_EXTRA,
+            "properties": {
+                "lookup_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180,
+                }
+            },
+            "required": ["lookup_id"],
+        },
+        handle_get_profile_lookup,
+    ),
+    ToolSpec(
+        "douyin_lead_claim_profile_lookup",
+        "Atomically claim one queued public profile lookup before opening native Chrome.",
+        {
+            **_NO_EXTRA,
+            "properties": {
+                "lookup_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180,
+                }
+            },
+            "required": ["lookup_id"],
+        },
+        handle_claim_profile_lookup,
+    ),
+    ToolSpec(
+        "douyin_lead_submit_profile_lookup_result",
+        "Submit one structured public profile lookup result after a claimed read-only native Chrome check.",
+        {
+            **_NO_EXTRA,
+            "properties": {
+                "lookup_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180,
+                },
+                "status": {
+                    "enum": [
+                        "verified",
+                        "ambiguous",
+                        "not_found",
+                        "blocked",
+                        "failed",
+                    ]
+                },
+                "profile_url": {
+                    "type": "string",
+                    "pattern": "^https://www\\.douyin\\.com/user/",
+                },
+                "douyin_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
+                },
+                "failure_code": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
+                },
+                "failure_message": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500,
+                },
+            },
+            "required": ["lookup_id", "status"],
+        },
+        handle_submit_profile_lookup_result,
     ),
     ToolSpec(
         "douyin_lead_submit_profile_lookup",

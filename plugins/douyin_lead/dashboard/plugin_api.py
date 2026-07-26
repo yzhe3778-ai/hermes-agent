@@ -34,7 +34,9 @@ from plugins.douyin_lead.domain.live_lead_qualification import (
 )
 from plugins.douyin_lead.domain.native_chrome_handoff import (
     enqueue_lookup,
+    get_lookup,
     list_lookups,
+    retry_lookup,
 )
 from plugins.douyin_lead.domain.reply_actions import (
     ReplyActionError,
@@ -49,6 +51,7 @@ from plugins.douyin_lead.domain.service import (
     reply_draft_to_dict,
     report_export_to_dict,
 )
+from plugins.douyin_lead.domain.state_machine import InvalidStateTransition
 from plugins.douyin_lead.domain.sidecar_runtime import (
     SidecarRuntimeError,
     get_sidecar_runtime,
@@ -1479,11 +1482,18 @@ def stop_live_session(
 
 def _profile_lookup_to_dict(lookup) -> dict[str, Any]:
     return {
+        "attemptCount": lookup.attempt_count,
+        "claimedAt": lookup.claimed_at,
         "createdAt": lookup.created_at,
         "douyinId": lookup.douyin_id,
+        "failureCode": lookup.failure_code,
+        "failureMessage": lookup.failure_message,
         "id": lookup.id,
+        "leadId": lookup.lead_id,
+        "liveEventId": lookup.live_event_id,
         "nickname": lookup.nickname,
         "profileUrl": lookup.profile_url,
+        "resolvedAt": lookup.resolved_at,
         "roomUrl": lookup.room_url,
         "source": lookup.source,
         "status": lookup.status,
@@ -1521,3 +1531,58 @@ def list_profile_lookups(
         "items": [_profile_lookup_to_dict(item) for item in items],
         "nextCursor": None,
     }
+
+
+@router.get("/profile-lookups/{lookup_id}", response_model=None)
+def get_profile_lookup(
+    lookup_id: str,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    try:
+        record = get_lookup(
+            _service().database,
+            _workspace_id(request),
+            lookup_id,
+        )
+    except KeyError:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "code": "NOT_FOUND",
+                "message": "公开抖音号核对任务不存在。",
+                "retryable": False,
+            },
+        )
+    return _profile_lookup_to_dict(record)
+
+
+@router.post("/profile-lookups/{lookup_id}/retry", response_model=None)
+def retry_profile_lookup(
+    lookup_id: str,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    try:
+        record = retry_lookup(
+            _service().database,
+            _workspace_id(request),
+            lookup_id,
+        )
+    except KeyError:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "code": "NOT_FOUND",
+                "message": "公开抖音号核对任务不存在。",
+                "retryable": False,
+            },
+        )
+    except InvalidStateTransition as exc:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": exc.code,
+                "message": str(exc),
+                "retryable": False,
+            },
+        )
+    return _profile_lookup_to_dict(record)

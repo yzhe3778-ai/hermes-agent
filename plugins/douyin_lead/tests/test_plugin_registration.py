@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import yaml
+
 from plugins.douyin_lead import register
 from plugins.douyin_lead.domain.drafts import runtime_draft_adapter
 from plugins.douyin_lead.domain.scoring import runtime_analysis_adapter
@@ -42,3 +44,12 @@ def test_plugin_registers_bounded_tools_adapters_and_namespaced_skill() -> None:
     assert key == "douyin_lead_analysis"
     assert task["defaults"]["provider"] == "auto"
     assert task["defaults"]["model"] == ""
+
+
+def test_plugin_manifest_lists_every_registered_tool() -> None:
+    manifest_path = Path(__file__).resolve().parents[1] / "plugin.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+
+    assert set(manifest["provides_tools"]) == {
+        spec.name for spec in TOOL_SPECS
+    }

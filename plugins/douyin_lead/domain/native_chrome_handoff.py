@@ -1,44 +1,14 @@
-"""Minimal public profile handoff records for native Chrome lookup.
-
-The handoff queue is intentionally separate from the browser and collector
-state. It carries only a selected public nickname and room URL in, then the
-verified public profile URL and visible Douyin ID out.
-"""
+"""Public-profile lookup state machine for the isolated native Chrome worker."""
 
 from __future__ import annotations
 
-import sqlite3
-import uuid
-from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
-from typing import Any
-
+from plugins.douyin_lead.domain.models import PublicProfileLookupRecord
+from plugins.douyin_lead.domain.state_machine import InvalidStateTransition
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
+from plugins.douyin_lead.storage.repositories import ProfileLookupRepository
 
 
-@dataclass(frozen=True)
-class PublicProfileLookup:
-    id: str
-    workspace_id: str
-    nickname: str
-    room_url: str
-    source: str
-    status: str
-    profile_url: str | None
-    douyin_id: str | None
-    created_at: str
-    updated_at: str
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _id() -> str:
-    return f"profile_lookup_{uuid.uuid4().hex}"
+PublicProfileLookup = PublicProfileLookupRecord
 
 
 def _validate_text(value: str, *, name: str, max_length: int) -> str:
@@ -55,36 +25,15 @@ def _validate_room_url(value: str) -> str:
     return url
 
 
+def _repository(database: DouyinLeadDatabase) -> ProfileLookupRepository:
+    database.initialize()
+    return ProfileLookupRepository(database)
+
+
 def initialize_handoff_schema(database: DouyinLeadDatabase) -> None:
-    database.path.parent.mkdir(parents=True, exist_ok=True)
-    with database.transaction() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS native_profile_lookups (
-                id TEXT PRIMARY KEY,
-                workspace_id TEXT NOT NULL,
-                nickname TEXT NOT NULL,
-                room_url TEXT NOT NULL,
-                source TEXT NOT NULL,
-                status TEXT NOT NULL CHECK (status IN ('queued', 'verified', 'ambiguous', 'not_found', 'blocked')),
-                profile_url TEXT,
-                douyin_id TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS native_profile_lookups_workspace_created_idx
-                ON native_profile_lookups(workspace_id, created_at DESC);
-            """
-        )
+    """Compatibility shim; the canonical schema now belongs to migrations."""
 
-
-def _from_row(row: sqlite3.Row) -> PublicProfileLookup:
-    return PublicProfileLookup(
-        id=row["id"], workspace_id=row["workspace_id"], nickname=row["nickname"],
-        room_url=row["room_url"], source=row["source"], status=row["status"],
-        profile_url=row["profile_url"], douyin_id=row["douyin_id"],
-        created_at=row["created_at"], updated_at=row["updated_at"],
-    )
+    database.initialize()
 
 
 def enqueue_lookup(
@@ -94,24 +43,85 @@ def enqueue_lookup(
     nickname: str,
     room_url: str,
     source: str = "embedded-live-comment",
+    lead_id: str | None = None,
+    live_event_id: str | None = None,
 ) -> PublicProfileLookup:
-    initialize_handoff_schema(database)
-    now = _now()
-    record = PublicProfileLookup(
-        id=_id(), workspace_id=_validate_text(workspace_id, name="workspace_id", max_length=120),
+    return _repository(database).enqueue(
+        workspace_id=_validate_text(
+            workspace_id, name="workspace_id", max_length=120
+        ),
         nickname=_validate_text(nickname, name="nickname", max_length=240),
-        room_url=_validate_room_url(room_url), source=_validate_text(source, name="source", max_length=80),
-        status="queued", profile_url=None, douyin_id=None, created_at=now, updated_at=now,
+        room_url=_validate_room_url(room_url),
+        source=_validate_text(source, name="source", max_length=80),
+        lead_id=lead_id,
+        live_event_id=live_event_id,
     )
-    with database.transaction() as conn:
-        conn.execute(
-            """INSERT INTO native_profile_lookups
-            (id, workspace_id, nickname, room_url, source, status, profile_url, douyin_id, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (record.id, record.workspace_id, record.nickname, record.room_url, record.source,
-             record.status, None, None, record.created_at, record.updated_at),
+
+
+def get_lookup(
+    database: DouyinLeadDatabase,
+    workspace_id: str,
+    lookup_id: str,
+) -> PublicProfileLookup:
+    return _repository(database).get(
+        workspace_id,
+        _validate_text(lookup_id, name="lookup_id", max_length=180),
+    )
+
+
+def claim_lookup(
+    database: DouyinLeadDatabase,
+    workspace_id: str,
+    lookup_id: str,
+) -> PublicProfileLookup:
+    return _repository(database).claim(
+        workspace_id=workspace_id,
+        lookup_id=_validate_text(lookup_id, name="lookup_id", max_length=180),
+    )
+
+
+def submit_lookup_result(
+    database: DouyinLeadDatabase,
+    workspace_id: str,
+    lookup_id: str,
+    *,
+    status: str,
+    profile_url: str | None = None,
+    douyin_id: str | None = None,
+    failure_code: str | None = None,
+    failure_message: str | None = None,
+) -> PublicProfileLookup:
+    result_status = _validate_text(status, name="status", max_length=40)
+    profile = None
+    public_id = None
+    if result_status == "verified":
+        profile = _validate_text(
+            profile_url or "", name="profile_url", max_length=600
         )
-    return record
+        if not profile.startswith("https://www.douyin.com/user/"):
+            raise ValueError("profile_url must be a public Douyin profile URL")
+        public_id = _validate_text(
+            douyin_id or "", name="douyin_id", max_length=80
+        )
+    return _repository(database).resolve(
+        workspace_id=workspace_id,
+        lookup_id=_validate_text(lookup_id, name="lookup_id", max_length=180),
+        status=result_status,
+        profile_url=profile,
+        douyin_id=public_id,
+        failure_code=(
+            _validate_text(failure_code, name="failure_code", max_length=80)
+            if failure_code
+            else None
+        ),
+        failure_message=(
+            _validate_text(
+                failure_message, name="failure_message", max_length=500
+            )
+            if failure_message
+            else None
+        ),
+    )
 
 
 def save_verified_lookup(
@@ -123,36 +133,47 @@ def save_verified_lookup(
     profile_url: str,
     douyin_id: str,
 ) -> PublicProfileLookup:
-    initialize_handoff_schema(database)
-    profile = _validate_text(profile_url, name="profile_url", max_length=600)
-    if not profile.startswith("https://www.douyin.com/user/"):
-        raise ValueError("profile_url must be a public Douyin profile URL")
-    public_id = _validate_text(douyin_id, name="douyin_id", max_length=80)
-    now = _now()
-    with database.transaction() as conn:
-        result = conn.execute(
-            """UPDATE native_profile_lookups
-               SET nickname = ?, status = 'verified', profile_url = ?, douyin_id = ?, updated_at = ?
-             WHERE workspace_id = ? AND id = ? AND status = 'queued'""",
-            (_validate_text(nickname, name="nickname", max_length=240), profile, public_id,
-             now, workspace_id, lookup_id),
+    """Compatibility success helper used by the original profile Skill."""
+
+    current = get_lookup(database, workspace_id, lookup_id)
+    expected_nickname = _validate_text(
+        nickname, name="nickname", max_length=240
+    )
+    if expected_nickname != current.nickname:
+        raise ValueError("nickname does not match the persisted lookup target")
+    if current.status == "queued":
+        current = claim_lookup(database, workspace_id, lookup_id)
+    if current.status != "resolving":
+        raise InvalidStateTransition(
+            "profile lookup", current.status, "verified"
         )
-        if result.rowcount != 1:
-            raise KeyError(lookup_id)
-        row = conn.execute(
-            "SELECT * FROM native_profile_lookups WHERE workspace_id = ? AND id = ?",
-            (workspace_id, lookup_id),
-        ).fetchone()
-    return _from_row(row)
+    return submit_lookup_result(
+        database,
+        workspace_id,
+        lookup_id,
+        status="verified",
+        profile_url=profile_url,
+        douyin_id=douyin_id,
+    )
 
 
-def list_lookups(database: DouyinLeadDatabase, workspace_id: str, *, limit: int = 50) -> list[PublicProfileLookup]:
-    initialize_handoff_schema(database)
+def retry_lookup(
+    database: DouyinLeadDatabase,
+    workspace_id: str,
+    lookup_id: str,
+) -> PublicProfileLookup:
+    return _repository(database).retry(
+        workspace_id=workspace_id,
+        lookup_id=_validate_text(lookup_id, name="lookup_id", max_length=180),
+    )
+
+
+def list_lookups(
+    database: DouyinLeadDatabase,
+    workspace_id: str,
+    *,
+    limit: int = 50,
+) -> list[PublicProfileLookup]:
     if not 1 <= limit <= 200:
         raise ValueError("limit must be between 1 and 200")
-    with database.connection() as conn:
-        rows = conn.execute(
-            "SELECT * FROM native_profile_lookups WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?",
-            (workspace_id, limit),
-        ).fetchall()
-    return [_from_row(row) for row in rows]
+    return _repository(database).list(workspace_id, limit=limit)

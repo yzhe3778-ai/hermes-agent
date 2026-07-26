@@ -12,8 +12,11 @@ from plugins.douyin_lead.tools.read_tools import (
     handle_list_leads,
     handle_submit_analysis,
     handle_enqueue_profile_lookup,
+    handle_claim_profile_lookup,
+    handle_get_profile_lookup,
     handle_list_profile_lookups,
     handle_submit_profile_lookup,
+    handle_submit_profile_lookup_result,
 )
 
 
@@ -143,3 +146,77 @@ def test_profile_lookup_handoff_is_public_and_read_only(
     assert verified["ok"] is True
     assert verified["lookup"]["status"] == "verified"
     assert verified["lookup"]["douyin_id"] == "37304029145"
+
+
+def test_profile_lookup_claim_and_structured_failure_are_persisted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from plugins.douyin_lead.storage.database import DouyinLeadDatabase
+
+    database = DouyinLeadDatabase(tmp_path / "lead.db")
+    database.initialize()
+    monkeypatch.setattr(
+        "plugins.douyin_lead.tools.read_tools._service",
+        lambda: type("Service", (), {"database": database})(),
+    )
+    queued = json.loads(
+        handle_enqueue_profile_lookup(
+            {
+                "nickname": "测试用户",
+                "room_url": "https://live.douyin.com/123",
+            }
+        )
+    )["lookup"]
+
+    claimed = json.loads(
+        handle_claim_profile_lookup({"lookup_id": queued["id"]})
+    )
+    failed = json.loads(
+        handle_submit_profile_lookup_result(
+            {
+                "lookup_id": queued["id"],
+                "status": "blocked",
+                "failure_code": "RISK_CONTROL",
+                "failure_message": "页面出现风险提示",
+            }
+        )
+    )
+    fetched = json.loads(
+        handle_get_profile_lookup({"lookup_id": queued["id"]})
+    )
+
+    assert claimed["ok"] is True
+    assert claimed["lookup"]["status"] == "resolving"
+    assert claimed["lookup"]["attempt_count"] == 1
+    assert failed["ok"] is True
+    assert failed["lookup"]["status"] == "blocked"
+    assert fetched["lookup"]["failure_code"] == "RISK_CONTROL"
+
+
+def test_profile_lookup_second_claim_returns_stable_transition_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from plugins.douyin_lead.storage.database import DouyinLeadDatabase
+
+    database = DouyinLeadDatabase(tmp_path / "lead.db")
+    database.initialize()
+    monkeypatch.setattr(
+        "plugins.douyin_lead.tools.read_tools._service",
+        lambda: type("Service", (), {"database": database})(),
+    )
+    queued = json.loads(
+        handle_enqueue_profile_lookup(
+            {
+                "nickname": "测试用户",
+                "room_url": "https://live.douyin.com/123",
+            }
+        )
+    )["lookup"]
+
+    handle_claim_profile_lookup({"lookup_id": queued["id"]})
+    duplicate = json.loads(
+        handle_claim_profile_lookup({"lookup_id": queued["id"]})
+    )
+
+    assert duplicate["ok"] is False
+    assert duplicate["error"]["code"] == "INVALID_STATE_TRANSITION"

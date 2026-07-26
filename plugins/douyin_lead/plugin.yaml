@@ -17,3 +17,9 @@ provides_tools:
   - douyin_lead_get_knowledge
   - douyin_lead_submit_analysis
   - douyin_lead_submit_draft
+  - douyin_lead_enqueue_profile_lookup
+  - douyin_lead_list_profile_lookups
+  - douyin_lead_get_profile_lookup
+  - douyin_lead_claim_profile_lookup
+  - douyin_lead_submit_profile_lookup_result
+  - douyin_lead_submit_profile_lookup
