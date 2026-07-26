@@ -23,6 +23,9 @@ import type {
   DouyinLeadConfig,
   DemandRadar,
   DouyinLeadHealth,
+  DirectMessageAction,
+  DirectMessageActionResult,
+  DirectMessageAutomationPolicy,
   EnqueueProfileLookupInput,
   GenerateDraftInput,
   GetDemandRadarInput,
@@ -37,7 +40,10 @@ import type {
   ListLiveEventsInput,
   ListReplyActionsInput,
   LiveEventPage,
+  LiveLead,
   LiveSession,
+  MessageRule,
+  MessageRuleInput,
   ProfileLookup,
   ReplyAction,
   ReplyActionResult,
@@ -81,7 +87,30 @@ export interface DouyinLeadClient {
   getCollectorService(): Promise<CollectorServiceStatus>;
   createJob(input: CreateCollectionJobInput): Promise<CollectionJob>;
   createLiveSession(input: CreateLiveSessionInput): Promise<LiveSession>;
-  enqueueProfileLookup(input: EnqueueProfileLookupInput): Promise<ProfileLookup>;
+  createMessageRule(input: MessageRuleInput): Promise<MessageRule>;
+  updateMessageRule(
+    ruleId: string,
+    input: MessageRuleInput,
+  ): Promise<MessageRule>;
+  listMessageRules(): Promise<CursorPage<MessageRule>>;
+  listLiveLeads(input?: { limit?: number }): Promise<CursorPage<LiveLead>>;
+  getLiveLead(leadId: string): Promise<LiveLead>;
+  retryProfileLookup(lookupId: string): Promise<ProfileLookup>;
+  ensureLiveLeadDraft(leadId: string): Promise<ReplyDraft>;
+  prepareDirectMessageAction(leadId: string): Promise<DirectMessageAction>;
+  approveDirectMessageAction(
+    actionId: string,
+    input: RequestReplyApprovalInput,
+  ): Promise<DirectMessageAction>;
+  getDirectMessageAction(actionId: string): Promise<DirectMessageActionResult>;
+  listDirectMessageActions(input?: {
+    limit?: number;
+  }): Promise<CursorPage<DirectMessageAction>>;
+  getDirectMessageAutomationPolicy(): Promise<DirectMessageAutomationPolicy>;
+  enqueueLeadProfileLookup(leadId: string): Promise<ProfileLookup>;
+  enqueueProfileLookup(
+    input: EnqueueProfileLookupInput,
+  ): Promise<ProfileLookup>;
   executeReplyAction(actionId: string): Promise<ReplyActionResult>;
   generateDrafts(
     leadId: string,
@@ -108,6 +137,9 @@ export interface DouyinLeadClient {
     liveSessionId: string,
     input: ListLiveEventsInput,
   ): Promise<LiveEventPage>;
+  listLiveSessions(input?: {
+    limit?: number;
+  }): Promise<CursorPage<LiveSession>>;
   listProfileLookups(input?: {
     limit?: number;
   }): Promise<CursorPage<ProfileLookup>>;

@@ -300,6 +300,7 @@ export interface LeadDetail {
 export interface CollectionJobLeadResult {
   evidence: CommentEvidence;
   lead: Lead;
+  profileLookup: ProfileLookup | null;
 }
 
 export interface CollectionJobResultByKind {
@@ -758,18 +759,128 @@ export interface CreateBenchmarkAccountInput {
 }
 
 export interface ProfileLookup {
+  attemptCount: number;
+  claimedAt: null | IsoDateTime;
   createdAt: IsoDateTime;
   douyinId: null | string;
+  failureCode: null | string;
+  failureMessage: null | string;
   id: string;
+  leadId: null | string;
+  liveEventId: null | string;
   nickname: string;
   profileUrl: null | string;
+  resolvedAt: null | IsoDateTime;
   roomUrl: string;
   source: string;
-  status: "ambiguous" | "blocked" | "not_found" | "queued" | "verified";
+  sourceUrl: string;
+  status:
+    | "ambiguous"
+    | "blocked"
+    | "failed"
+    | "not_found"
+    | "queued"
+    | "resolving"
+    | "verified";
   updatedAt: IsoDateTime;
 }
 
 export interface EnqueueProfileLookupInput {
   nickname: string;
   roomUrl: string;
+}
+
+export interface MessageRule {
+  createdAt: IsoDateTime;
+  enabled: boolean;
+  id: string;
+  keywords: string[];
+  name: string;
+  replyTemplate: string;
+  updatedAt: IsoDateTime;
+  version: number;
+}
+
+export interface MessageRuleInput {
+  enabled: boolean;
+  keywords: string[];
+  name: string;
+  replyTemplate: string;
+}
+
+export type DirectMessageActionStatus =
+  | "approved"
+  | "blocked"
+  | "dispatched"
+  | "pending_approval"
+  | "target_verified"
+  | "unknown"
+  | "verification_failed"
+  | "verified";
+
+export interface DirectMessageAction {
+  approvalExpiresAt: IsoDateTime | null;
+  approvalId: null | string;
+  createdAt: IsoDateTime;
+  dispatchedAt: IsoDateTime | null;
+  draftId: string;
+  id: string;
+  leadId: string;
+  localDate: string;
+  lookupId: string;
+  messageRuleId: string;
+  messageRuleVersion: number;
+  messageSha256: string;
+  messageText: string;
+  status: DirectMessageActionStatus;
+  targetDouyinId: string;
+  targetFingerprint: string;
+  targetNickname: string;
+  targetProfileUrl: string;
+  updatedAt: IsoDateTime;
+  verification: null | Record<string, unknown>;
+}
+
+export interface DirectMessageActionResult {
+  action: DirectMessageAction;
+  auditEvents: AuditEvent[];
+}
+
+export interface DirectMessageAutomationPolicy {
+  circuitBreakerOpen: boolean;
+  circuitBreakerReason: null | string;
+  dailyCap: number;
+  eligibleForAutomatic: boolean;
+  enabledRuleIds: string[];
+  minimumVerifiedManualSends: number;
+  mode: "automatic" | "manual";
+  updatedAt: IsoDateTime;
+  verifiedManualSends: number;
+}
+
+export interface LiveLeadMessageRule {
+  id: string;
+  name: string;
+  version: number;
+}
+
+export interface LiveLead {
+  authorId: null | string;
+  authorLabel: null | string;
+  createdAt: IsoDateTime;
+  directMessageActions: DirectMessageAction[];
+  drafts: ReplyDraft[];
+  id: string;
+  intentLabels: string[];
+  intentScore: number;
+  liveEventId: string;
+  liveSessionId: string;
+  lookup: null | ProfileLookup;
+  matchedKeywords: string[];
+  messageRule: LiveLeadMessageRule;
+  observedAt: IsoDateTime;
+  rationale: string;
+  status: Lead["status"];
+  text: null | string;
+  updatedAt: IsoDateTime;
 }

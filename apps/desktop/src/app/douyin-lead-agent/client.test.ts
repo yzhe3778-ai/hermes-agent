@@ -68,8 +68,32 @@ describe('DesktopDouyinLeadClient', () => {
     await client.reviseDraft('draft/a?', { text: '新的待审核版本' })
     await client.prepareReplyAction('draft/a?')
     await client.createLiveSession({ keywords: ['报价'], roomUrl: 'https://live.douyin.com/123' })
+    await client.listLiveSessions({ limit: 20 })
+    await client.createMessageRule({
+      enabled: true,
+      keywords: ['报价'],
+      name: '报价咨询',
+      replyTemplate: '你好，可以给你介绍方案。'
+    })
+    await client.updateMessageRule('rule/a?', {
+      enabled: false,
+      keywords: ['报价'],
+      name: '报价咨询',
+      replyTemplate: '你好，可以给你介绍方案。'
+    })
+    await client.listMessageRules()
+    await client.listLiveLeads({ limit: 80 })
+    await client.getLiveLead('lead/a?')
+    await client.ensureLiveLeadDraft('lead/a?')
+    await client.prepareDirectMessageAction('lead/a?')
+    await client.approveDirectMessageAction('dm/a?', { expiresInSeconds: 300 })
+    await client.getDirectMessageAction('dm/a?')
+    await client.listDirectMessageActions({ limit: 40 })
+    await client.getDirectMessageAutomationPolicy()
+    await client.enqueueLeadProfileLookup('lead/a?')
     await client.enqueueProfileLookup({ nickname: '需要报价', roomUrl: 'https://live.douyin.com/123' })
     await client.listProfileLookups({ limit: 25 })
+    await client.retryProfileLookup('lookup/a?')
     await client.stopLiveSession('live/a?')
     await client.listLiveEvents('live/a?', { cursor: 'event cursor', eventType: 'comment', limit: 50 })
     await client.listReplyActions({ cursor: 'reply cursor', limit: 30, status: 'pending_approval' })
@@ -78,7 +102,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.executeReplyAction('action/a?')
     await client.verifyReplyAction('action/a?')
 
-    expect(api).toHaveBeenCalledTimes(41)
+    expect(api).toHaveBeenCalledTimes(55)
     const requests = api.mock.calls.map(([request]) => request)
 
     for (const request of requests) {
@@ -174,6 +198,45 @@ describe('DesktopDouyinLeadClient', () => {
       '/api/plugins/douyin-lead/live-sessions/live%2Fa%3F/events?cursor=event+cursor&eventType=comment&limit=50&operatorSessionId=desktop-session-1'
     )
     expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/live-sessions?limit=20',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      body: {
+        enabled: true,
+        keywords: ['报价'],
+        name: '报价咨询',
+        replyTemplate: '你好，可以给你介绍方案。'
+      },
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/message-rules',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/live-leads?limit=80',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/live-leads/lead%2Fa%3F/direct-message-actions',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      body: { expiresInSeconds: 300 },
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/direct-message-actions/dm%2Fa%3F/approve',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/direct-message-automation-policy',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/leads/lead%2Fa%3F/profile-lookup',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
       body: { nickname: '需要报价', roomUrl: 'https://live.douyin.com/123' },
       method: 'POST',
       path: '/api/plugins/douyin-lead/profile-lookups',
@@ -181,6 +244,11 @@ describe('DesktopDouyinLeadClient', () => {
     })
     expect(requests).toContainEqual({
       path: '/api/plugins/douyin-lead/profile-lookups?limit=25',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/profile-lookups/lookup%2Fa%3F/retry',
       profile: 'douyin-lead-agent'
     })
     expect(requests).toContainEqual({

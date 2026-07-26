@@ -1,20 +1,33 @@
-import type { DouyinLeadClient, ProfileLookup } from '@hermes/shared'
+import type { DirectMessageAction, DouyinLeadClient, LiveLead, MessageRuleInput } from '@hermes/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Codicon } from '@/components/ui/codicon'
 import { cn } from '@/lib/utils'
 
-import { DmSender, type DmTarget } from './dm-sender'
-import { KnowledgeBase, type KnowledgeRule } from './knowledge-base'
-import { type LeadIdEntry, LeadIdList } from './lead-id-list'
+import { DmSender } from './dm-sender'
+import { KnowledgeBase } from './knowledge-base'
+import { LeadIdList } from './lead-id-list'
 import { LiveRoomMonitor } from './live-room-monitor'
 
 export type LeadGenFlowClient = Pick<
   DouyinLeadClient,
-  'createLiveSession' | 'enqueueProfileLookup' | 'listLiveEvents' | 'listProfileLookups' | 'stopLiveSession'
+  | 'approveDirectMessageAction'
+  | 'createLiveSession'
+  | 'createMessageRule'
+  | 'ensureLiveLeadDraft'
+  | 'getDirectMessageAutomationPolicy'
+  | 'listLiveEvents'
+  | 'listLiveLeads'
+  | 'listLiveSessions'
+  | 'listMessageRules'
+  | 'prepareDirectMessageAction'
+  | 'retryProfileLookup'
+  | 'reviseDraft'
+  | 'stopLiveSession'
+  | 'updateMessageRule'
 >
-
-const KNOWLEDGE_STORAGE_KEY = 'douyin-lead:knowledge-rules:v1'
 
 interface LeadGenFlowProps {
   className?: string
@@ -23,169 +36,208 @@ interface LeadGenFlowProps {
   onLaunchAgent: (request: {
     cwd: string
     presentation?: 'current' | 'window'
+    preserveWorkspace?: boolean
     profileId: string
     prompt: string
   }) => Promise<boolean>
-  onOpenOperatorBrowser?: () => void
 }
 
-function restoreKnowledgeRules(): KnowledgeRule[] {
-  if (typeof localStorage === 'undefined') {return []}
+const PROFILE_ID = 'douyin-lead-agent'
 
-  try {
-    const parsed = JSON.parse(localStorage.getItem(KNOWLEDGE_STORAGE_KEY) || '[]')
+const OPERATOR_BROWSER_PROMPT =
+  '请打开 Hermes 内置浏览器访问 https://www.douyin.com/，仅用于我手动扫码登录和检查登录状态。不要采集，不要点击发布、发送、关注、点赞或其他外部写操作，打开后等待我确认。'
 
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
+function needsFastRefresh(leads: LiveLead[]): boolean {
+  return leads.some(
+    lead =>
+      ['queued', 'resolving'].includes(lead.lookup?.status ?? '') ||
+      lead.directMessageActions.some(action => ['approved', 'target_verified', 'dispatched'].includes(action.status))
+  )
 }
 
-function mergeLookup(entry: LeadIdEntry, lookup: ProfileLookup): LeadIdEntry {
-  return {
-    ...entry,
-    douyinId: lookup.douyinId,
-    id: lookup.id,
-    nickname: lookup.nickname,
-    profileUrl: lookup.profileUrl,
-    sourceRoom: lookup.roomUrl,
-    status: lookup.status
-  }
-}
-
-export function LeadGenFlow({ className, client, cwd, onLaunchAgent, onOpenOperatorBrowser }: LeadGenFlowProps) {
+export function LeadGenFlow({ className, client, cwd, onLaunchAgent }: LeadGenFlowProps) {
   const queryClient = useQueryClient()
-  const [leadEntries, setLeadEntries] = useState<LeadIdEntry[]>([])
-  const [knowledgeRules, setKnowledgeRules] = useState<KnowledgeRule[]>(restoreKnowledgeRules)
-  const [dmTarget, setDmTarget] = useState<DmTarget | null>(null)
+  const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
-  const lookupsQuery = useQuery({
-    queryFn: () => client.listProfileLookups({ limit: 100 }),
-    queryKey: ['douyin-lead', 'profile-lookups'],
-    refetchInterval: query => (query.state.data?.items.some(item => item.status === 'queued') ? 2_000 : 10_000)
+  const rulesQuery = useQuery({
+    queryFn: () => client.listMessageRules(),
+    queryKey: ['douyin-lead', 'message-rules']
   })
 
-  useEffect(() => {
-    localStorage.setItem(KNOWLEDGE_STORAGE_KEY, JSON.stringify(knowledgeRules))
-  }, [knowledgeRules])
+  const leadsQuery = useQuery({
+    queryFn: () => client.listLiveLeads({ limit: 200 }),
+    queryKey: ['douyin-lead', 'live-leads'],
+    refetchInterval: query => (needsFastRefresh(query.state.data?.items ?? []) ? 2_000 : 10_000)
+  })
 
-  useEffect(() => {
-    if (!lookupsQuery.data) {return}
+  const automationPolicyQuery = useQuery({
+    queryFn: () => client.getDirectMessageAutomationPolicy(),
+    queryKey: ['douyin-lead', 'direct-message-automation-policy']
+  })
 
-    const lookups = new Map(lookupsQuery.data.items.map(item => [item.id, item]))
-    setLeadEntries(current =>
-      current.map(entry => {
-        const lookup = lookups.get(entry.id)
+  const rules = useMemo(() => rulesQuery.data?.items ?? [], [rulesQuery.data?.items])
+  const leads = leadsQuery.data?.items ?? []
+  const target = leads.find(lead => lead.id === selectedLeadId) ?? null
 
-        return lookup ? mergeLookup(entry, lookup) : entry
-      })
-    )
-  }, [lookupsQuery.data])
+  const qualificationKeywords = useMemo(
+    () => [...new Set(rules.filter(rule => rule.enabled).flatMap(rule => rule.keywords))],
+    [rules]
+  )
 
-  const handleSelectHighIntentLead = (lead: { nickname: string; comment: string; roomUrl: string }) => {
-    const entry: LeadIdEntry = {
-      addedAt: new Date().toISOString(),
-      comment: lead.comment,
-      douyinId: null,
-      id: `pending_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-      nickname: lead.nickname,
-      profileUrl: null,
-      sourceRoom: lead.roomUrl,
-      status: 'pending'
+  const refresh = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'live-leads'] }),
+      queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'message-rules'] })
+    ])
+  }
+
+  const createRule = async (input: MessageRuleInput) => {
+    await client.createMessageRule(input)
+    await refresh()
+  }
+
+  const updateRule = async (ruleId: string, input: MessageRuleInput) => {
+    await client.updateMessageRule(ruleId, input)
+    await refresh()
+  }
+
+  const launchLookup = async (lead: LiveLead) => {
+    if (!lead.lookup) {
+      throw new Error('该高价值用户缺少公开昵称，无法创建 ID 核对任务。')
     }
 
-    setLeadEntries(current =>
-      current.some(item => item.nickname === entry.nickname && item.comment === entry.comment)
-        ? current
-        : [...current, entry]
-    )
-  }
-
-  const handleLookupId = async (entry: LeadIdEntry) => {
-    const lookup = await client.enqueueProfileLookup({ nickname: entry.nickname, roomUrl: entry.sourceRoom })
-    setLeadEntries(current => current.map(item => (item.id === entry.id ? mergeLookup(item, lookup) : item)))
-    await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'profile-lookups'] })
-
-    const prompt = [
-      '请调用 skill_view 加载 douyin-native-profile-id-handoff，并处理唯一指定的公开资料核对任务。',
-      `lookup_id: ${lookup.id}`,
-      `nickname: ${lookup.nickname}`,
-      `room_url: ${lookup.roomUrl}`,
-      '使用隔离 Native Chrome / Chrome DevTools MCP 只读核对主页与可见抖音号，将结果写回该 lookup 记录。',
-      '遇到重名、登录墙、验证码或风控立即停止并记录 ambiguous/blocked；不要关注、点赞、私信或发送任何内容。'
-    ].join('\n')
-
     const launched = await onLaunchAgent({
       cwd,
       presentation: 'window',
-      profileId: 'douyin-lead-agent',
-      prompt
+      profileId: PROFILE_ID,
+      prompt: [
+        '请调用 skill_view 加载 douyin-native-profile-id-handoff，并处理唯一指定的公开资料核对任务。',
+        `lookup_id: ${lead.lookup.id}`,
+        '所有目标信息必须通过插件工具重新读取。只读核对公开主页和可见抖音号，写入结构化结果后停止。'
+      ].join('\n')
     })
 
-    if (!launched) {throw new Error('资料核对任务已入队，但未能打开核对 Agent。')}
+    if (!launched) {
+      throw new Error('ID 核对任务已保留，但未能打开核对 Agent。')
+    }
   }
 
-  const handleRemoveEntry = (id: string) => {
-    setLeadEntries(current => current.filter(entry => entry.id !== id))
+  const retryLookup = async (lead: LiveLead) => {
+    if (!lead.lookup) {
+      throw new Error('ID 核对任务不存在。')
+    }
 
-    if (dmTarget?.id === id) {setDmTarget(null)}
+    await client.retryProfileLookup(lead.lookup.id)
+    await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'live-leads'] })
+    const refreshed = (await client.listLiveLeads({ limit: 200 })).items.find(item => item.id === lead.id)
+    await launchLookup(refreshed ?? lead)
   }
 
-  const handleSendDm = (entry: LeadIdEntry) => {
-    if (!entry.douyinId || !entry.profileUrl) {return}
+  const selectDm = async (lead: LiveLead) => {
+    setError(null)
+    setSelectedLeadId(lead.id)
 
-    setDmTarget({
-      comment: entry.comment,
-      douyinId: entry.douyinId,
-      id: entry.id,
-      nickname: entry.nickname,
-      profileUrl: entry.profileUrl,
-      sourceRoom: entry.sourceRoom
-    })
+    if (lead.lookup?.status === 'verified' && lead.drafts.length === 0) {
+      try {
+        await client.ensureLiveLeadDraft(lead.id)
+        await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'live-leads'] })
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : '私信草稿生成失败。')
+      }
+    }
   }
 
-  const handleRequestDmApproval = async (target: DmTarget, message: string) => {
-    const prompt = [
-      '请调用 skill_view 加载 douyin-dm-lead-recommendation。',
-      `lookup_id: ${target.id}`,
-      `nickname: ${target.nickname}`,
-      `douyin_id: ${target.douyinId}`,
-      `profile_url: ${target.profileUrl}`,
-      `room_url: ${target.sourceRoom}`,
-      `待审核草稿: ${JSON.stringify(message)}`,
-      `知识库规则: ${JSON.stringify(knowledgeRules.filter(rule => rule.enabled))}`,
-      '先重新读取已验证 lookup，创建独立审批和幂等记录；本次只进入审批，不得发送。等待用户在独立会话明确批准后，才可由独立执行链路发送一次、回读验证并写审计。'
-    ].join('\n')
-
+  const launchDmAction = async (action: DirectMessageAction) => {
     const launched = await onLaunchAgent({
       cwd,
       presentation: 'window',
-      profileId: 'douyin-lead-agent',
-      prompt
+      profileId: PROFILE_ID,
+      prompt: [
+        '请调用 skill_view 加载 douyin-dm-lead-recommendation，并处理唯一指定的私信动作。',
+        `action_id: ${action.id}`,
+        '所有目标、草稿、审批和状态必须通过插件工具重新读取。若动作已越过发送边界，只做回读核验，绝不重发。'
+      ].join('\n')
     })
 
-    return launched ? { success: true } : { success: false, error: '未能打开独立审批会话。' }
+    if (!launched) {
+      throw new Error('批准记录已保存，但未能打开执行 Agent；可稍后点击“恢复 Agent 执行”。')
+    }
   }
+
+  const confirmDm = async (lead: LiveLead, message: string) => {
+    setError(null)
+    const draft = lead.drafts.find(item => !['rejected', 'superseded'].includes(item.status))
+
+    if (!draft) {
+      throw new Error('私信草稿不存在。')
+    }
+
+    if (message !== draft.text) {
+      await client.reviseDraft(draft.id, { text: message })
+    }
+
+    const prepared = await client.prepareDirectMessageAction(lead.id)
+
+    const approved = await client.approveDirectMessageAction(prepared.id, {
+      expiresInSeconds: 300
+    })
+
+    await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'live-leads'] })
+    await queryClient.invalidateQueries({
+      queryKey: ['douyin-lead', 'direct-message-automation-policy']
+    })
+    await launchDmAction(approved)
+  }
+
+  const loadingError = rulesQuery.error || leadsQuery.error
 
   return (
     <div className={cn('grid gap-5 lg:grid-cols-2', className)}>
       <div className="flex flex-col gap-5">
         <LiveRoomMonitor
           client={client}
-          onOpenOperatorBrowser={onOpenOperatorBrowser}
-          onSelectHighIntentLead={handleSelectHighIntentLead}
+          onOpenOperatorBrowser={() =>
+            void onLaunchAgent({
+              cwd,
+              presentation: 'current',
+              preserveWorkspace: true,
+              profileId: PROFILE_ID,
+              prompt: OPERATOR_BROWSER_PROMPT
+            })
+          }
+          qualificationKeywords={qualificationKeywords}
         />
         <LeadIdList
-          entries={leadEntries}
-          onLookupId={handleLookupId}
-          onRemoveEntry={handleRemoveEntry}
-          onSendDm={handleSendDm}
+          entries={leads}
+          onLaunchLookup={launchLookup}
+          onRetryLookup={retryLookup}
+          onSelectDm={lead => void selectDm(lead)}
         />
       </div>
 
       <div className="flex flex-col gap-5">
-        <KnowledgeBase onRulesChange={setKnowledgeRules} rules={knowledgeRules} />
-        <DmSender knowledgeRules={knowledgeRules} onSend={handleRequestDmApproval} target={dmTarget} />
+        <KnowledgeBase onCreate={createRule} onUpdate={updateRule} rules={rules} />
+        <DmSender
+          automationPolicy={automationPolicyQuery.data ?? null}
+          onConfirm={confirmDm}
+          onResume={launchDmAction}
+          target={target}
+        />
+        {(error || loadingError || automationPolicyQuery.error) && (
+          <Alert variant="destructive">
+            <Codicon name="error" />
+            <AlertTitle>获客流程数据未就绪</AlertTitle>
+            <AlertDescription>
+              {error ||
+                (loadingError instanceof Error
+                  ? loadingError.message
+                  : automationPolicyQuery.error instanceof Error
+                    ? automationPolicyQuery.error.message
+                    : '请稍后重试。')}
+            </AlertDescription>
+          </Alert>
+        )}
       </div>
     </div>
   )

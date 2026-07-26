@@ -21,6 +21,9 @@ import {
   type CursorPage,
   type CursorPagination,
   type DemandRadar,
+  type DirectMessageAction,
+  type DirectMessageActionResult,
+  type DirectMessageAutomationPolicy,
   DouyinLeadApiError,
   type DouyinLeadClient,
   type DouyinLeadConfig,
@@ -40,7 +43,10 @@ import {
   type ListLiveEventsInput,
   type ListReplyActionsInput,
   type LiveEventPage,
+  type LiveLead,
   type LiveSession,
+  type MessageRule,
+  type MessageRuleInput,
   type ProfileLookup,
   type ReplyAction,
   type ReplyActionResult,
@@ -429,12 +435,64 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
     })
   }
 
+  createMessageRule(input: MessageRuleInput): Promise<MessageRule> {
+    return this.request('/message-rules', 'POST', input)
+  }
+
+  updateMessageRule(ruleId: string, input: MessageRuleInput): Promise<MessageRule> {
+    return this.request(`/message-rules/${resourceId(ruleId)}`, 'PATCH', input)
+  }
+
+  listMessageRules(): Promise<CursorPage<MessageRule>> {
+    return this.request('/message-rules')
+  }
+
+  listLiveLeads(input: { limit?: number } = {}): Promise<CursorPage<LiveLead>> {
+    return this.request(withQuery('/live-leads', { limit: input.limit }))
+  }
+
+  getLiveLead(leadId: string): Promise<LiveLead> {
+    return this.request(`/live-leads/${resourceId(leadId)}`)
+  }
+
+  ensureLiveLeadDraft(leadId: string): Promise<ReplyDraft> {
+    return this.request(`/live-leads/${resourceId(leadId)}/drafts/ensure`, 'POST')
+  }
+
+  prepareDirectMessageAction(leadId: string): Promise<DirectMessageAction> {
+    return this.request(`/live-leads/${resourceId(leadId)}/direct-message-actions`, 'POST')
+  }
+
+  approveDirectMessageAction(actionId: string, input: RequestReplyApprovalInput): Promise<DirectMessageAction> {
+    return this.request(`/direct-message-actions/${resourceId(actionId)}/approve`, 'POST', input)
+  }
+
+  getDirectMessageAction(actionId: string): Promise<DirectMessageActionResult> {
+    return this.request(`/direct-message-actions/${resourceId(actionId)}`)
+  }
+
+  listDirectMessageActions(input: { limit?: number } = {}): Promise<CursorPage<DirectMessageAction>> {
+    return this.request(withQuery('/direct-message-actions', { limit: input.limit }))
+  }
+
+  getDirectMessageAutomationPolicy(): Promise<DirectMessageAutomationPolicy> {
+    return this.request('/direct-message-automation-policy')
+  }
+
   enqueueProfileLookup(input: EnqueueProfileLookupInput): Promise<ProfileLookup> {
     return this.request('/profile-lookups', 'POST', input)
   }
 
+  enqueueLeadProfileLookup(leadId: string): Promise<ProfileLookup> {
+    return this.request(`/leads/${resourceId(leadId)}/profile-lookup`, 'POST')
+  }
+
   listProfileLookups(input: { limit?: number } = {}): Promise<CursorPage<ProfileLookup>> {
     return this.request(withQuery('/profile-lookups', { limit: input.limit }))
+  }
+
+  retryProfileLookup(lookupId: string): Promise<ProfileLookup> {
+    return this.request(`/profile-lookups/${resourceId(lookupId)}/retry`, 'POST')
   }
 
   async stopLiveSession(liveSessionId: string): Promise<LiveSession> {
@@ -455,6 +513,10 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
         operatorSessionId: this.operatorSessionId()
       })
     )
+  }
+
+  listLiveSessions(input: { limit?: number } = {}): Promise<CursorPage<LiveSession>> {
+    return this.request(withQuery('/live-sessions', { limit: input.limit }))
   }
 
   listReplyActions(input: ListReplyActionsInput): Promise<CursorPage<ReplyAction>> {

@@ -22,6 +22,7 @@ export type TaskCenterClient = Pick<
   | 'analyzeJob'
   | 'cancelJob'
   | 'createJob'
+  | 'enqueueLeadProfileLookup'
   | 'exportJobResults'
   | 'getConfig'
   | 'getHealth'
@@ -215,6 +216,37 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
     }
   }
 
+  const startCommentProfileLookup = async (leadId: string) => {
+    const lookup = await client.enqueueLeadProfileLookup(leadId)
+    const profile = profileQuery.data ?? (await profileQuery.refetch()).data
+
+    if (!profile) {
+      throw new Error('Hermes 未能初始化抖音获客 Agent profile。')
+    }
+
+    const prompt = [
+      '请调用 skill_view 加载 douyin-native-profile-id-handoff，并处理唯一指定的公开资料核对任务。',
+      `lookup_id: ${lookup.id}`,
+      `lead_id: ${leadId}`,
+      `source_url: ${lookup.sourceUrl}`,
+      '先用 douyin_lead_get_profile_lookup 重新读取 lookup，再用 douyin_lead_get_lead 读取对应评论证据。',
+      '这是任务中心的公开视频评论线索；lookup 的 room_url/source_url 表示来源视频，不是直播间。',
+      '只读定位这条公开评论并进入对应公开主页，核对页面可见的抖音号后写回 lookup。',
+      '遇到评论找不到、重名、登录墙、验证码或风控，必须记录 ambiguous/not_found/blocked/failed 并停止；不要关注、点赞、私信或发送任何内容。'
+    ].join('\n')
+    const launched = await onLaunchAgent({
+      cwd,
+      presentation: 'window',
+      profileId: profile.profileId,
+      prompt
+    })
+
+    if (!launched) {
+      throw new Error('资料核对任务已入队，但未能打开核对 Agent。')
+    }
+    return lookup
+  }
+
   const queryError = profileQuery.error || healthQuery.error || configQuery.error || jobsQuery.error
   const serviceError = actionError?.message || (queryError ? resolveActionError(queryError).message : '')
   const collectorBrowserBusy = actionError?.code === 'COLLECTOR_BROWSER_BUSY'
@@ -388,7 +420,14 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
           )}
         </div>
 
-        {selectedJob && <CollectionResults client={client} job={selectedJob} onClose={() => setSelectedJobId(null)} />}
+        {selectedJob && (
+          <CollectionResults
+            client={client}
+            job={selectedJob}
+            onClose={() => setSelectedJobId(null)}
+            onStartProfileLookup={startCommentProfileLookup}
+          />
+        )}
       </div>
     </main>
   )

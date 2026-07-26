@@ -8,7 +8,8 @@ import type {
   ContentItemEvidence,
   CursorPage,
   CursorPagination,
-  Lead
+  Lead,
+  ProfileLookup
 } from '@hermes/shared'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
@@ -42,6 +43,7 @@ export interface CollectionResultsClient {
     kind: Kind,
     input: CursorPagination
   ): Promise<CursorPage<CollectionJobResultByKind[Kind]>>
+  enqueueLeadProfileLookup(leadId: string): Promise<ProfileLookup>
   updateLeadStatus(leadId: string, status: Lead['status']): Promise<Lead>
 }
 
@@ -50,6 +52,7 @@ interface CollectionResultsProps {
   client: CollectionResultsClient
   job: CollectionJob
   onClose: () => void
+  onStartProfileLookup: (leadId: string) => Promise<ProfileLookup>
 }
 
 export function downloadCollectionExport(result: CollectionJobExport): void {
@@ -144,10 +147,14 @@ function CommentRows({ items }: { items: CommentEvidence[] }) {
 
 function LeadRows({
   items,
+  lookupLoadingLeadId,
+  onLookup,
   onStatusChange,
   updatingLeadId
 }: {
   items: CollectionJobLeadResult[]
+  lookupLoadingLeadId: null | string
+  onLookup: (leadId: string) => void
   onStatusChange: (leadId: string, status: Lead['status']) => void
   updatingLeadId: null | string
 }) {
@@ -162,6 +169,9 @@ function LeadRows({
     <div className="divide-y divide-(--ui-stroke-tertiary)">
       {sorted.map(item => {
         const isHighIntent = item.lead.intentScore >= 70
+        const lookup = item.profileLookup
+        const lookupAllowed =
+          item.lead.status !== 'dismissed' && (isHighIntent || item.lead.status === 'qualified')
         return (
           <article
             className={cn(
@@ -200,6 +210,57 @@ function LeadRows({
                 确认高价值用户
               </label>
               {item.lead.status === 'qualified' && <Badge>已确认</Badge>}
+              {lookup?.status === 'verified' && lookup.douyinId ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge>抖音号 {lookup.douyinId}</Badge>
+                  {lookup.profileUrl && (
+                    <a
+                      className="text-(--ui-text-secondary) hover:underline"
+                      href={lookup.profileUrl}
+                      rel="noreferrer"
+                      target="_blank"
+                    >
+                      查看公开主页
+                    </a>
+                  )}
+                </div>
+              ) : lookup?.status === 'resolving' ? (
+                <Badge variant="warn">正在核对抖音号</Badge>
+              ) : lookup?.status === 'queued' ? (
+                <Button
+                  disabled={lookupLoadingLeadId === item.lead.id}
+                  onClick={() => onLookup(item.lead.id)}
+                  size="xs"
+                  variant="secondary"
+                >
+                  <Codicon
+                    name={lookupLoadingLeadId === item.lead.id ? 'loading' : 'search'}
+                    spinning={lookupLoadingLeadId === item.lead.id}
+                  />
+                  继续核对抖音号
+                </Button>
+              ) : lookup ? (
+                <Badge variant="warn">
+                  {lookup.status === 'ambiguous'
+                    ? '需要人工核对'
+                    : lookup.status === 'blocked'
+                      ? '核对受阻'
+                      : '未找到公开抖音号'}
+                </Badge>
+              ) : lookupAllowed ? (
+                <Button
+                  disabled={lookupLoadingLeadId === item.lead.id}
+                  onClick={() => onLookup(item.lead.id)}
+                  size="xs"
+                  variant="secondary"
+                >
+                  <Codicon
+                    name={lookupLoadingLeadId === item.lead.id ? 'loading' : 'search'}
+                    spinning={lookupLoadingLeadId === item.lead.id}
+                  />
+                  获取抖音号
+                </Button>
+              ) : null}
               {item.lead.status === 'dismissed' ? (
                 <Badge variant="warn">已排除</Badge>
               ) : (
@@ -220,7 +281,13 @@ function LeadRows({
   )
 }
 
-export function CollectionResults({ className, client, job, onClose }: CollectionResultsProps) {
+export function CollectionResults({
+  className,
+  client,
+  job,
+  onClose,
+  onStartProfileLookup
+}: CollectionResultsProps) {
   const [tab, setTab] = useState<ResultTab>('comments')
   const [analysisRequested, setAnalysisRequested] = useState(false)
   const [analysisRequestedAt, setAnalysisRequestedAt] = useState<string | null>(null)
@@ -234,13 +301,20 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
         ...(pageParam ? { cursor: pageParam } : {}),
         limit: 500
       }),
-    queryKey: ['douyin-lead', 'job-results', job.id, tab]
+    queryKey: ['douyin-lead', 'job-results', job.id, tab],
+    refetchInterval: tab === 'leads' ? 3_000 : false
   })
 
   const resultItems = resultQuery.data?.pages.flatMap(page => page.items) ?? []
   const reviewMutation = useMutation({
     mutationFn: ({ leadId, status }: { leadId: string; status: Lead['status'] }) =>
       client.updateLeadStatus(leadId, status),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'job-results', job.id, 'leads'] })
+    }
+  })
+  const lookupMutation = useMutation({
+    mutationFn: (leadId: string) => onStartProfileLookup(leadId),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'job-results', job.id, 'leads'] })
     }
@@ -263,11 +337,16 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
     refetchInterval: query => {
       const current = query.state.data
       const run = current?.latestAnalysisRun
-      if (!analysisRequested || !run) return 2_000
+
+      if (!analysisRequested || !run) {
+        return 2_000
+      }
+
       // 终态停止轮询
       if (run.status === 'completed' || run.status === 'partial' || run.status === 'failed' || run.status === 'cancelled') {
         return false
       }
+
       return 2_000
     }
   })
@@ -385,8 +464,15 @@ export function CollectionResults({ className, client, job, onClose }: Collectio
                   高价值用户状态保存失败，请重试。
                 </div>
               )}
+              {lookupMutation.error && (
+                <div className="border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-xs text-destructive">
+                  抖音号核对任务启动失败，请重试。
+                </div>
+              )}
               <LeadRows
                 items={resultItems as CollectionJobLeadResult[]}
+                lookupLoadingLeadId={lookupMutation.isPending ? (lookupMutation.variables ?? null) : null}
+                onLookup={leadId => lookupMutation.mutate(leadId)}
                 onStatusChange={(leadId, status) => reviewMutation.mutate({ leadId, status })}
                 updatingLeadId={reviewMutation.isPending ? (reviewMutation.variables?.leadId ?? null) : null}
               />

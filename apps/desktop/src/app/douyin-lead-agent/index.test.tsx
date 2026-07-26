@@ -54,9 +54,20 @@ const requestReplyApproval = vi.fn()
 const executeReplyAction = vi.fn()
 const verifyReplyAction = vi.fn()
 const createLiveSession = vi.fn()
+const createMessageRule = vi.fn()
+const updateMessageRule = vi.fn()
+const listMessageRules = vi.fn()
+const listLiveLeads = vi.fn()
+const ensureLiveLeadDraft = vi.fn()
+const retryProfileLookup = vi.fn()
+const prepareDirectMessageAction = vi.fn()
+const approveDirectMessageAction = vi.fn()
+const getDirectMessageAutomationPolicy = vi.fn()
+const enqueueLeadProfileLookup = vi.fn()
 const enqueueProfileLookup = vi.fn()
 const listProfileLookups = vi.fn()
 const listLiveEvents = vi.fn()
+const listLiveSessions = vi.fn()
 const stopLiveSession = vi.fn()
 const listBenchmarkAccounts = vi.fn()
 const createBenchmarkAccount = vi.fn()
@@ -247,6 +258,16 @@ function renderView() {
     cancelJob,
     createJob,
     createLiveSession,
+    createMessageRule,
+    updateMessageRule,
+    listMessageRules,
+    listLiveLeads,
+    ensureLiveLeadDraft,
+    retryProfileLookup,
+    prepareDirectMessageAction,
+    approveDirectMessageAction,
+    getDirectMessageAutomationPolicy,
+    enqueueLeadProfileLookup,
     enqueueProfileLookup,
     executeReplyAction,
     getCollectorService,
@@ -261,6 +282,7 @@ function renderView() {
     listLeads,
     updateLeadStatus,
     listLiveEvents,
+    listLiveSessions,
     listProfileLookups,
     listReplyActions,
     openCollectorLogin,
@@ -357,6 +379,25 @@ beforeEach(() => {
   })
   listJobs.mockResolvedValue({ items: [], nextCursor: null })
   listJobResults.mockResolvedValue({ items: [], nextCursor: null })
+  enqueueLeadProfileLookup.mockResolvedValue({
+    attemptCount: 0,
+    claimedAt: null,
+    createdAt: '2026-07-18T08:02:00Z',
+    douyinId: null,
+    failureCode: null,
+    failureMessage: null,
+    id: 'profile-lookup-1',
+    leadId: 'lead-1',
+    liveEventId: null,
+    nickname: '准备装修的小林',
+    profileUrl: null,
+    resolvedAt: null,
+    roomUrl: 'https://www.douyin.com/video/7420001',
+    source: 'task-center-comment',
+    sourceUrl: 'https://www.douyin.com/video/7420001',
+    status: 'queued',
+    updatedAt: '2026-07-18T08:02:00Z'
+  })
   exportJobResults.mockResolvedValue({
     base64: 'UEsDBAoAAAAA',
     filename: '抖音采集-测试.xlsx',
@@ -377,7 +418,27 @@ beforeEach(() => {
   executeReplyAction.mockRejectedValue(new Error('not configured in workspace test'))
   verifyReplyAction.mockRejectedValue(new Error('not configured in workspace test'))
   createLiveSession.mockRejectedValue(new Error('not configured in workspace test'))
+  createMessageRule.mockRejectedValue(new Error('not configured in workspace test'))
+  updateMessageRule.mockRejectedValue(new Error('not configured in workspace test'))
+  listMessageRules.mockResolvedValue({ items: [], nextCursor: null })
+  listLiveLeads.mockResolvedValue({ items: [], nextCursor: null })
+  ensureLiveLeadDraft.mockRejectedValue(new Error('not configured in workspace test'))
+  retryProfileLookup.mockRejectedValue(new Error('not configured in workspace test'))
+  prepareDirectMessageAction.mockRejectedValue(new Error('not configured in workspace test'))
+  approveDirectMessageAction.mockRejectedValue(new Error('not configured in workspace test'))
+  getDirectMessageAutomationPolicy.mockResolvedValue({
+    circuitBreakerOpen: false,
+    circuitBreakerReason: null,
+    dailyCap: 10,
+    eligibleForAutomatic: false,
+    enabledRuleIds: [],
+    minimumVerifiedManualSends: 10,
+    mode: 'manual',
+    updatedAt: '2026-07-26T00:00:00Z',
+    verifiedManualSends: 0
+  })
   listLiveEvents.mockRejectedValue(new Error('not configured in workspace test'))
+  listLiveSessions.mockResolvedValue({ items: [], nextCursor: null })
   stopLiveSession.mockRejectedValue(new Error('not configured in workspace test'))
   ensureProfile.mockResolvedValue({ created: true, profileId: 'douyin-lead-agent' })
   onLaunchAgent.mockResolvedValue(true)
@@ -832,7 +893,8 @@ describe('DouyinLeadAgentView', () => {
 
     const candidate = {
       ...leadDetail,
-      lead: { ...leadDetail.lead, status: 'candidate' as const }
+      lead: { ...leadDetail.lead, status: 'candidate' as const },
+      profileLookup: null
     }
 
     listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
@@ -859,6 +921,46 @@ describe('DouyinLeadAgentView', () => {
     })
   })
 
+  it('starts a public Douyin ID lookup for a high-intent task-center comment', async () => {
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      counts: { ...createdJob.counts, commentsAccepted: 1, leadsCreated: 1 },
+      id: 'job-completed',
+      status: 'completed'
+    }
+
+    const candidate = {
+      evidence: leadDetail.evidence,
+      lead: { ...leadDetail.lead, status: 'candidate' as const },
+      profileLookup: null
+    }
+
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+    listJobResults.mockImplementation(async (_jobId, kind) => ({
+      items: kind === 'leads' ? [candidate] : [leadDetail.evidence],
+      nextCursor: null
+    }))
+    onLaunchAgent.mockResolvedValue(true)
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
+    fireEvent.click(screen.getByRole('button', { name: '需求线索 1' }))
+    fireEvent.click(await screen.findByRole('button', { name: '获取抖音号' }))
+
+    await waitFor(() => expect(enqueueLeadProfileLookup).toHaveBeenCalledWith('lead-1'))
+    await waitFor(() =>
+      expect(onLaunchAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cwd: '/workspaces/hermes',
+          presentation: 'window',
+          profileId: 'douyin-lead-agent',
+          prompt: expect.stringContaining('lookup_id: profile-lookup-1')
+        })
+      )
+    )
+  })
+
   it('lets the operator explicitly dismiss an AI-scored comment', async () => {
     const completedJob: CollectionJob = {
       ...createdJob,
@@ -869,7 +971,8 @@ describe('DouyinLeadAgentView', () => {
 
     const candidate = {
       ...leadDetail,
-      lead: { ...leadDetail.lead, status: 'candidate' as const }
+      lead: { ...leadDetail.lead, status: 'candidate' as const },
+      profileLookup: null
     }
 
     listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })

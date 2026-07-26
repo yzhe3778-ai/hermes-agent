@@ -14,7 +14,7 @@ import { type DouyinLeadErrorState, douyinLeadErrorState } from './client'
 
 export type LiveRoomMonitorClient = Pick<
   DouyinLeadClient,
-  'createLiveSession' | 'listLiveEvents' | 'stopLiveSession'
+  'createLiveSession' | 'listLiveEvents' | 'listLiveSessions' | 'stopLiveSession'
 >
 
 interface LiveRoomMonitorProps {
@@ -22,24 +22,10 @@ interface LiveRoomMonitorProps {
   client: LiveRoomMonitorClient
   onMonitorError?: () => void
   onOpenOperatorBrowser?: () => void
-  onSelectHighIntentLead?: (lead: { nickname: string; comment: string; roomUrl: string }) => void
+  qualificationKeywords: string[]
 }
 
 const DOUYIN_LIVE_ROOM = /^https:\/\/live\.douyin\.com\/[0-9]{1,32}\/?$/
-
-function normalizedKeywords(value: string): string[] {
-  const unique = new Map<string, string>()
-
-  for (const item of value.split(/[\n,，]/)) {
-    const keyword = item.trim().replace(/\s+/g, ' ')
-
-    if (keyword) {
-      unique.set(keyword.toLocaleLowerCase('zh-CN'), keyword)
-    }
-  }
-
-  return [...unique.values()]
-}
 
 function connectionLabel(session: LiveSession | null): string {
   if (!session) {
@@ -100,15 +86,19 @@ export function LiveRoomMonitor({
   client,
   onMonitorError,
   onOpenOperatorBrowser,
-  onSelectHighIntentLead
+  qualificationKeywords
 }: LiveRoomMonitorProps) {
   const [roomUrl, setRoomUrl] = useState('')
-  const [keywordsText, setKeywordsText] = useState('')
   const [session, setSession] = useState<LiveSession | null>(null)
   const [events, setEvents] = useState<LiveEvent[]>([])
   const [cursor, setCursor] = useState<string | undefined>()
   const [validationError, setValidationError] = useState<DouyinLeadErrorState | null>(null)
-  const [selectedLeads, setSelectedLeads] = useState<Set<string>>(new Set())
+
+  const sessionsQuery = useQuery({
+    queryFn: () => client.listLiveSessions({ limit: 20 }),
+    queryKey: ['douyin-lead', 'live-sessions'],
+    retry: false
+  })
 
   const eventsQuery = useQuery({
     enabled: session?.status === 'watching',
@@ -121,6 +111,19 @@ export function LiveRoomMonitor({
     refetchInterval: 2_000,
     retry: false
   })
+
+  useEffect(() => {
+    if (session || !sessionsQuery.data) {
+      return
+    }
+
+    const active = sessionsQuery.data.items.find(item => item.status === 'watching')
+
+    if (active) {
+      setRoomUrl(active.roomUrl)
+      setSession(active)
+    }
+  }, [session, sessionsQuery.data])
 
   useEffect(() => {
     if (!eventsQuery.data) {
@@ -146,7 +149,7 @@ export function LiveRoomMonitor({
       }
 
       return client.createLiveSession({
-        keywords: normalizedKeywords(keywordsText),
+        keywords: qualificationKeywords,
         roomUrl: normalized
       })
     },
@@ -172,22 +175,6 @@ export function LiveRoomMonitor({
     }
   })
 
-  const handleToggleLead = (event: LiveEvent) => {
-    const key = event.id
-    const newSelected = new Set(selectedLeads)
-
-    if (newSelected.has(key)) {
-      newSelected.delete(key)
-    } else {
-      newSelected.add(key)
-      const nickname = extractNickname(event)
-      const comment = extractComment(event)
-      onSelectHighIntentLead?.({ nickname, comment, roomUrl: session?.roomUrl || roomUrl })
-    }
-
-    setSelectedLeads(newSelected)
-  }
-
   const watching = session?.status === 'watching'
   const stopped = session?.status === 'stopped' || session?.status === 'failed'
 
@@ -198,9 +185,7 @@ export function LiveRoomMonitor({
           <Codicon className="text-(--ui-text-tertiary)" name="broadcast" />
           直播间监控
         </h2>
-        <p className="mt-1 text-xs text-(--ui-text-tertiary)">
-          输入对标直播间 URL，实时监控评论并筛选高意向用户。
-        </p>
+        <p className="mt-1 text-xs text-(--ui-text-tertiary)">输入对标直播间 URL，实时监控评论并筛选高意向用户。</p>
 
         <div className="mt-4 grid gap-3">
           <div className="grid gap-1.5">
@@ -217,16 +202,18 @@ export function LiveRoomMonitor({
           </div>
 
           <div className="grid gap-1.5">
-            <label className="text-xs font-medium text-(--ui-text-secondary)" htmlFor="keywords">
-              监控关键词（可选，用逗号或换行分隔）
-            </label>
-            <Input
-              disabled={watching}
-              id="keywords"
-              onChange={event => setKeywordsText(event.target.value)}
-              placeholder="价格, 怎么买, 优惠, 尺码"
-              value={keywordsText}
-            />
+            <span className="text-xs font-medium text-(--ui-text-secondary)">当前启用的高价值关键词</span>
+            <div className="flex min-h-8 flex-wrap items-center gap-1 rounded-md border border-(--ui-stroke-tertiary) px-2 py-1.5">
+              {qualificationKeywords.length > 0 ? (
+                qualificationKeywords.map(keyword => (
+                  <Badge key={keyword} variant="muted">
+                    {keyword}
+                  </Badge>
+                ))
+              ) : (
+                <span className="text-xs text-(--ui-text-tertiary)">请先在右侧添加并启用消息规则</span>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
@@ -236,7 +223,10 @@ export function LiveRoomMonitor({
                 onClick={() => createSessionMutation.mutate()}
                 size="sm"
               >
-                <Codicon name={createSessionMutation.isPending ? 'loading' : 'play'} spinning={createSessionMutation.isPending} />
+                <Codicon
+                  name={createSessionMutation.isPending ? 'loading' : 'play'}
+                  spinning={createSessionMutation.isPending}
+                />
                 {createSessionMutation.isPending ? '连接中…' : '开始监控'}
               </Button>
             ) : (
@@ -246,16 +236,15 @@ export function LiveRoomMonitor({
                 size="sm"
                 variant="destructive"
               >
-                <Codicon name={stopSessionMutation.isPending ? 'loading' : 'stop'} spinning={stopSessionMutation.isPending} />
+                <Codicon
+                  name={stopSessionMutation.isPending ? 'loading' : 'stop'}
+                  spinning={stopSessionMutation.isPending}
+                />
                 停止监控
               </Button>
             )}
 
-            {session && (
-              <Badge variant={connectionVariant(session)}>
-                {connectionLabel(session)}
-              </Badge>
-            )}
+            {session && <Badge variant={connectionVariant(session)}>{connectionLabel(session)}</Badge>}
 
             {onOpenOperatorBrowser && (
               <Button onClick={onOpenOperatorBrowser} size="sm" variant="secondary">
@@ -282,9 +271,7 @@ export function LiveRoomMonitor({
               <Codicon className="text-(--ui-text-tertiary)" name="comment" />
               实时评论
             </h3>
-            <p className="mt-1 text-xs text-(--ui-text-tertiary)">
-              点击评论标记为高意向，将自动记录到右侧列表。
-            </p>
+            <p className="mt-1 text-xs text-(--ui-text-tertiary)">命中启用规则的评论会由后端自动建档，无需手动点击。</p>
           </div>
           <span className="text-xs text-(--ui-text-tertiary)">{commentEvents.length} 条</span>
         </div>
@@ -309,17 +296,11 @@ export function LiveRoomMonitor({
             {commentEvents.map(event => {
               const nickname = extractNickname(event)
               const comment = extractComment(event)
-              const selected = selectedLeads.has(event.id)
 
               return (
-                <button
-                  className={cn(
-                    'flex w-full flex-col gap-1 border-b border-(--ui-stroke-tertiary) px-4 py-3 text-left transition-colors last:border-b-0 hover:bg-(--ui-control-hover-background)',
-                    selected && 'bg-(--ui-control-active-background)'
-                  )}
+                <div
+                  className="flex w-full flex-col gap-1 border-b border-(--ui-stroke-tertiary) px-4 py-3 text-left last:border-b-0"
                   key={event.id}
-                  onClick={() => handleToggleLead(event)}
-                  type="button"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-(--ui-text-primary)">{nickname}</span>
@@ -328,12 +309,12 @@ export function LiveRoomMonitor({
                     </span>
                   </div>
                   <p className="text-xs leading-5 text-(--ui-text-secondary)">{comment}</p>
-                  {selected && (
+                  {event.matchedKeywords.length > 0 && (
                     <Badge className="mt-1 w-fit" variant="default">
-                      已标记为高意向
+                      命中关键词，已自动建档
                     </Badge>
                   )}
-                </button>
+                </div>
               )
             })}
           </div>
