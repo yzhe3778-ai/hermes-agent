@@ -130,6 +130,9 @@ def test_comment_contract_accepts_only_explicit_source_identity_fields() -> None
             "like_count": "23",
             "uid": "unreviewed-raw-uid",
             "sec_uid": "unreviewed-raw-sec-uid",
+            "short_user_id": "unreviewed-short-user-id",
+            "unique_id": "unreviewed-unique-id",
+            "phone": "13800000000",
         }
     )
 
@@ -142,3 +145,6 @@ def test_comment_contract_accepts_only_explicit_source_identity_fields() -> None
     serialized = repr(record)
     assert "unreviewed-raw-uid" not in serialized
     assert "unreviewed-raw-sec-uid" not in serialized
+    assert "unreviewed-short-user-id" not in serialized
+    assert "unreviewed-unique-id" not in serialized
+    assert "13800000000" not in serialized

@@ -126,11 +126,28 @@ class RawCreator:
 
 RawRecord = RawContentItem | RawComment | RawCreator
 
+_PRIVATE_METADATA_KEYS = frozenset(
+    {
+        "avatar",
+        "email",
+        "gender",
+        "ip_location",
+        "mobile",
+        "phone",
+        "sec_uid",
+        "short_user_id",
+        "signature",
+        "uid",
+        "unique_id",
+        "user_id",
+    }
+)
+
 
 def _bounded_metadata(raw: Mapping[str, Any], known: set[str]) -> dict[str, Any]:
     metadata: dict[str, Any] = {}
     for key in sorted(raw):
-        if key in known or len(metadata) >= 32:
+        if key in known or key in _PRIVATE_METADATA_KEYS or len(metadata) >= 32:
             continue
         value = raw[key]
         if value is None or isinstance(value, (bool, int, float, str)):
@@ -193,9 +210,6 @@ def raw_record_from_mapping(raw: Mapping[str, Any]) -> RawRecord:
             "visible_douyin_id",
             "profile_url",
             "like_count",
-            # Never retain unreviewed raw identifiers in bounded metadata.
-            "uid",
-            "sec_uid",
         }
         platform_comment_id = str(raw.get("comment_id") or "").strip()
         platform_item_id = str(raw.get("aweme_id") or "").strip()
