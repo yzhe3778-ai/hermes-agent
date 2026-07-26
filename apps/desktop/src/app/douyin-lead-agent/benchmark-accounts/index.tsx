@@ -1,8 +1,4 @@
-import type {
-  BenchmarkAccount,
-  BenchmarkAccountDetail,
-  DouyinLeadClient
-} from '@hermes/shared'
+import type { BenchmarkAccount, BenchmarkAccountDetail, DouyinLeadClient } from '@hermes/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 
@@ -50,6 +46,17 @@ function statusLabel(status: string): string {
     default:
       return status
   }
+}
+
+function numericCoverage(coverage: Record<string, unknown>, key: string): number | null {
+  const value = coverage[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function formatDataTime(value: null | string | undefined): string {
+  if (!value) return '未知'
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString('zh-CN', { hour12: false })
 }
 
 export function BenchmarkAccountsPage({ className, client }: BenchmarkAccountsPageProps) {
@@ -114,6 +121,14 @@ export function BenchmarkAccountsPage({ className, client }: BenchmarkAccountsPa
   const detail: BenchmarkAccountDetail | null = detailQuery.data ?? null
   const snapshot = detail?.latestSnapshot ?? null
   const summary = detail?.summaryDraft ?? null
+  const coverage = snapshot?.coverage ?? {}
+  const worksLimit = numericCoverage(coverage, 'worksLimit')
+  const commentsPerWork = numericCoverage(coverage, 'commentsPerWork')
+  const commentCapacity =
+    numericCoverage(coverage, 'commentCapacity') ??
+    (snapshot && commentsPerWork !== null ? snapshot.worksCollected * commentsPerWork : null)
+  const completenessRate = numericCoverage(coverage, 'completenessRate')
+  const missingFieldCount = numericCoverage(coverage, 'missingFieldCount')
 
   return (
     <main className={cn('min-h-0 flex-1 overflow-y-auto', className)}>
@@ -153,10 +168,7 @@ export function BenchmarkAccountsPage({ className, client }: BenchmarkAccountsPa
               placeholder="公开昵称（可选）"
               value={displayName}
             />
-            <Button
-              disabled={!profileUrl.trim() || createMutation.isPending}
-              onClick={() => createMutation.mutate()}
-            >
+            <Button disabled={!profileUrl.trim() || createMutation.isPending} onClick={() => createMutation.mutate()}>
               {createMutation.isPending ? '添加中…' : '添加账号'}
             </Button>
           </div>
@@ -294,15 +306,28 @@ export function BenchmarkAccountsPage({ className, client }: BenchmarkAccountsPa
                       </div>
                       <div className="flex justify-between gap-3">
                         <dt className="text-(--ui-text-tertiary)">数据时间</dt>
-                        <dd>{snapshot?.dataAsOf || '未知'}</dd>
+                        <dd>{formatDataTime(snapshot?.dataAsOf)}</dd>
                       </div>
                       <div className="flex justify-between gap-3">
                         <dt className="text-(--ui-text-tertiary)">已采集作品</dt>
-                        <dd>{snapshot ? snapshot.worksCollected : 0}</dd>
+                        <dd>
+                          {snapshot ? snapshot.worksCollected : 0}
+                          {worksLimit === null ? '' : ` / 上限 ${worksLimit}`}
+                        </dd>
                       </div>
                       <div className="flex justify-between gap-3">
                         <dt className="text-(--ui-text-tertiary)">已采集评论</dt>
-                        <dd>{snapshot ? snapshot.commentsCollected : 0}</dd>
+                        <dd>
+                          {snapshot ? snapshot.commentsCollected : 0}
+                          {commentCapacity === null ? '' : ` / 上限 ${commentCapacity}`}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-(--ui-text-tertiary)">数据完整度</dt>
+                        <dd>
+                          {completenessRate === null ? '未计算' : `${Math.round(completenessRate * 100)}%`}
+                          {missingFieldCount ? ` · 缺 ${missingFieldCount} 项` : ''}
+                        </dd>
                       </div>
                       <div className="flex justify-between gap-3">
                         <dt className="text-(--ui-text-tertiary)">能力码</dt>
