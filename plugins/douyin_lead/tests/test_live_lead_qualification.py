@@ -1,0 +1,154 @@
+from pathlib import Path
+
+from plugins.douyin_lead.domain.live_lead_qualification import (
+    LiveLeadQualificationService,
+    MessageRuleService,
+    normalize_match_text,
+)
+from plugins.douyin_lead.storage.database import DouyinLeadDatabase
+from plugins.douyin_lead.storage.repositories import LiveEventRepository
+
+
+def _database(tmp_path: Path) -> DouyinLeadDatabase:
+    database = DouyinLeadDatabase(tmp_path / "douyin_lead.db")
+    database.initialize()
+    return database
+
+
+def test_match_normalization_uses_nfkc_casefold_and_collapsed_whitespace() -> None:
+    assert normalize_match_text("  ＡI   报价\n") == "ai 报价"
+
+
+def test_enabled_rule_qualifies_once_and_enqueues_one_lookup(
+    tmp_path: Path,
+) -> None:
+    database = _database(tmp_path)
+    rule = MessageRuleService(database).create(
+        workspace_id="local-default",
+        name="AI 报价",
+        keywords=["ＡＩ   报价"],
+        reply_template="您好，可以给您介绍方案。",
+    )
+    events = LiveEventRepository(database)
+    session = events.create_session(
+        workspace_id="local-default",
+        room_url="https://live.douyin.com/123",
+        browser_partition="persist:hermes-browser-douyin-operator",
+    )
+    event, _ = events.append(
+        workspace_id="local-default",
+        live_session_id=session.id,
+        event_type="comment",
+        event_key="room:123:event:qualified",
+        payload={
+            "author_label": "测试用户",
+            "text": "想了解 ai    报价",
+        },
+    )
+    service = LiveLeadQualificationService(database)
+
+    first = service.qualify(
+        workspace_id="local-default",
+        room_url=session.room_url,
+        event=event,
+    )
+    replay = service.qualify(
+        workspace_id="local-default",
+        room_url=session.room_url,
+        event=event,
+    )
+
+    assert first is not None
+    assert first.created is True
+    assert first.lead.status == "qualified"
+    assert first.match.message_rule_id == rule.id
+    assert first.match.matched_keywords == ["ai 报价"]
+    assert first.lookup is not None
+    assert first.lookup.status == "queued"
+    assert replay is not None
+    assert replay.created is False
+    assert replay.lead.id == first.lead.id
+    assert replay.lookup is not None
+    assert replay.lookup.id == first.lookup.id
+    with database.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM leads").fetchone()[0] == 1
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM native_profile_lookups"
+            ).fetchone()[0]
+            == 1
+        )
+        assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 1
+
+
+def test_disabled_rule_does_not_qualify(tmp_path: Path) -> None:
+    database = _database(tmp_path)
+    MessageRuleService(database).create(
+        workspace_id="local-default",
+        name="停用规则",
+        keywords=["报价"],
+        reply_template="您好。",
+        enabled=False,
+    )
+    events = LiveEventRepository(database)
+    session = events.create_session(
+        workspace_id="local-default",
+        room_url="https://live.douyin.com/123",
+        browser_partition="persist:hermes-browser-douyin-operator",
+    )
+    event, _ = events.append(
+        workspace_id="local-default",
+        live_session_id=session.id,
+        event_type="comment",
+        event_key="room:123:event:disabled",
+        payload={"author_label": "测试用户", "text": "请问报价"},
+    )
+
+    result = LiveLeadQualificationService(database).qualify(
+        workspace_id="local-default",
+        room_url=session.room_url,
+        event=event,
+    )
+
+    assert result is None
+
+
+def test_rule_snapshot_does_not_change_after_rule_edit(tmp_path: Path) -> None:
+    database = _database(tmp_path)
+    rules = MessageRuleService(database)
+    rule = rules.create(
+        workspace_id="local-default",
+        name="价格",
+        keywords=["价格"],
+        reply_template="第一版",
+    )
+    events = LiveEventRepository(database)
+    session = events.create_session(
+        workspace_id="local-default",
+        room_url="https://live.douyin.com/123",
+        browser_partition="persist:hermes-browser-douyin-operator",
+    )
+    event, _ = events.append(
+        workspace_id="local-default",
+        live_session_id=session.id,
+        event_type="comment",
+        event_key="room:123:event:snapshot",
+        payload={"author_label": "测试用户", "text": "价格"},
+    )
+    qualified = LiveLeadQualificationService(database).qualify(
+        workspace_id="local-default",
+        room_url=session.room_url,
+        event=event,
+    )
+    assert qualified is not None
+
+    rules.update(
+        workspace_id="local-default",
+        rule_id=rule.id,
+        name=rule.name,
+        keywords=["价格"],
+        reply_template="第二版",
+        enabled=True,
+    )
+
+    assert qualified.match.rule_snapshot["reply_template"] == "第一版"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import re
+import sqlite3
 from typing import Any, Literal
 from urllib.parse import urlparse, urlunparse
 
@@ -25,6 +26,11 @@ from plugins.douyin_lead.domain.live_monitor import (
     canonical_live_room_url,
     live_event_to_dict,
     live_session_to_dict,
+)
+from plugins.douyin_lead.domain.live_lead_qualification import (
+    LiveLeadQualificationService,
+    MessageRuleService,
+    MessageRuleValidationError,
 )
 from plugins.douyin_lead.domain.native_chrome_handoff import (
     enqueue_lookup,
@@ -243,6 +249,13 @@ class EnqueueProfileLookupRequest(ApiModel):
         return value
 
 
+class MessageRuleRequest(ApiModel):
+    name: str = Field(min_length=1, max_length=120)
+    keywords: list[str] = Field(min_length=1, max_length=20)
+    reply_template: str = Field(min_length=1, max_length=2_000)
+    enabled: bool = True
+
+
 class ReplyBrowserRequest(ApiModel):
     operator_session_id: str = Field(min_length=1, max_length=500)
 
@@ -257,6 +270,16 @@ def _live_monitor() -> LiveMonitorService:
 
 def _reply_action_service() -> ReplyActionService:
     return ReplyActionService(_service().database)
+
+
+def _message_rule_service() -> MessageRuleService:
+    return MessageRuleService(_service().database)
+
+
+def _live_lead_service() -> LiveLeadQualificationService:
+    database = _service().database
+    database.initialize()
+    return LiveLeadQualificationService(database)
 
 
 def _reply_browser_adapter(operator_session_id: str):
@@ -410,6 +433,49 @@ def _audit_event_to_dict(event) -> dict[str, Any]:
         "id": event.id,
         "result": event.result,
         "target": event.target,
+    }
+
+
+def _message_rule_to_dict(rule) -> dict[str, Any]:
+    return {
+        "createdAt": rule.created_at,
+        "enabled": rule.enabled,
+        "id": rule.id,
+        "keywords": rule.keywords,
+        "name": rule.name,
+        "replyTemplate": rule.reply_template,
+        "updatedAt": rule.updated_at,
+        "version": rule.version,
+    }
+
+
+def _live_lead_to_dict(record) -> dict[str, Any]:
+    payload = record.event.payload
+    return {
+        "authorId": payload.get("author_id"),
+        "authorLabel": payload.get("author_label"),
+        "createdAt": record.lead.created_at,
+        "id": record.lead.id,
+        "intentLabels": record.lead.intent_labels,
+        "intentScore": record.lead.intent_score,
+        "liveEventId": record.event.id,
+        "liveSessionId": record.event.live_session_id,
+        "lookup": (
+            _profile_lookup_to_dict(record.lookup)
+            if record.lookup is not None
+            else None
+        ),
+        "matchedKeywords": record.match.matched_keywords,
+        "messageRule": {
+            "id": record.match.message_rule_id,
+            "name": record.match.rule_snapshot.get("name"),
+            "version": record.match.message_rule_version,
+        },
+        "observedAt": record.event.observed_at,
+        "rationale": record.lead.rationale,
+        "status": record.lead.status,
+        "text": payload.get("text"),
+        "updatedAt": record.lead.updated_at,
     }
 
 
@@ -1163,6 +1229,128 @@ def verify_reply_action(
     except ReplyActionError as exc:
         return _problem(exc)
     return _reply_action_result(service, action)
+
+
+@router.get("/message-rules", response_model=None)
+def list_message_rules(request: Request) -> dict[str, Any]:
+    rules = _message_rule_service().list(_workspace_id(request))
+    return {
+        "items": [_message_rule_to_dict(rule) for rule in rules],
+        "nextCursor": None,
+    }
+
+
+@router.post("/message-rules", status_code=201, response_model=None)
+def create_message_rule(
+    body: MessageRuleRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    try:
+        rule = _message_rule_service().create(
+            workspace_id=_workspace_id(request),
+            name=body.name,
+            keywords=body.keywords,
+            reply_template=body.reply_template,
+            enabled=body.enabled,
+        )
+    except MessageRuleValidationError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "code": "INVALID_REQUEST",
+                "message": str(exc),
+                "retryable": False,
+            },
+        )
+    except sqlite3.IntegrityError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": "MESSAGE_RULE_NAME_CONFLICT",
+                "message": "规则名称已存在。",
+                "retryable": False,
+            },
+        )
+    return _message_rule_to_dict(rule)
+
+
+@router.patch("/message-rules/{rule_id}", response_model=None)
+def update_message_rule(
+    rule_id: str,
+    body: MessageRuleRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    try:
+        rule = _message_rule_service().update(
+            workspace_id=_workspace_id(request),
+            rule_id=rule_id,
+            name=body.name,
+            keywords=body.keywords,
+            reply_template=body.reply_template,
+            enabled=body.enabled,
+        )
+    except KeyError:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "code": "NOT_FOUND",
+                "message": "消息规则不存在。",
+                "retryable": False,
+            },
+        )
+    except MessageRuleValidationError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "code": "INVALID_REQUEST",
+                "message": str(exc),
+                "retryable": False,
+            },
+        )
+    except sqlite3.IntegrityError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": "MESSAGE_RULE_NAME_CONFLICT",
+                "message": "规则名称已存在。",
+                "retryable": False,
+            },
+        )
+    return _message_rule_to_dict(rule)
+
+
+@router.get("/live-leads", response_model=None)
+def list_live_leads(
+    request: Request,
+    limit: int = Query(default=100, ge=1, le=200),
+) -> dict[str, Any]:
+    records = _live_lead_service().list(
+        _workspace_id(request),
+        limit=limit,
+    )
+    return {
+        "items": [_live_lead_to_dict(record) for record in records],
+        "nextCursor": None,
+    }
+
+
+@router.get("/live-leads/{lead_id}", response_model=None)
+def get_live_lead(
+    lead_id: str,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    try:
+        record = _live_lead_service().get(_workspace_id(request), lead_id)
+    except KeyError:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "code": "NOT_FOUND",
+                "message": "直播高价值用户不存在。",
+                "retryable": False,
+            },
+        )
+    return _live_lead_to_dict(record)
 
 
 @router.post("/live-sessions", status_code=201, response_model=None)

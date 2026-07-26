@@ -17,6 +17,9 @@ from plugins.douyin_lead.adapters.desktop_browser import (
     DesktopLiveBatch,
 )
 from plugins.douyin_lead.domain.models import LiveEventRecord, LiveSessionRecord
+from plugins.douyin_lead.domain.live_lead_qualification import (
+    LiveLeadQualificationService,
+)
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import LiveEventRepository
 
@@ -102,6 +105,7 @@ class LiveMonitorService:
     def __init__(self, database: DouyinLeadDatabase) -> None:
         self.database = database
         self.events = LiveEventRepository(database)
+        self.qualifier = LiveLeadQualificationService(database)
 
     def start(
         self,
@@ -363,7 +367,7 @@ class LiveMonitorService:
             ]
             matched_in_batch.extend(matched)
             replyable = bool(raw.get("replyable")) and event_type == "comment"
-            _, created = self.events.append(
+            event, created = self.events.append(
                 workspace_id=workspace_id,
                 live_session_id=live_session_id,
                 event_type=event_type,
@@ -382,6 +386,11 @@ class LiveMonitorService:
                     "text": text,
                 },
                 observed_at=observed_at,
+            )
+            self.qualifier.qualify(
+                workspace_id=workspace_id,
+                room_url=session.room_url,
+                event=event,
             )
             if created:
                 accepted += 1

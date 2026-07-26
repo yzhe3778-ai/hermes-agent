@@ -14,6 +14,9 @@ from plugins.douyin_lead.adapters.collector import RawComment, RawContentItem
 from plugins.douyin_lead.domain.drafts import DraftCandidate, DraftGenerationResult
 from plugins.douyin_lead.domain.ingestion import IngestionService
 from plugins.douyin_lead.domain.knowledge import KnowledgeStore
+from plugins.douyin_lead.domain.live_lead_qualification import (
+    LiveLeadQualificationService,
+)
 from plugins.douyin_lead.domain.scoring import LeadAnalysis
 from plugins.douyin_lead.domain.service import DouyinLeadService
 from plugins.douyin_lead.domain.sidecar_runtime import SidecarRuntimeError, SidecarStatus
@@ -23,6 +26,7 @@ from plugins.douyin_lead.storage.repositories import (
     CollectionEventRepository,
     CollectionJobRepository,
     EvidenceRepository,
+    LiveEventRepository,
 )
 
 
@@ -900,6 +904,87 @@ def test_draft_review_revision_and_rejection_are_content_only(
     assert rejected.json()["status"] == "rejected"
     with service.database.connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM reply_actions").fetchone()[0] == 0
+
+
+def test_message_rule_api_and_live_lead_restoration(client: TestClient) -> None:
+    created = client.post(
+        "/api/plugins/douyin-lead/message-rules",
+        json={
+            "name": "价格咨询",
+            "keywords": ["ＡＩ   报价"],
+            "replyTemplate": "您好，可以给您介绍方案。",
+            "enabled": True,
+        },
+    )
+
+    assert created.status_code == 201
+    assert created.json()["version"] == 1
+    database = DouyinLeadDatabase(
+        Path(os.environ["HERMES_HOME"]) / "douyin-lead" / "douyin_lead.db"
+    )
+    events = LiveEventRepository(database)
+    session = events.create_session(
+        workspace_id="local-default",
+        room_url="https://live.douyin.com/123",
+        browser_partition="persist:hermes-browser-douyin-operator",
+    )
+    event, _ = events.append(
+        workspace_id="local-default",
+        live_session_id=session.id,
+        event_type="comment",
+        event_key="room:123:event:api-qualified",
+        payload={
+            "author_id": None,
+            "author_label": "测试用户",
+            "text": "我想了解 ai 报价",
+        },
+    )
+    qualified = LiveLeadQualificationService(database).qualify(
+        workspace_id="local-default",
+        room_url=session.room_url,
+        event=event,
+    )
+    assert qualified is not None
+
+    rules = client.get("/api/plugins/douyin-lead/message-rules")
+    leads = client.get("/api/plugins/douyin-lead/live-leads")
+    detail = client.get(
+        f"/api/plugins/douyin-lead/live-leads/{qualified.lead.id}"
+    )
+
+    assert rules.status_code == 200
+    assert rules.json()["items"][0]["keywords"] == ["ＡＩ 报价"]
+    assert leads.status_code == 200
+    assert leads.json()["items"][0]["authorLabel"] == "测试用户"
+    assert leads.json()["items"][0]["lookup"]["status"] == "queued"
+    assert detail.status_code == 200
+    assert detail.json()["matchedKeywords"] == ["ai 报价"]
+
+
+def test_message_rule_update_increments_version(client: TestClient) -> None:
+    created = client.post(
+        "/api/plugins/douyin-lead/message-rules",
+        json={
+            "name": "价格咨询",
+            "keywords": ["价格"],
+            "replyTemplate": "第一版",
+            "enabled": True,
+        },
+    ).json()
+
+    updated = client.patch(
+        f"/api/plugins/douyin-lead/message-rules/{created['id']}",
+        json={
+            "name": "价格咨询",
+            "keywords": ["价格", "报价"],
+            "replyTemplate": "第二版",
+            "enabled": True,
+        },
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["version"] == 2
+    assert updated.json()["replyTemplate"] == "第二版"
 
 
 def test_analysis_run_api_creates_insights_and_reviews(
