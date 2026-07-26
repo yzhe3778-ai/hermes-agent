@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,28 @@ from .domain.scoring import (
     configure_runtime_analysis_adapter,
 )
 from .tools import register_tools
+
+
+def _configure_runtime_adapters(llm: Any) -> None:
+    configure_runtime_analysis_adapter(ProfileBackedLeadIntelligenceAdapter(llm))
+    configure_runtime_draft_adapter(ProfileBackedDraftAdapter(llm))
+
+    # Directory plugins are loaded under hermes_plugins.<slug>, while dashboard
+    # APIs import the bundled package through plugins.<slug>. Mirror the
+    # host-owned adapters into that canonical package so both entrypoints share
+    # the same configured LLM instead of silently selecting deterministic mode.
+    if __name__ == "plugins.douyin_lead":
+        return
+    canonical_scoring = importlib.import_module(
+        "plugins.douyin_lead.domain.scoring"
+    )
+    canonical_drafts = importlib.import_module("plugins.douyin_lead.domain.drafts")
+    canonical_scoring.configure_runtime_analysis_adapter(
+        canonical_scoring.ProfileBackedLeadIntelligenceAdapter(llm)
+    )
+    canonical_drafts.configure_runtime_draft_adapter(
+        canonical_drafts.ProfileBackedDraftAdapter(llm)
+    )
 
 
 def register(ctx: Any) -> None:
@@ -30,8 +53,7 @@ def register(ctx: Any) -> None:
     # Pinning custom:yunwu/gpt-5.6-luna breaks whenever the user switches main models
     # (the trust gate denies the override and every call silently falls back to
     # deterministic/v1). Using the host default keeps analysis working across model changes.
-    configure_runtime_analysis_adapter(ProfileBackedLeadIntelligenceAdapter(ctx.llm))
-    configure_runtime_draft_adapter(ProfileBackedDraftAdapter(ctx.llm))
+    _configure_runtime_adapters(ctx.llm)
     register_tools(ctx)
 
     skill_path = (

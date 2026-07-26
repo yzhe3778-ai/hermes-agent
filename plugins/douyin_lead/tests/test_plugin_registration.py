@@ -1,10 +1,19 @@
+import importlib.util
+import sys
+import types
 from pathlib import Path
 
 import yaml
 
 from plugins.douyin_lead import register
-from plugins.douyin_lead.domain.drafts import runtime_draft_adapter
-from plugins.douyin_lead.domain.scoring import runtime_analysis_adapter
+from plugins.douyin_lead.domain.drafts import (
+    configure_runtime_draft_adapter,
+    runtime_draft_adapter,
+)
+from plugins.douyin_lead.domain.scoring import (
+    configure_runtime_analysis_adapter,
+    runtime_analysis_adapter,
+)
 from plugins.douyin_lead.tools.read_tools import TOOL_SPECS
 
 
@@ -46,6 +55,40 @@ def test_plugin_registers_bounded_tools_adapters_and_namespaced_skill() -> None:
     assert key == "douyin_lead_analysis"
     assert task["defaults"]["provider"] == "auto"
     assert task["defaults"]["model"] == ""
+
+
+def test_runtime_namespace_registration_is_visible_to_dashboard_imports() -> None:
+    plugin_dir = Path(__file__).resolve().parents[1]
+    module_name = "hermes_plugins.douyin_lead_registration_test"
+    parent = sys.modules.get("hermes_plugins")
+    if parent is None:
+        parent = types.ModuleType("hermes_plugins")
+        parent.__path__ = []  # type: ignore[attr-defined]
+        sys.modules["hermes_plugins"] = parent
+
+    configure_runtime_analysis_adapter(None)
+    configure_runtime_draft_adapter(None)
+    spec = importlib.util.spec_from_file_location(
+        module_name,
+        plugin_dir / "__init__.py",
+        submodule_search_locations=[str(plugin_dir)],
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    runtime_module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = runtime_module
+    try:
+        spec.loader.exec_module(runtime_module)
+        runtime_module.register(FakeContext())
+
+        assert runtime_analysis_adapter() is not None
+        assert runtime_draft_adapter() is not None
+    finally:
+        configure_runtime_analysis_adapter(None)
+        configure_runtime_draft_adapter(None)
+        for loaded_name in tuple(sys.modules):
+            if loaded_name == module_name or loaded_name.startswith(f"{module_name}."):
+                sys.modules.pop(loaded_name, None)
 
 
 def test_plugin_manifest_lists_every_registered_tool() -> None:
