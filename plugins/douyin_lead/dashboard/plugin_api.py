@@ -20,6 +20,10 @@ from plugins.douyin_lead.adapters.desktop_browser import (
     DesktopBrowserLiveAdapter,
     DesktopBrowserReplyAdapter,
 )
+from plugins.douyin_lead.domain.direct_message_actions import (
+    DirectMessageActionError,
+    DirectMessageActionService,
+)
 from plugins.douyin_lead.domain.live_monitor import (
     LiveMonitorError,
     LiveMonitorService,
@@ -290,6 +294,12 @@ def _live_lead_service() -> LiveLeadQualificationService:
     return LiveLeadQualificationService(database)
 
 
+def _direct_message_service() -> DirectMessageActionService:
+    database = _service().database
+    database.initialize()
+    return DirectMessageActionService(database)
+
+
 def _reply_browser_adapter(operator_session_id: str):
     try:
         from tui_gateway.server import desktop_browser_action_callback_for_session
@@ -462,6 +472,12 @@ def _live_lead_to_dict(record) -> dict[str, Any]:
     drafts = _service().evidence.list_reply_drafts(
         record.lead.workspace_id, record.lead.id
     )
+    dm_service = _direct_message_service()
+    actions = [
+        action
+        for action in dm_service.list(record.lead.workspace_id, limit=200)
+        if action.lead_id == record.lead.id
+    ]
     return {
         "authorId": payload.get("author_id"),
         "authorLabel": payload.get("author_label"),
@@ -471,6 +487,9 @@ def _live_lead_to_dict(record) -> dict[str, Any]:
         "intentScore": record.lead.intent_score,
         "liveEventId": record.event.id,
         "liveSessionId": record.event.live_session_id,
+        "directMessageActions": [
+            dm_service.to_dict(action) for action in actions
+        ],
         "drafts": [reply_draft_to_dict(draft) for draft in drafts],
         "lookup": (
             _profile_lookup_to_dict(record.lookup)
@@ -1400,6 +1419,98 @@ def ensure_live_lead_draft(
             },
         )
     return reply_draft_to_dict(draft)
+
+
+@router.post(
+    "/live-leads/{lead_id}/direct-message-actions",
+    status_code=201,
+    response_model=None,
+)
+def prepare_direct_message_action(
+    lead_id: str,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    service = _direct_message_service()
+    try:
+        action = service.prepare(
+            workspace_id=_workspace_id(request),
+            lead_id=lead_id,
+        )
+    except DirectMessageActionError as exc:
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "code": exc.code,
+                "message": str(exc),
+                "retryable": exc.retryable,
+            },
+        )
+    return service.to_dict(action)
+
+
+@router.get("/direct-message-actions", response_model=None)
+def list_direct_message_actions(
+    request: Request,
+    limit: int = Query(default=100, ge=1, le=200),
+) -> dict[str, Any]:
+    service = _direct_message_service()
+    actions = service.list(_workspace_id(request), limit=limit)
+    return {
+        "items": [service.to_dict(action) for action in actions],
+        "nextCursor": None,
+    }
+
+
+@router.get("/direct-message-actions/{action_id}", response_model=None)
+def get_direct_message_action(
+    action_id: str,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    service = _direct_message_service()
+    try:
+        action = service.get(_workspace_id(request), action_id)
+    except DirectMessageActionError as exc:
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "code": exc.code,
+                "message": str(exc),
+                "retryable": exc.retryable,
+            },
+        )
+    audits = service.audit.list_for_target(_workspace_id(request), action.id)
+    return {
+        "action": service.to_dict(action),
+        "auditEvents": [_audit_event_to_dict(event) for event in audits],
+    }
+
+
+@router.post(
+    "/direct-message-actions/{action_id}/approve",
+    response_model=None,
+)
+def approve_direct_message_action(
+    action_id: str,
+    body: RequestReplyApprovalRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    service = _direct_message_service()
+    try:
+        action = service.request_approval(
+            workspace_id=_workspace_id(request),
+            action_id=action_id,
+            expires_in_seconds=body.expires_in_seconds,
+        )
+    except DirectMessageActionError as exc:
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "code": exc.code,
+                "message": str(exc),
+                "retryable": exc.retryable,
+            },
+        )
+    return service.to_dict(action)
 
 
 @router.post("/live-sessions", status_code=201, response_model=None)

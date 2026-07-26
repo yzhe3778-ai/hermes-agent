@@ -23,3 +23,7 @@ provides_tools:
   - douyin_lead_claim_profile_lookup
   - douyin_lead_submit_profile_lookup_result
   - douyin_lead_submit_profile_lookup
+  - douyin_lead_get_direct_message_action
+  - douyin_lead_confirm_direct_message_target
+  - douyin_lead_claim_direct_message_dispatch
+  - douyin_lead_submit_direct_message_result

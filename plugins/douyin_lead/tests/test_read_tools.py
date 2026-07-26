@@ -4,7 +4,21 @@ from pathlib import Path
 import pytest
 
 from plugins.douyin_lead.domain.service import DouyinLeadService
-from plugins.douyin_lead.storage.repositories import EvidenceRepository
+from plugins.douyin_lead.domain.direct_message_actions import (
+    DirectMessageActionService,
+)
+from plugins.douyin_lead.domain.live_lead_qualification import (
+    LiveLeadQualificationService,
+    MessageRuleService,
+)
+from plugins.douyin_lead.domain.native_chrome_handoff import (
+    claim_lookup,
+    submit_lookup_result,
+)
+from plugins.douyin_lead.storage.repositories import (
+    EvidenceRepository,
+    LiveEventRepository,
+)
 from plugins.douyin_lead.tools.read_tools import (
     TOOL_SPECS,
     handle_get_lead,
@@ -13,10 +27,14 @@ from plugins.douyin_lead.tools.read_tools import (
     handle_submit_analysis,
     handle_enqueue_profile_lookup,
     handle_claim_profile_lookup,
+    handle_claim_direct_message_dispatch,
+    handle_confirm_direct_message_target,
+    handle_get_direct_message_action,
     handle_get_profile_lookup,
     handle_list_profile_lookups,
     handle_submit_profile_lookup,
     handle_submit_profile_lookup_result,
+    handle_submit_direct_message_result,
 )
 
 
@@ -220,3 +238,113 @@ def test_profile_lookup_second_claim_returns_stable_transition_error(
 
     assert duplicate["ok"] is False
     assert duplicate["error"]["code"] == "INVALID_STATE_TRANSITION"
+
+
+def test_direct_message_tools_enforce_approved_single_dispatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from plugins.douyin_lead.storage.database import DouyinLeadDatabase
+
+    database = DouyinLeadDatabase(tmp_path / "lead.db")
+    database.initialize()
+    MessageRuleService(database).create(
+        workspace_id="local-default",
+        name="方案咨询",
+        keywords=["方案"],
+        reply_template="你好，可以给你介绍方案。",
+    )
+    events = LiveEventRepository(database)
+    session = events.create_session(
+        workspace_id="local-default",
+        room_url="https://live.douyin.com/123",
+        browser_partition="persist:hermes-browser-douyin-operator",
+    )
+    event, _ = events.append(
+        workspace_id="local-default",
+        live_session_id=session.id,
+        event_type="comment",
+        event_key="room:123:event:tool-dm",
+        payload={"author_label": "小林", "text": "想了解方案"},
+    )
+    qualified = LiveLeadQualificationService(database).qualify(
+        workspace_id="local-default",
+        room_url=session.room_url,
+        event=event,
+    )
+    assert qualified is not None
+    assert qualified.lookup is not None
+    claim_lookup(database, "local-default", qualified.lookup.id)
+    submit_lookup_result(
+        database,
+        "local-default",
+        qualified.lookup.id,
+        status="verified",
+        profile_url="https://www.douyin.com/user/example",
+        douyin_id="public-id",
+    )
+    service = DirectMessageActionService(database)
+    action = service.prepare(
+        workspace_id="local-default",
+        lead_id=qualified.lead.id,
+        local_date="2026-07-26",
+    )
+    action = service.request_approval(
+        workspace_id="local-default",
+        action_id=action.id,
+    )
+    monkeypatch.setattr(
+        "plugins.douyin_lead.tools.read_tools._service",
+        lambda: type("Service", (), {"database": database})(),
+    )
+
+    fetched = json.loads(
+        handle_get_direct_message_action({"action_id": action.id})
+    )
+    confirmed = json.loads(
+        handle_confirm_direct_message_target(
+            {
+                "action_id": action.id,
+                "dispatch_owner": "skill-run-1",
+                "observed_douyin_id": action.target_douyin_id,
+                "observed_profile_url": action.target_profile_url,
+            }
+        )
+    )
+    permit = json.loads(
+        handle_claim_direct_message_dispatch(
+            {
+                "action_id": action.id,
+                "dispatch_owner": "skill-run-1",
+            }
+        )
+    )
+    duplicate = json.loads(
+        handle_claim_direct_message_dispatch(
+            {
+                "action_id": action.id,
+                "dispatch_owner": "skill-run-1",
+            }
+        )
+    )
+    result = json.loads(
+        handle_submit_direct_message_result(
+            {
+                "action_id": action.id,
+                "actor": "skill-run-1",
+                "status": "verified",
+                "verification": {
+                    "message_sha256": action.message_sha256,
+                    "read_back": True,
+                },
+            }
+        )
+    )
+
+    assert fetched["action"]["status"] == "approved"
+    assert confirmed["action"]["status"] == "target_verified"
+    assert permit["ok"] is True
+    assert permit["message_text"] == "你好，可以给你介绍方案。"
+    assert permit["dispatch_token"].startswith("dm_dispatch_")
+    assert duplicate["ok"] is False
+    assert duplicate["error"]["code"] == "INVALID_STATE_TRANSITION"
+    assert result["action"]["status"] == "verified"

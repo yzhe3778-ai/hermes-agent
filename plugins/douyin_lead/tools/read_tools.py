@@ -1,8 +1,8 @@
-"""Bounded Agent tools for reading evidence and writing local analysis artifacts.
+"""Bounded Agent tools for the isolated Douyin lead workflow.
 
-These tools deliberately expose no browser action or external-message capability.
-The only mutations persist typed lead analysis and reply drafts with
-``needs_review`` status in the plugin-owned database.
+External private-message execution is exposed only through an approved,
+target-bound, at-most-once dispatch permit. The browser action itself remains
+inside the dedicated profile Skill.
 """
 
 from __future__ import annotations
@@ -12,6 +12,10 @@ from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
 from plugins.douyin_lead.domain.drafts import DraftCandidate, DraftValidationError
+from plugins.douyin_lead.domain.direct_message_actions import (
+    DirectMessageActionError,
+    DirectMessageActionService,
+)
 from plugins.douyin_lead.domain.knowledge import KnowledgeError
 from plugins.douyin_lead.domain.native_chrome_handoff import (
     claim_lookup,
@@ -135,6 +139,8 @@ def _safe_call(callback: Callable[[], str]) -> str:
     try:
         return callback()
     except DouyinLeadServiceError as exc:
+        return _error(exc.code, str(exc), retryable=exc.retryable)
+    except DirectMessageActionError as exc:
         return _error(exc.code, str(exc), retryable=exc.retryable)
     except (
         AnalysisValidationError,
@@ -350,6 +356,84 @@ def handle_submit_profile_lookup_result(
             ),
         )
         return _success(lookup=asdict(record))
+
+    return _safe_call(run)
+
+
+def handle_get_direct_message_action(
+    args: dict[str, Any], **_: Any
+) -> str:
+    def run() -> str:
+        service = DirectMessageActionService(_service().database)
+        action = service.get(
+            _WORKSPACE_ID,
+            _required_string(args, "action_id", max_length=180),
+        )
+        return _success(action=service.to_dict(action))
+
+    return _safe_call(run)
+
+
+def handle_confirm_direct_message_target(
+    args: dict[str, Any], **_: Any
+) -> str:
+    def run() -> str:
+        service = DirectMessageActionService(_service().database)
+        action = service.confirm_target(
+            workspace_id=_WORKSPACE_ID,
+            action_id=_required_string(args, "action_id", max_length=180),
+            observed_profile_url=_required_string(
+                args, "observed_profile_url", max_length=600
+            ),
+            observed_douyin_id=_required_string(
+                args, "observed_douyin_id", max_length=80
+            ),
+            dispatch_owner=_required_string(
+                args, "dispatch_owner", max_length=180
+            ),
+        )
+        return _success(action=service.to_dict(action))
+
+    return _safe_call(run)
+
+
+def handle_claim_direct_message_dispatch(
+    args: dict[str, Any], **_: Any
+) -> str:
+    def run() -> str:
+        service = DirectMessageActionService(_service().database)
+        permit = service.claim_dispatch(
+            workspace_id=_WORKSPACE_ID,
+            action_id=_required_string(args, "action_id", max_length=180),
+            dispatch_owner=_required_string(
+                args, "dispatch_owner", max_length=180
+            ),
+        )
+        return _success(
+            action=service.to_dict(permit.action, include_message=False),
+            dispatch_token=permit.dispatch_token,
+            message_text=permit.message_text,
+        )
+
+    return _safe_call(run)
+
+
+def handle_submit_direct_message_result(
+    args: dict[str, Any], **_: Any
+) -> str:
+    def run() -> str:
+        verification = args.get("verification", {})
+        if not isinstance(verification, dict):
+            raise ValueError("verification must be an object")
+        service = DirectMessageActionService(_service().database)
+        action = service.submit_result(
+            workspace_id=_WORKSPACE_ID,
+            action_id=_required_string(args, "action_id", max_length=180),
+            status=_required_string(args, "status", max_length=40),
+            verification=verification,
+            actor=_required_string(args, "actor", max_length=180),
+        )
+        return _success(action=service.to_dict(action))
 
     return _safe_call(run)
 
@@ -594,6 +678,124 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
             "required": ["lookup_id", "nickname", "profile_url", "douyin_id"],
         },
         handle_submit_profile_lookup,
+    ),
+    ToolSpec(
+        "douyin_lead_get_direct_message_action",
+        "Read one approved private-message action and its canonical public target and draft binding.",
+        {
+            **_NO_EXTRA,
+            "properties": {
+                "action_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180,
+                }
+            },
+            "required": ["action_id"],
+        },
+        handle_get_direct_message_action,
+    ),
+    ToolSpec(
+        "douyin_lead_confirm_direct_message_target",
+        "Confirm that native Chrome shows the exact approved public profile and Douyin ID before requesting a dispatch permit.",
+        {
+            **_NO_EXTRA,
+            "properties": {
+                "action_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180,
+                },
+                "observed_profile_url": {
+                    "type": "string",
+                    "pattern": "^https://www\\.douyin\\.com/user/",
+                },
+                "observed_douyin_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
+                },
+                "dispatch_owner": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180,
+                },
+            },
+            "required": [
+                "action_id",
+                "observed_profile_url",
+                "observed_douyin_id",
+                "dispatch_owner",
+            ],
+        },
+        handle_confirm_direct_message_target,
+    ),
+    ToolSpec(
+        "douyin_lead_claim_direct_message_dispatch",
+        "Atomically cross the external-write boundary and return the single-use approved message permit.",
+        {
+            **_NO_EXTRA,
+            "properties": {
+                "action_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180,
+                },
+                "dispatch_owner": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180,
+                },
+            },
+            "required": ["action_id", "dispatch_owner"],
+        },
+        handle_claim_direct_message_dispatch,
+    ),
+    ToolSpec(
+        "douyin_lead_submit_direct_message_result",
+        "Persist read-back verification or a fail-closed private-message result. This never grants another dispatch.",
+        {
+            **_NO_EXTRA,
+            "properties": {
+                "action_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180,
+                },
+                "status": {
+                    "enum": [
+                        "verified",
+                        "verification_failed",
+                        "unknown",
+                        "blocked",
+                    ]
+                },
+                "actor": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180,
+                },
+                "verification": {
+                    "additionalProperties": False,
+                    "properties": {
+                        "code": {"type": "string", "maxLength": 80},
+                        "message_sha256": {
+                            "type": "string",
+                            "maxLength": 64,
+                        },
+                        "profile_url": {
+                            "type": "string",
+                            "maxLength": 600,
+                        },
+                        "read_back": {"type": "boolean"},
+                        "risk_control": {"type": "boolean"},
+                    },
+                    "type": "object",
+                },
+            },
+            "required": ["action_id", "status", "actor", "verification"],
+        },
+        handle_submit_direct_message_result,
     ),
 )
 

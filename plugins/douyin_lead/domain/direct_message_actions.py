@@ -1,0 +1,525 @@
+"""Approval-bound, at-most-once private-message actions for Douyin leads."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import unicodedata
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from plugins.douyin_lead.domain.live_lead_drafts import (
+    LiveLeadDraftError,
+    LiveLeadDraftService,
+)
+from plugins.douyin_lead.domain.models import DirectMessageActionRecord
+from plugins.douyin_lead.domain.state_machine import InvalidStateTransition
+from plugins.douyin_lead.storage.database import DouyinLeadDatabase
+from plugins.douyin_lead.storage.repositories import (
+    AuditEventRepository,
+    DirectMessageActionRepository,
+    DuplicateDirectMessageAction,
+    EvidenceRepository,
+    LeadRuleMatchRepository,
+    ProfileLookupRepository,
+)
+
+
+_SHANGHAI = timezone(timedelta(hours=8))
+_RESULT_STATUSES = frozenset(
+    {"verified", "verification_failed", "unknown", "blocked"}
+)
+
+
+class DirectMessageActionError(RuntimeError):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status: int,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = status
+        self.retryable = retryable
+
+
+@dataclass(frozen=True)
+class DirectMessageDispatchPermit:
+    action: DirectMessageActionRecord
+    dispatch_token: str
+    message_text: str
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime) -> str:
+    return value.isoformat()
+
+
+def _hash_payload(payload: dict[str, Any]) -> str:
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _normalize_public_id(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", str(value or ""))
+    return " ".join(normalized.split()).casefold()
+
+
+class DirectMessageActionService:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+        self.actions = DirectMessageActionRepository(database)
+        self.audit = AuditEventRepository(database)
+        self.evidence = EvidenceRepository(database)
+        self.lookups = ProfileLookupRepository(database)
+        self.matches = LeadRuleMatchRepository(database)
+        self.drafts = LiveLeadDraftService(database)
+
+    def prepare(
+        self,
+        *,
+        workspace_id: str,
+        lead_id: str,
+        local_date: str | None = None,
+    ) -> DirectMessageActionRecord:
+        self.database.initialize()
+        try:
+            lead = self.evidence.get_lead(workspace_id, lead_id)
+            match = self.matches.get_for_lead(workspace_id, lead_id)
+        except KeyError as exc:
+            raise DirectMessageActionError(
+                "NOT_FOUND", "直播高价值用户或消息规则不存在。", status=404
+            ) from exc
+        if lead.source_kind != "live_event" or lead.status != "qualified":
+            raise DirectMessageActionError(
+                "INVALID_STATE_TRANSITION",
+                "只有已确认的直播高价值用户可以创建私信审批。",
+                status=409,
+            )
+        lookup = self.lookups.get_for_lead(workspace_id, lead_id)
+        if (
+            lookup is None
+            or lookup.status != "verified"
+            or not lookup.profile_url
+            or not lookup.douyin_id
+        ):
+            raise DirectMessageActionError(
+                "LOOKUP_NOT_VERIFIED",
+                "请先完成公开主页和抖音号核对。",
+                status=409,
+            )
+        try:
+            draft = self.drafts.ensure_for_lead(
+                workspace_id=workspace_id,
+                lead_id=lead_id,
+            )
+        except LiveLeadDraftError as exc:
+            raise DirectMessageActionError(
+                exc.code,
+                str(exc),
+                status=exc.status,
+            ) from exc
+        day = local_date or _now().astimezone(_SHANGHAI).date().isoformat()
+        normalized_douyin_id = _normalize_public_id(lookup.douyin_id)
+        idempotency_key = _hash_payload(
+            {
+                "local_date": day,
+                "message_rule_id": match.message_rule_id,
+                "target_douyin_id": normalized_douyin_id,
+                "workspace_id": workspace_id,
+            }
+        )
+        target_fingerprint = _hash_payload(
+            {
+                "douyin_id": normalized_douyin_id,
+                "nickname": lookup.nickname,
+                "profile_url": lookup.profile_url,
+            }
+        )
+        existing = self.actions.get_by_idempotency_key(
+            workspace_id, idempotency_key
+        )
+        if existing is not None:
+            return existing
+        try:
+            action = self.actions.create(
+                workspace_id=workspace_id,
+                lead_id=lead_id,
+                lookup_id=lookup.id,
+                draft_id=draft.id,
+                message_rule_id=match.message_rule_id,
+                message_rule_version=match.message_rule_version,
+                local_date=day,
+                idempotency_key=idempotency_key,
+                target_profile_url=lookup.profile_url,
+                target_douyin_id=lookup.douyin_id,
+                target_nickname=lookup.nickname,
+                target_fingerprint=target_fingerprint,
+                message_sha256=draft.text_sha256,
+            )
+        except DuplicateDirectMessageAction:
+            concurrent = self.actions.get_by_idempotency_key(
+                workspace_id, idempotency_key
+            )
+            if concurrent is None:
+                raise
+            return concurrent
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="current-user",
+            action="direct_message_action.prepared",
+            target=action.id,
+            result="pending_approval",
+            payload={
+                "draft_id": draft.id,
+                "lead_id": lead_id,
+                "lookup_id": lookup.id,
+                "message_rule_id": match.message_rule_id,
+                "message_sha256": draft.text_sha256,
+                "target_fingerprint": target_fingerprint,
+            },
+        )
+        return action
+
+    def request_approval(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        expires_in_seconds: int = 300,
+        actor: str = "current-user",
+    ) -> DirectMessageActionRecord:
+        if not 30 <= expires_in_seconds <= 900:
+            raise DirectMessageActionError(
+                "INVALID_REQUEST", "审批有效期必须为 30 到 900 秒。", status=422
+            )
+        try:
+            action = self.actions.get(workspace_id, action_id)
+            draft = self.evidence.get_reply_draft(workspace_id, action.draft_id)
+            lookup = self.lookups.get(workspace_id, action.lookup_id)
+        except KeyError as exc:
+            raise DirectMessageActionError(
+                "NOT_FOUND", "私信动作、草稿或目标不存在。", status=404
+            ) from exc
+        if action.status == "approved" and self._approval_is_current(action):
+            return action
+        if action.status != "pending_approval":
+            raise DirectMessageActionError(
+                "INVALID_STATE_TRANSITION",
+                f"当前私信动作状态不能批准：{action.status}",
+                status=409,
+            )
+        if draft.status not in {"needs_review", "approved"}:
+            raise DirectMessageActionError(
+                "DRAFT_NOT_READY", "当前草稿已失效，请重新生成审批。", status=409
+            )
+        if draft.text_sha256 != action.message_sha256:
+            raise DirectMessageActionError(
+                "DRAFT_CHANGED", "草稿内容已变化，请重新创建私信动作。", status=409
+            )
+        self._require_bound_lookup(action, lookup)
+        approval_id = f"dm_approval_{uuid.uuid4().hex}"
+        expires_at = _iso(_now() + timedelta(seconds=expires_in_seconds))
+        now = _iso(_now())
+        with self.database.transaction() as conn:
+            if draft.status == "needs_review":
+                result = conn.execute(
+                    """
+                    UPDATE reply_drafts
+                    SET status = 'approved', updated_at = ?
+                    WHERE workspace_id = ? AND id = ?
+                      AND status = 'needs_review' AND text_sha256 = ?
+                    """,
+                    (
+                        now,
+                        workspace_id,
+                        draft.id,
+                        draft.text_sha256,
+                    ),
+                )
+                if result.rowcount != 1:
+                    raise DirectMessageActionError(
+                        "DRAFT_CHANGED",
+                        "草稿在批准时发生变化，请重新检查。",
+                        status=409,
+                    )
+            result = conn.execute(
+                """
+                UPDATE direct_message_actions
+                SET status = 'approved', approval_id = ?,
+                    approval_expires_at = ?, updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                  AND status = 'pending_approval'
+                  AND message_sha256 = ?
+                """,
+                (
+                    approval_id,
+                    expires_at,
+                    now,
+                    workspace_id,
+                    action.id,
+                    draft.text_sha256,
+                ),
+            )
+            if result.rowcount != 1:
+                raise DirectMessageActionError(
+                    "INVALID_STATE_TRANSITION",
+                    "私信动作已被其他操作处理。",
+                    status=409,
+                )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, actor, action, target, result,
+                    payload_json, created_at
+                ) VALUES (?, ?, ?, 'direct_message_action.approved', ?,
+                          'approved', ?, ?)
+                """,
+                (
+                    f"audit_{uuid.uuid4().hex}",
+                    workspace_id,
+                    actor,
+                    action.id,
+                    json.dumps(
+                        {
+                            "approval_expires_at": expires_at,
+                            "draft_id": draft.id,
+                            "message_sha256": draft.text_sha256,
+                            "target_fingerprint": action.target_fingerprint,
+                        },
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                        sort_keys=True,
+                    ),
+                    now,
+                ),
+            )
+        return self.actions.get(workspace_id, action.id)
+
+    def confirm_target(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        observed_profile_url: str,
+        observed_douyin_id: str,
+        dispatch_owner: str,
+    ) -> DirectMessageActionRecord:
+        try:
+            action = self.actions.get(workspace_id, action_id)
+            lookup = self.lookups.get(workspace_id, action.lookup_id)
+            draft = self.evidence.get_reply_draft(workspace_id, action.draft_id)
+        except KeyError as exc:
+            raise DirectMessageActionError(
+                "NOT_FOUND", "私信动作绑定记录不存在。", status=404
+            ) from exc
+        if action.status != "approved" or not self._approval_is_current(action):
+            raise DirectMessageActionError(
+                "APPROVAL_EXPIRED",
+                "私信审批不存在或已过期，请回到页面重新确认。",
+                status=409,
+            )
+        self._require_bound_lookup(action, lookup)
+        if (
+            observed_profile_url.strip() != action.target_profile_url
+            or _normalize_public_id(observed_douyin_id)
+            != _normalize_public_id(action.target_douyin_id)
+        ):
+            raise DirectMessageActionError(
+                "TARGET_MISMATCH",
+                "浏览器中的公开主页或抖音号与审批目标不一致。",
+                status=409,
+            )
+        if (
+            draft.status != "approved"
+            or draft.text_sha256 != action.message_sha256
+        ):
+            raise DirectMessageActionError(
+                "DRAFT_CHANGED", "已批准草稿已变化，禁止发送。", status=409
+            )
+        try:
+            verified = self.actions.claim_target_verified(
+                workspace_id=workspace_id,
+                action_id=action.id,
+                approval_id=action.approval_id or "",
+                dispatch_owner=dispatch_owner,
+            )
+        except InvalidStateTransition as exc:
+            raise DirectMessageActionError(exc.code, str(exc), status=409) from exc
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor=dispatch_owner,
+            action="direct_message_target.verified",
+            target=action.id,
+            result="target_verified",
+            payload={"target_fingerprint": action.target_fingerprint},
+        )
+        return verified
+
+    def claim_dispatch(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        dispatch_owner: str,
+    ) -> DirectMessageDispatchPermit:
+        try:
+            action = self.actions.get(workspace_id, action_id)
+            draft = self.evidence.get_reply_draft(workspace_id, action.draft_id)
+        except KeyError as exc:
+            raise DirectMessageActionError(
+                "NOT_FOUND", "私信动作或草稿不存在。", status=404
+            ) from exc
+        if action.status != "target_verified":
+            raise DirectMessageActionError(
+                "INVALID_STATE_TRANSITION",
+                "当前私信动作不能获取发送许可。",
+                status=409,
+            )
+        if draft.status != "approved" or draft.text_sha256 != action.message_sha256:
+            raise DirectMessageActionError(
+                "DRAFT_CHANGED", "已批准草稿已变化，禁止发送。", status=409
+            )
+        token = f"dm_dispatch_{uuid.uuid4().hex}"
+        token_sha = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        try:
+            dispatched = self.actions.claim_dispatch(
+                workspace_id=workspace_id,
+                action_id=action.id,
+                dispatch_owner=dispatch_owner,
+                dispatch_token_sha256=token_sha,
+                actor=dispatch_owner,
+            )
+        except InvalidStateTransition as exc:
+            raise DirectMessageActionError(exc.code, str(exc), status=409) from exc
+        return DirectMessageDispatchPermit(
+            action=dispatched,
+            dispatch_token=token,
+            message_text=draft.text,
+        )
+
+    def submit_result(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        status: str,
+        verification: dict[str, Any],
+        actor: str,
+    ) -> DirectMessageActionRecord:
+        if status not in _RESULT_STATUSES:
+            raise DirectMessageActionError(
+                "INVALID_REQUEST", "私信结果状态无效。", status=422
+            )
+        safe_verification = {
+            key: value
+            for key, value in verification.items()
+            if key
+            in {
+                "code",
+                "message_sha256",
+                "profile_url",
+                "read_back",
+                "risk_control",
+            }
+            and isinstance(value, (bool, str))
+        }
+        try:
+            return self.actions.finalize(
+                workspace_id=workspace_id,
+                action_id=action_id,
+                status=status,
+                verification=safe_verification,
+                actor=actor,
+            )
+        except KeyError as exc:
+            raise DirectMessageActionError(
+                "NOT_FOUND", "私信动作不存在。", status=404
+            ) from exc
+        except InvalidStateTransition as exc:
+            raise DirectMessageActionError(exc.code, str(exc), status=409) from exc
+
+    def get(
+        self, workspace_id: str, action_id: str
+    ) -> DirectMessageActionRecord:
+        try:
+            return self.actions.get(workspace_id, action_id)
+        except KeyError as exc:
+            raise DirectMessageActionError(
+                "NOT_FOUND", "私信动作不存在。", status=404
+            ) from exc
+
+    def list(
+        self, workspace_id: str, *, limit: int = 100
+    ) -> list[DirectMessageActionRecord]:
+        return self.actions.list(workspace_id, limit=limit)
+
+    def to_dict(
+        self, action: DirectMessageActionRecord, *, include_message: bool = True
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "approvalExpiresAt": action.approval_expires_at,
+            "approvalId": action.approval_id,
+            "createdAt": action.created_at,
+            "dispatchedAt": action.dispatched_at,
+            "draftId": action.draft_id,
+            "id": action.id,
+            "leadId": action.lead_id,
+            "localDate": action.local_date,
+            "lookupId": action.lookup_id,
+            "messageRuleId": action.message_rule_id,
+            "messageRuleVersion": action.message_rule_version,
+            "messageSha256": action.message_sha256,
+            "status": action.status,
+            "targetDouyinId": action.target_douyin_id,
+            "targetFingerprint": action.target_fingerprint,
+            "targetNickname": action.target_nickname,
+            "targetProfileUrl": action.target_profile_url,
+            "updatedAt": action.updated_at,
+            "verification": action.verification,
+        }
+        if include_message:
+            draft = self.evidence.get_reply_draft(
+                action.workspace_id, action.draft_id
+            )
+            payload["messageText"] = draft.text
+        return payload
+
+    @staticmethod
+    def _approval_is_current(action: DirectMessageActionRecord) -> bool:
+        if not action.approval_id or not action.approval_expires_at:
+            return False
+        try:
+            expires_at = datetime.fromisoformat(action.approval_expires_at)
+        except ValueError:
+            return False
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        return expires_at > _now()
+
+    @staticmethod
+    def _require_bound_lookup(action, lookup) -> None:
+        if (
+            lookup.status != "verified"
+            or lookup.profile_url != action.target_profile_url
+            or _normalize_public_id(lookup.douyin_id or "")
+            != _normalize_public_id(action.target_douyin_id)
+        ):
+            raise DirectMessageActionError(
+                "TARGET_CHANGED",
+                "公开主页或抖音号已变化，请重新核对目标。",
+                status=409,
+            )

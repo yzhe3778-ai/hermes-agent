@@ -3437,6 +3437,26 @@ class ProfileLookupRepository:
             ).fetchone()
         return _profile_lookup(row) if row is not None else None
 
+    def list_for_leads(
+        self, workspace_id: str, lead_ids: list[str]
+    ) -> dict[str, PublicProfileLookupRecord]:
+        if not lead_ids:
+            return {}
+        placeholders = ",".join("?" for _ in lead_ids)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM native_profile_lookups
+                WHERE workspace_id = ? AND lead_id IN ({placeholders})
+                """,
+                (workspace_id, *lead_ids),
+            ).fetchall()
+        return {
+            record.lead_id: record
+            for row in rows
+            if (record := _profile_lookup(row)).lead_id is not None
+        }
+
     def list(
         self, workspace_id: str, *, limit: int = 50
     ) -> list[PublicProfileLookupRecord]:
@@ -3667,6 +3687,19 @@ class DirectMessageActionRepository:
         if row is None:
             raise KeyError(action_id)
         return _direct_message_action(row)
+
+    def get_by_idempotency_key(
+        self, workspace_id: str, idempotency_key: str
+    ) -> DirectMessageActionRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM direct_message_actions
+                WHERE workspace_id = ? AND idempotency_key = ?
+                """,
+                (workspace_id, idempotency_key),
+            ).fetchone()
+        return _direct_message_action(row) if row is not None else None
 
     def list(
         self, workspace_id: str, *, limit: int = 100
