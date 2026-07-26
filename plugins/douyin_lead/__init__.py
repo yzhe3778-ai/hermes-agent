@@ -14,7 +14,7 @@ from .tools import register_tools
 
 
 def register(ctx: Any) -> None:
-    """Register local tools, host-owned model adapters, and the analysis skill."""
+    """Register local tools, host-owned model adapters, and plugin skills."""
 
     ctx.register_auxiliary_task(
         key="douyin_lead_analysis",
@@ -41,4 +41,15 @@ def register(ctx: Any) -> None:
         "douyin-lead-analysis",
         skill_path,
         "Analyze normalized Douyin evidence and save explainable scores or knowledge-grounded drafts for human review.",
+    )
+    skill_root = Path(__file__).resolve().parent / "skills"
+    ctx.register_skill(
+        "douyin-native-profile-id-handoff",
+        skill_root / "douyin-native-profile-id-handoff" / "SKILL.md",
+        "Resolve one persisted live-room lookup to a verified public Douyin profile and visible ID without messaging.",
+    )
+    ctx.register_skill(
+        "douyin-dm-lead-recommendation",
+        skill_root / "douyin-dm-lead-recommendation" / "SKILL.md",
+        "Execute one persisted, explicitly approved private-message action with an at-most-once dispatch permit and read-back verification.",
     )

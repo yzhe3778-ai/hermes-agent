@@ -33,12 +33,14 @@ def test_plugin_registers_bounded_tools_adapters_and_namespaced_skill() -> None:
     assert {item["name"] for item in ctx.tools} == {spec.name for spec in TOOL_SPECS}
     assert runtime_analysis_adapter() is not None
     assert runtime_draft_adapter() is not None
-    assert len(ctx.skills) == 1
-    name, path, description = ctx.skills[0]
-    assert name == "douyin-lead-analysis"
-    assert path.name == "SKILL.md"
-    assert path.is_file()
-    assert "review" in description
+    assert {name for name, _path, _description in ctx.skills} == {
+        "douyin-lead-analysis",
+        "douyin-dm-lead-recommendation",
+        "douyin-native-profile-id-handoff",
+    }
+    for _name, path, _description in ctx.skills:
+        assert path.name == "SKILL.md"
+        assert path.is_file()
     assert len(ctx.auxiliary_tasks) == 1
     key, task = ctx.auxiliary_tasks[0]
     assert key == "douyin_lead_analysis"
@@ -53,3 +55,21 @@ def test_plugin_manifest_lists_every_registered_tool() -> None:
     assert set(manifest["provides_tools"]) == {
         spec.name for spec in TOOL_SPECS
     }
+
+
+def test_profile_and_dm_skills_use_immutable_ids_and_fail_closed() -> None:
+    skill_root = Path(__file__).resolve().parents[1] / "skills"
+    lookup = (
+        skill_root / "douyin-native-profile-id-handoff" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    dm = (
+        skill_root / "douyin-dm-lead-recommendation" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+
+    assert "Accept exactly one immutable `lookup_id`" in lookup
+    assert "douyin_lead_claim_profile_lookup" in lookup
+    assert "Do not retry automatically" in lookup
+    assert "Accept exactly one immutable `action_id`" in dm
+    assert "douyin_lead_claim_direct_message_dispatch" in dm
+    assert "no path in this Skill may call it again" in dm
+    assert "`douyinReply`" in dm
