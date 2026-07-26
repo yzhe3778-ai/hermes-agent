@@ -37,6 +37,23 @@ EXPECTED_TABLES = {
     "schema_migrations",
 }
 
+COMMENTS_TABLE_V3 = """
+CREATE TABLE comments (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    content_item_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    platform_comment_id TEXT,
+    author_id TEXT,
+    author_label TEXT,
+    text TEXT NOT NULL,
+    published_at TEXT,
+    canonical_hash TEXT NOT NULL,
+    raw_ref TEXT,
+    created_at TEXT NOT NULL
+);
+"""
+
 
 def test_fresh_database_enables_safety_pragmas_and_schema(tmp_path: Path) -> None:
     database = DouyinLeadDatabase(tmp_path / "douyin-lead" / "douyin_lead.db")
@@ -258,6 +275,7 @@ def test_existing_version_six_database_expands_collection_job_kind_check(
             '{}', '2026-07-18T00:00:00Z', '2026-07-18T00:00:00Z'
         );
         """
+        + COMMENTS_TABLE_V3
     )
     conn.commit()
     conn.close()
@@ -337,6 +355,7 @@ def test_version_twelve_migrates_existing_profile_lookups_without_data_loss(
             '2026-07-25T00:00:00Z', '2026-07-25T00:01:00Z'
         );
         """
+        + COMMENTS_TABLE_V3
     )
     conn.commit()
     conn.close()

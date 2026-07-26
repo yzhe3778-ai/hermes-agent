@@ -432,10 +432,11 @@ class DouyinLeadService:
                 workspace_id, job_id, limit=limit, offset=offset
             )
             lookups = self.profile_lookups.list_for_leads(
-                workspace_id, [lead.id for lead, _, _ in records]
+                workspace_id, [lead.id for lead, _, _, _ in records]
             )
             items = [
                 {
+                    "analysisModelRef": analysis_model_ref,
                     "evidence": comment_evidence_to_dict(comment, content),
                     "lead": lead_to_dict(lead),
                     "profileLookup": (
@@ -444,7 +445,7 @@ class DouyinLeadService:
                         else None
                     ),
                 }
-                for lead, comment, content in records
+                for lead, comment, content, analysis_model_ref in records
             ]
         return items, str(next_offset) if next_offset is not None else None
 

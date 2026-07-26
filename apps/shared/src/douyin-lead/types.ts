@@ -302,6 +302,7 @@ export interface LeadDetail {
 }
 
 export interface CollectionJobLeadResult {
+  analysisModelRef?: null | string;
   evidence: CommentEvidence;
   lead: Lead;
   profileLookup: ProfileLookup | null;

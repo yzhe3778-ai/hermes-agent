@@ -711,21 +711,6 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
     for version, sql in MIGRATIONS:
         if version in applied:
             continue
-        if version == 13 and conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'comments'"
-        ).fetchone() is None:
-            # Sparse migration fixtures and intentionally partial developer
-            # databases can omit the evidence table while declaring older
-            # versions. Record the additive migration as a no-op in that case.
-            conn.execute(
-                """
-                INSERT INTO schema_migrations(version, applied_at)
-                VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-                """,
-                (version,),
-            )
-            conn.commit()
-            continue
         try:
             conn.executescript(
                 "BEGIN IMMEDIATE;\n"

@@ -193,6 +193,10 @@ def test_configured_llm_failure_does_not_persist_rule_score_as_ai(
             raise RuntimeError("model unavailable")
 
     job_id = _seed_completed_job(service)
+    baseline = service.create_analysis_run(
+        "local-default", job_id, trigger_kind="manual"
+    )
+    baseline = service.execute_analysis_run("local-default", baseline.id)
     configure_runtime_analysis_adapter(FailingAnalysisAdapter())
     try:
         run = service.create_analysis_run(
@@ -205,12 +209,17 @@ def test_configured_llm_failure_does_not_persist_rule_score_as_ai(
     insights, _ = service.list_comment_insights(
         "local-default", analysis_run_id=run.id, limit=10
     )
+    leads, _ = service.list_job_results(
+        "local-default", job_id, kind="leads", cursor=None, limit=10
+    )
 
+    assert baseline.model_ref == "deterministic/v1"
     assert finished.model_ref == "fake/llm"
     assert finished.status == "failed"
     assert finished.analyzed_count == 0
     assert finished.failed_count == 1
     assert insights == []
+    assert leads[0]["analysisModelRef"] == "deterministic/v1"
 
 
 def test_unhandled_analysis_error_finishes_run_as_failed(

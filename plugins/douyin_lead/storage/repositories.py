@@ -1124,13 +1124,22 @@ class EvidenceRepository:
         limit: int,
         offset: int = 0,
     ) -> tuple[
-        list[tuple[LeadRecord, CommentRecord, ContentItemRecord]], int | None
+        list[tuple[LeadRecord, CommentRecord, ContentItemRecord, str | None]],
+        int | None,
     ]:
         with self.database.connection() as conn:
             rows = conn.execute(
                 """
                 SELECT
                   leads.*,
+                  (
+                    SELECT comment_insights.model_ref
+                    FROM comment_insights
+                    WHERE comment_insights.workspace_id = leads.workspace_id
+                      AND comment_insights.comment_id = leads.source_id
+                    ORDER BY comment_insights.created_at DESC, comment_insights.id DESC
+                    LIMIT 1
+                  ) AS evidence_analysis_model_ref,
                   comments.id AS evidence_comment_id,
                   comments.workspace_id AS evidence_comment_workspace_id,
                   comments.content_item_id AS evidence_comment_content_item_id,
@@ -1178,7 +1187,12 @@ class EvidenceRepository:
             ).fetchall()
         has_more = len(rows) > limit
         items = [
-            (_lead(row), _joined_comment(row), _joined_content_item(row))
+            (
+                _lead(row),
+                _joined_comment(row),
+                _joined_content_item(row),
+                row["evidence_analysis_model_ref"],
+            )
             for row in rows[:limit]
         ]
         return items, offset + limit if has_more else None

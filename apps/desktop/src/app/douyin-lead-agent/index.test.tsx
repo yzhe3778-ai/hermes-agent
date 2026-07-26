@@ -921,27 +921,27 @@ describe('DouyinLeadAgentView', () => {
     })
   })
 
-  it('labels deterministic scoring as rules instead of AI', async () => {
+  it('keeps an older rule-scored lead labeled as rules when a newer AI run fails', async () => {
     const completedJob: CollectionJob = {
       ...createdJob,
       counts: { ...createdJob.counts, commentsAccepted: 1, leadsCreated: 1 },
       id: 'job-completed',
       latestAnalysisRun: {
-        analyzedCount: 1,
+        analyzedCount: 0,
         collectionJobId: 'job-completed',
         comparisonKey: 'rules-v1',
         completedAt: '2026-07-18T08:02:00Z',
         createdAt: '2026-07-18T08:01:00Z',
-        eligibleForTrend: true,
-        errorCode: null,
-        errorMessage: null,
-        failedCount: 0,
-        id: 'analysis-rules',
+        eligibleForTrend: false,
+        errorCode: 'ANALYSIS_INCOMPLETE',
+        errorMessage: '分析批次未能生成任何有效洞察。',
+        failedCount: 1,
+        id: 'analysis-ai-failed',
         inputCount: 1,
-        modelRef: 'deterministic/v1',
+        modelRef: 'fake/llm',
         promptVersion: 'lead-intent-v1',
         startedAt: '2026-07-18T08:01:00Z',
-        status: 'completed',
+        status: 'failed',
         taxonomyVersion: 'lead-intent-v1',
         triggerKind: 'manual',
         updatedAt: '2026-07-18T08:02:00Z',
@@ -950,6 +950,7 @@ describe('DouyinLeadAgentView', () => {
       status: 'completed'
     }
     const candidate = {
+      analysisModelRef: 'deterministic/v1',
       evidence: leadDetail.evidence,
       lead: { ...leadDetail.lead, status: 'candidate' as const },
       profileLookup: null
@@ -964,7 +965,7 @@ describe('DouyinLeadAgentView', () => {
     renderView()
 
     fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
-    expect(await screen.findByText(/当前批次使用规则评分/)).toBeTruthy()
+    expect(await screen.findByText(/AI分析失败/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '需求线索 1' }))
 
     expect(await screen.findByText(/规则 高意向.*意向 84/)).toBeTruthy()

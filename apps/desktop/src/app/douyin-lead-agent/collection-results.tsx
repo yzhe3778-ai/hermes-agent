@@ -203,7 +203,6 @@ function LeadRows({
 
   // 高意向在前，同分按创建顺序保持稳定
   const sorted = [...items].sort((a, b) => b.lead.intentScore - a.lead.intentScore)
-  const scoringLabel = analysisModelRef?.startsWith('deterministic/') ? '规则' : 'AI'
 
   return (
     <div className="divide-y divide-(--ui-stroke-tertiary)">
@@ -211,6 +210,8 @@ function LeadRows({
         const isHighIntent = item.lead.intentScore >= 70
         const lookup = item.profileLookup
         const identity = sourceIdentity(item.evidence)
+        const scoringModelRef = item.analysisModelRef ?? analysisModelRef
+        const scoringLabel = scoringModelRef?.startsWith('deterministic/') ? '规则' : 'AI'
         const lookupAllowed =
           item.lead.status !== 'dismissed' && (isHighIntent || item.lead.status === 'qualified')
         return (
@@ -410,6 +411,7 @@ export function CollectionResults({
   })
   const analysisRun = analysisStatusQuery.data?.latestAnalysisRun ?? job.latestAnalysisRun ?? null
   const deterministicScoring = analysisRun?.modelRef.startsWith('deterministic/') ?? false
+  const analysisEngineLabel = deterministicScoring ? '规则' : 'AI'
   const analysisRunTerminal =
     analysisRun &&
     (analysisRun.status === 'completed' ||
@@ -487,12 +489,14 @@ export function CollectionResults({
       )}
       {analysisRun?.status === 'failed' && (
         <div className="border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-xs text-destructive">
-          AI 分析失败：{analysisRun.errorMessage || '模型没有生成有效结果。'} 未使用规则评分冒充 AI 结果。
+          {analysisEngineLabel}分析失败：{analysisRun.errorMessage || '分析引擎没有生成有效结果。'}
+          {analysisEngineLabel === 'AI' ? ' 未使用规则评分冒充 AI 结果。' : ''}
         </div>
       )}
       {analysisRun?.status === 'partial' && (
         <div className="border-b border-amber-500/30 bg-amber-500/5 px-4 py-2 text-xs text-amber-700">
-          AI 分析仅完成 {analysisRun.analyzedCount}/{analysisRun.inputCount} 条，其余评论未生成评分。
+          {analysisEngineLabel}分析仅完成 {analysisRun.analyzedCount}/{analysisRun.inputCount}{' '}
+          条，其余评论未生成评分。
         </div>
       )}
       {analysisRun && deterministicScoring && analysisRun.status === 'completed' && (
