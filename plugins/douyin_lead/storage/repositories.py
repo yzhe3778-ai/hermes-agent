@@ -3424,6 +3424,19 @@ class ProfileLookupRepository:
             raise KeyError(lookup_id)
         return _profile_lookup(row)
 
+    def get_for_lead(
+        self, workspace_id: str, lead_id: str
+    ) -> PublicProfileLookupRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM native_profile_lookups
+                WHERE workspace_id = ? AND lead_id = ?
+                """,
+                (workspace_id, lead_id),
+            ).fetchone()
+        return _profile_lookup(row) if row is not None else None
+
     def list(
         self, workspace_id: str, *, limit: int = 50
     ) -> list[PublicProfileLookupRecord]:

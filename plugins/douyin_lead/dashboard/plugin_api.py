@@ -32,6 +32,10 @@ from plugins.douyin_lead.domain.live_lead_qualification import (
     MessageRuleService,
     MessageRuleValidationError,
 )
+from plugins.douyin_lead.domain.live_lead_drafts import (
+    LiveLeadDraftError,
+    LiveLeadDraftService,
+)
 from plugins.douyin_lead.domain.native_chrome_handoff import (
     enqueue_lookup,
     get_lookup,
@@ -48,6 +52,7 @@ from plugins.douyin_lead.domain.service import (
     analysis_run_to_dict,
     collection_job_to_dict,
     lead_to_dict,
+    profile_lookup_to_dict,
     reply_draft_to_dict,
     report_export_to_dict,
 )
@@ -454,6 +459,9 @@ def _message_rule_to_dict(rule) -> dict[str, Any]:
 
 def _live_lead_to_dict(record) -> dict[str, Any]:
     payload = record.event.payload
+    drafts = _service().evidence.list_reply_drafts(
+        record.lead.workspace_id, record.lead.id
+    )
     return {
         "authorId": payload.get("author_id"),
         "authorLabel": payload.get("author_label"),
@@ -463,6 +471,7 @@ def _live_lead_to_dict(record) -> dict[str, Any]:
         "intentScore": record.lead.intent_score,
         "liveEventId": record.event.id,
         "liveSessionId": record.event.live_session_id,
+        "drafts": [reply_draft_to_dict(draft) for draft in drafts],
         "lookup": (
             _profile_lookup_to_dict(record.lookup)
             if record.lookup is not None
@@ -1033,6 +1042,20 @@ def update_lead_status(
     return lead_to_dict(lead)
 
 
+@router.post("/leads/{lead_id}/profile-lookup", status_code=201, response_model=None)
+def enqueue_comment_lead_profile_lookup(
+    lead_id: str,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    try:
+        lookup = _service().enqueue_comment_profile_lookup(
+            _workspace_id(request), lead_id
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+    return profile_lookup_to_dict(lookup)
+
+
 @router.post("/leads/{lead_id}/drafts", status_code=201, response_model=None)
 def generate_drafts(
     lead_id: str,
@@ -1356,6 +1379,29 @@ def get_live_lead(
     return _live_lead_to_dict(record)
 
 
+@router.post("/live-leads/{lead_id}/drafts/ensure", response_model=None)
+def ensure_live_lead_draft(
+    lead_id: str,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    database = _service().database
+    try:
+        draft = LiveLeadDraftService(database).ensure_for_lead(
+            workspace_id=_workspace_id(request),
+            lead_id=lead_id,
+        )
+    except LiveLeadDraftError as exc:
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "code": exc.code,
+                "message": str(exc),
+                "retryable": exc.retryable,
+            },
+        )
+    return reply_draft_to_dict(draft)
+
+
 @router.post("/live-sessions", status_code=201, response_model=None)
 def create_live_session(
     body: CreateLiveSessionRequest,
@@ -1481,24 +1527,7 @@ def stop_live_session(
 
 
 def _profile_lookup_to_dict(lookup) -> dict[str, Any]:
-    return {
-        "attemptCount": lookup.attempt_count,
-        "claimedAt": lookup.claimed_at,
-        "createdAt": lookup.created_at,
-        "douyinId": lookup.douyin_id,
-        "failureCode": lookup.failure_code,
-        "failureMessage": lookup.failure_message,
-        "id": lookup.id,
-        "leadId": lookup.lead_id,
-        "liveEventId": lookup.live_event_id,
-        "nickname": lookup.nickname,
-        "profileUrl": lookup.profile_url,
-        "resolvedAt": lookup.resolved_at,
-        "roomUrl": lookup.room_url,
-        "source": lookup.source,
-        "status": lookup.status,
-        "updatedAt": lookup.updated_at,
-    }
+    return profile_lookup_to_dict(lookup)
 
 
 @router.post("/profile-lookups", status_code=201, response_model=None)

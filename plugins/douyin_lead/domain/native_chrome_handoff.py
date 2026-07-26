@@ -103,7 +103,7 @@ def submit_lookup_result(
         public_id = _validate_text(
             douyin_id or "", name="douyin_id", max_length=80
         )
-    return _repository(database).resolve(
+    resolved = _repository(database).resolve(
         workspace_id=workspace_id,
         lookup_id=_validate_text(lookup_id, name="lookup_id", max_length=180),
         status=result_status,
@@ -122,6 +122,28 @@ def submit_lookup_result(
             else None
         ),
     )
+    if resolved.status == "verified" and resolved.lead_id:
+        from plugins.douyin_lead.domain.live_lead_drafts import (
+            LiveLeadDraftError,
+            LiveLeadDraftService,
+        )
+        from plugins.douyin_lead.storage.repositories import AuditEventRepository
+
+        try:
+            LiveLeadDraftService(database).ensure_for_lookup(
+                workspace_id=workspace_id,
+                lookup_id=resolved.id,
+            )
+        except LiveLeadDraftError as exc:
+            AuditEventRepository(database).append(
+                workspace_id=workspace_id,
+                actor="system",
+                action="direct_message_draft.failed",
+                target=resolved.lead_id,
+                result=exc.code,
+                payload={"lookup_id": resolved.id},
+            )
+    return resolved
 
 
 def save_verified_lookup(
