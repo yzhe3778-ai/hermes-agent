@@ -134,6 +134,10 @@ git -C "$MEDIACRAWLER_CHECKOUT" apply --check \
   /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-creator-cap-v1.patch
 git -C "$MEDIACRAWLER_CHECKOUT" apply \
   /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-douyin-creator-cap-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply --check \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-public-creator-metrics-v1.patch
+git -C "$MEDIACRAWLER_CHECKOUT" apply \
+  /Users/ruoyu/Documents/diannao/hermes-agent/plugins/douyin_lead/patches/mediacrawler-public-creator-metrics-v1.patch
 ```
 
 适配器会验证补丁标记与关键截断逻辑；缺失时返回

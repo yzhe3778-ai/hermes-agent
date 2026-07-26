@@ -29,6 +29,7 @@ from .collector import (
     ExternalRunStatus,
     LogPage,
     RawComment,
+    RawCreator,
     RawRecord,
     raw_record_from_mapping,
 )
@@ -41,6 +42,7 @@ SEARCH_STREAM_PATCH_MARKER = "HERMES_DOUYIN_SEARCH_STREAM_PATCH_V1"
 PERSISTENT_PROFILE_PATCH_MARKER = "HERMES_PERSISTENT_PROFILE_PATCH_V1"
 NAVIGATION_PATCH_MARKER = "HERMES_DOUYIN_NAVIGATION_PATCH_V1"
 CREATOR_CAP_PATCH_MARKER = "HERMES_DOUYIN_CREATOR_CAP_PATCH_V1"
+PUBLIC_CREATOR_METRICS_PATCH_MARKER = "HERMES_PUBLIC_CREATOR_METRICS_PATCH_V1"
 
 
 def _now() -> str:
@@ -56,6 +58,7 @@ class CheckoutVerification:
     error_code: str | None = None
     poc_cap_enforced: bool = False
     persistent_profile_supported: bool = False
+    public_creator_metrics_supported: bool = False
 
 
 def _git_head(checkout: Path) -> str | None:
@@ -159,6 +162,7 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
 
     poc_cap_enforced = False
     persistent_profile_supported = False
+    public_creator_metrics_supported = False
     try:
         core_path = (root / "media_platform" / "douyin" / "core.py").resolve(strict=True)
         core_path.relative_to(root)
@@ -223,9 +227,29 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
                 "HERMES_DOUYIN_PROFILE_DIR",
             )
         )
+        store_path = (root / "store" / "douyin" / "__init__.py").resolve(
+            strict=True
+        )
+        store_path.relative_to(root)
+        if store_path.stat().st_size > 2_000_000:
+            raise ValueError("Douyin store source is unexpectedly large")
+        store_source = store_path.read_text(encoding="utf-8")
+        public_creator_metrics_supported = all(
+            marker in store_source
+            for marker in (
+                PUBLIC_CREATOR_METRICS_PATCH_MARKER,
+                '"creator_hash"',
+                '"follower_count"',
+                '"following_count"',
+                '"total_favorited"',
+                '"aweme_count"',
+                "store_creator(creator=public_creator)",
+            )
+        )
     except (OSError, UnicodeError, ValueError):
         poc_cap_enforced = False
         persistent_profile_supported = False
+        public_creator_metrics_supported = False
 
     return CheckoutVerification(
         True,
@@ -234,6 +258,7 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
         f"browser_data/cdp_{profile_name}",
         poc_cap_enforced=poc_cap_enforced,
         persistent_profile_supported=persistent_profile_supported,
+        public_creator_metrics_supported=public_creator_metrics_supported,
     )
 
 
@@ -361,6 +386,11 @@ class MediaCrawlerAdapter:
             raise MediaCrawlerAdapterError(
                 "COLLECTOR_VERSION_MISMATCH",
                 "MediaCrawler checkout is missing the reviewed Hermes integration patches",
+            )
+        if spec.mode == "creator" and not verification.public_creator_metrics_supported:
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_VERSION_MISMATCH",
+                "MediaCrawler checkout is missing the reviewed public creator metrics patch",
             )
         if self._active_run_id:
             active = self._runs[self._active_run_id]
@@ -494,12 +524,21 @@ class MediaCrawlerAdapter:
             else self._search_work_ids(run)
         )
         allowed_work_ids: set[str] = set()
+        allowed_creator_hashes: set[str] = set()
         seen_comment_ids: set[str] = set()
+        seen_creator_hashes: set[str] = set()
         comments_per_work: dict[str, int] = defaultdict(int)
         current_files = self._list_data_files()
         ordered = sorted(
             current_files,
-            key=lambda item: (0 if "_contents_" in item.name else 1, item.path),
+            key=lambda item: (
+                0
+                if "_contents_" in item.name
+                else 1
+                if "_comments_" in item.name
+                else 2,
+                item.path,
+            ),
         )
         for data_file in ordered:
             if not data_file.name.startswith(f"{run.spec.mode}_"):
@@ -527,7 +566,13 @@ class MediaCrawlerAdapter:
                 raise MediaCrawlerAdapterError(
                     "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler data preview is incomplete"
                 )
-            record_type = "content" if "_contents_" in data_file.name else "comment"
+            record_type = (
+                "content"
+                if "_contents_" in data_file.name
+                else "comment"
+                if "_comments_" in data_file.name
+                else "creator"
+            )
             for raw in records[start_index : data_file.record_count]:
                 if not isinstance(raw, Mapping):
                     raise MediaCrawlerAdapterError(
@@ -557,7 +602,19 @@ class MediaCrawlerAdapter:
                     if len(allowed_work_ids) >= run.spec.works_limit:
                         continue
                     allowed_work_ids.add(record.platform_item_id)
+                    if record.author_id:
+                        allowed_creator_hashes.add(record.author_id)
                     yield record
+                    continue
+                if record_type == "creator":
+                    creator = cast(RawCreator, record)
+                    if (
+                        creator.author_id not in allowed_creator_hashes
+                        or creator.author_id in seen_creator_hashes
+                    ):
+                        continue
+                    seen_creator_hashes.add(creator.author_id)
+                    yield creator
                     continue
 
                 comment = cast(RawComment, record)
@@ -630,7 +687,11 @@ class MediaCrawlerAdapter:
             path = str(raw.get("path") or "")
             if not name.startswith(("search_", "detail_", "creator_")) or not name.endswith(".json"):
                 continue
-            if "_contents_" not in name and "_comments_" not in name:
+            if (
+                "_contents_" not in name
+                and "_comments_" not in name
+                and "_creators_" not in name
+            ):
                 continue
             try:
                 count = int(raw.get("record_count") or 0)

@@ -7,7 +7,12 @@ from typing import Any
 import httpx
 import pytest
 
-from plugins.douyin_lead.adapters.collector import CollectionSpec, RawComment, RawContentItem
+from plugins.douyin_lead.adapters.collector import (
+    CollectionSpec,
+    RawComment,
+    RawContentItem,
+    RawCreator,
+)
 from plugins.douyin_lead.adapters.mediacrawler import (
     CheckoutVerification,
     MediaCrawlerAdapter,
@@ -26,6 +31,7 @@ def _verified_checkout() -> CheckoutVerification:
         message="isolated profile verified",
         profile_dir="browser_data/cdp_dy_user_data_dir",
         poc_cap_enforced=True,
+        public_creator_metrics_supported=True,
     )
 
 
@@ -70,6 +76,7 @@ class FakeMediaCrawlerServer:
                 "create_time": 1752796820,
             },
         ]
+        self.creator_records: list[dict[str, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -145,6 +152,13 @@ class FakeMediaCrawlerServer:
                             "modified_at": 1,
                             "record_count": len(self.comment_records) if after_run else 1,
                         },
+                        {
+                            "name": f"{self.data_prefix}_creators_2026-07-18.json",
+                            "path": f"douyin/json/{self.data_prefix}_creators_2026-07-18.json",
+                            "size": 100,
+                            "modified_at": 1,
+                            "record_count": len(self.creator_records),
+                        },
                     ]
                 },
             )
@@ -162,6 +176,14 @@ class FakeMediaCrawlerServer:
                 json={
                     "data": self.comment_records,
                     "total": len(self.comment_records),
+                },
+            )
+        if path.endswith("_creators_2026-07-18.json"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": self.creator_records,
+                    "total": len(self.creator_records),
                 },
             )
         return httpx.Response(404, json={"detail": "missing"})
@@ -404,6 +426,42 @@ def test_start_creator_mode_sends_creator_ids_without_keywords(
     assert "specified_ids" not in fake_server.start_payload
 
 
+def test_creator_mode_requires_reviewed_public_metrics_patch(
+    fake_server: FakeMediaCrawlerServer,
+) -> None:
+    client = httpx.Client(
+        base_url="http://127.0.0.1:8080",
+        transport=httpx.MockTransport(fake_server),
+    )
+    adapter = MediaCrawlerAdapter(
+        "http://127.0.0.1:8080",
+        client=client,
+        checkout_verifier=lambda: CheckoutVerification(
+            ready=True,
+            commit=TESTED_COMMIT,
+            message="creator metrics patch missing",
+            profile_dir="browser_data/cdp_dy_user_data_dir",
+            poc_cap_enforced=True,
+            public_creator_metrics_supported=False,
+        ),
+    )
+
+    with pytest.raises(MediaCrawlerAdapterError) as error:
+        adapter.start(
+            CollectionSpec(
+                keywords=(),
+                works_limit=3,
+                comments_per_work=20,
+                poc=True,
+                mode="creator",
+                creator_ids=("MS4wLjABAAAA_test",),
+            )
+        )
+
+    assert error.value.code == "COLLECTOR_VERSION_MISMATCH"
+    assert fake_server.start_payload is None
+
+
 def test_creator_mode_reads_creator_prefix_files_and_caps_works(
     adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
 ) -> None:
@@ -414,6 +472,11 @@ def test_creator_mode_reads_creator_prefix_files_and_caps_works(
             "aweme_id": "creator-work-1",
             "aweme_url": "https://www.douyin.com/video/creator-work-1",
             "title": "创作者作品1",
+            "creator_hash": "matching-creator",
+            "liked_count": "101",
+            "comment_count": "20",
+            "share_count": "5",
+            "collected_count": "9",
         },
         {
             "aweme_id": "creator-work-2",
@@ -434,6 +497,25 @@ def test_creator_mode_reads_creator_prefix_files_and_caps_works(
     fake_server.comment_records = [
         {"comment_id": "c-comment-1", "aweme_id": "creator-work-1", "content": "真实评论"},
     ]
+    fake_server.creator_records = [
+        {
+            "creator_hash": "other-creator",
+            "nickname": "其***他",
+            "follower_count": 1,
+        },
+        {
+            "creator_hash": "matching-creator",
+            "nickname": "木***厂",
+            "follower_count": "12000",
+            "following_count": "50",
+            "total_favorited": "9999",
+            "aweme_count": "42",
+            "gender": 1,
+            "signature": "should never enter the contract",
+            "uid": "raw-uid",
+            "sec_uid": "raw-sec-uid",
+        },
+    ]
 
     run = adapter.start(CollectionSpec(
         keywords=(),
@@ -448,12 +530,22 @@ def test_creator_mode_reads_creator_prefix_files_and_caps_works(
 
     contents = [r for r in records if isinstance(r, RawContentItem)]
     comments = [r for r in records if isinstance(r, RawComment)]
+    creators = [r for r in records if isinstance(r, RawCreator)]
     assert len(contents) == 3
     assert [r.platform_item_id for r in contents] == [
         "creator-work-1", "creator-work-2", "creator-work-3",
     ]
     assert len(comments) == 1
     assert comments[0].platform_item_id == "creator-work-1"
+    assert len(creators) == 1
+    assert creators[0].author_id == "matching-creator"
+    assert creators[0].follower_count == 12000
+    assert contents[0].source_metadata == {
+        "collected_count": "9",
+        "comment_count": "20",
+        "liked_count": "101",
+        "share_count": "5",
+    }
 
 
 def test_creator_mode_requires_creator_ids() -> None:
@@ -734,6 +826,15 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
         'user_data_dir = os.environ.get("HERMES_DOUYIN_PROFILE_DIR")\n',
         encoding="utf-8",
     )
+    store_path = checkout / "store" / "douyin" / "__init__.py"
+    store_path.parent.mkdir(parents=True)
+    store_path.write_text(
+        "# HERMES_PUBLIC_CREATOR_METRICS_PATCH_V1\n"
+        'public_creator = {"creator_hash": creator_hash, "follower_count": 1, '
+        '"following_count": 2, "total_favorited": 3, "aweme_count": 4}\n'
+        "await DouyinStoreFactory.create_store().store_creator(creator=public_creator)\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(
         "plugins.douyin_lead.adapters.mediacrawler._git_head",
         lambda _checkout: TESTED_COMMIT,
@@ -744,6 +845,19 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
     assert verified.profile_dir == "browser_data/cdp_dy_user_data_dir"
     assert verified.poc_cap_enforced is True
     assert verified.persistent_profile_supported is True
+    assert verified.public_creator_metrics_supported is True
+
+    store_path.write_text("# unpatched store\n", encoding="utf-8")
+    missing_creator_metrics = inspect_mediacrawler_checkout(checkout)
+    assert missing_creator_metrics.ready is True
+    assert missing_creator_metrics.public_creator_metrics_supported is False
+    store_path.write_text(
+        "# HERMES_PUBLIC_CREATOR_METRICS_PATCH_V1\n"
+        'public_creator = {"creator_hash": creator_hash, "follower_count": 1, '
+        '"following_count": 2, "total_favorited": 3, "aweme_count": 4}\n'
+        "await DouyinStoreFactory.create_store().store_creator(creator=public_creator)\n",
+        encoding="utf-8",
+    )
 
     client_path.write_text("# unpatched client\n", encoding="utf-8")
     missing_search_patch = inspect_mediacrawler_checkout(checkout)

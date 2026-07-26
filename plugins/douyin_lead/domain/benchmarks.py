@@ -187,7 +187,7 @@ def project_public_item_metrics(raw_item: Mapping[str, Any] | None) -> dict[str,
             "collectCount": None,
         }
 
-    stats = raw_item.get("statistics") or raw_item.get("interact_info") or {}
+    stats = raw_item.get("statistics") or raw_item.get("interact_info") or raw_item
     if not isinstance(stats, Mapping):
         stats = {}
 
@@ -200,11 +200,60 @@ def project_public_item_metrics(raw_item: Mapping[str, Any] | None) -> dict[str,
             return int(value.strip())
         return None
 
+    def _first(*values: Any) -> Any:
+        return next((value for value in values if value is not None), None)
+
     return {
-        "diggCount": _int(stats.get("digg_count")),
+        "diggCount": _int(_first(stats.get("digg_count"), stats.get("liked_count"))),
         "commentCount": _int(stats.get("comment_count")),
         "shareCount": _int(stats.get("share_count")),
-        "collectCount": _int(stats.get("collect_count")),
+        "collectCount": _int(
+            _first(stats.get("collect_count"), stats.get("collected_count"))
+        ),
+    }
+
+
+def benchmark_data_completeness(
+    *,
+    account_metrics: Mapping[str, Any],
+    works: list[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Describe whether a bounded public snapshot contains its expected fields."""
+    account_fields = (
+        "followerCount",
+        "followingCount",
+        "totalFavorited",
+        "awemeCount",
+    )
+    work_fields = ("diggCount", "commentCount", "shareCount", "collectCount")
+    missing_fields = [
+        f"account.{field}"
+        for field in account_fields
+        if account_metrics.get(field) is None
+    ]
+    for index, work in enumerate(works):
+        missing_fields.extend(
+            f"works[{index}].{field}"
+            for field in work_fields
+            if work.get(field) is None
+        )
+
+    expected = len(account_fields) + len(works) * len(work_fields)
+    available = expected - len(missing_fields)
+    complete = bool(works) and not missing_fields
+    return {
+        "accountMetricsAvailable": sum(
+            account_metrics.get(field) is not None for field in account_fields
+        ),
+        "accountMetricsExpected": len(account_fields),
+        "complete": complete,
+        "completenessRate": round(available / expected, 4) if expected else 0.0,
+        "missingFieldCount": len(missing_fields),
+        "missingFields": missing_fields,
+        "workMetricsAvailable": sum(
+            work.get(field) is not None for work in works for field in work_fields
+        ),
+        "workMetricsExpected": len(works) * len(work_fields),
     }
 
 

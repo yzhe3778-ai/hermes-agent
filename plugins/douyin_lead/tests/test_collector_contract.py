@@ -2,7 +2,13 @@ from pathlib import Path
 
 import pytest
 
-from plugins.douyin_lead.adapters.collector import CollectionSpec, RawComment, RawContentItem
+from plugins.douyin_lead.adapters.collector import (
+    CollectionSpec,
+    RawComment,
+    RawContentItem,
+    RawCreator,
+    raw_record_from_mapping,
+)
 from plugins.douyin_lead.adapters.fake_collector import FakeCollectorAdapter
 
 
@@ -65,3 +71,43 @@ def test_unknown_run_is_rejected() -> None:
 
     with pytest.raises(KeyError):
         collector.status("missing-run")
+
+
+def test_creator_contract_keeps_only_public_aggregates() -> None:
+    record = raw_record_from_mapping(
+        {
+            "record_type": "creator",
+            "creator_hash": "anonymous-hash",
+            "nickname": "木***厂",
+            "follower_count": "12000",
+            "following_count": 50,
+            "total_favorited": "9999",
+            "aweme_count": 42,
+            "gender": 1,
+            "avatar": "https://example.invalid/avatar.jpg",
+            "signature": "private",
+            "ip_location": "private",
+            "uid": "raw-uid",
+            "sec_uid": "raw-sec-uid",
+            "phone": "13800000000",
+        }
+    )
+
+    assert isinstance(record, RawCreator)
+    assert record.author_id == "anonymous-hash"
+    assert record.display_name == "木***厂"
+    assert record.follower_count == 12000
+    assert record.following_count == 50
+    assert record.total_favorited == 9999
+    assert record.aweme_count == 42
+    serialized = repr(record).lower()
+    for forbidden in (
+        "gender",
+        "avatar",
+        "signature",
+        "ip_location",
+        "raw-uid",
+        "raw-sec-uid",
+        "13800000000",
+    ):
+        assert forbidden not in serialized

@@ -54,6 +54,7 @@ from plugins.douyin_lead.domain.state_machine import (
 )
 from plugins.douyin_lead.domain.benchmarks import (
     BenchmarkValidationError,
+    benchmark_data_completeness,
     canonical_public_douyin_profile_url,
     collector_supports_public_creator_research,
     draft_summary_from_public_evidence,
@@ -833,7 +834,6 @@ class DouyinLeadService:
         from plugins.douyin_lead.adapters.collector import CollectionSpec
         from plugins.douyin_lead.domain.benchmarks import (
             draft_summary_from_public_evidence,
-            empty_public_metrics,
             project_public_creator_info,
             project_public_item_metrics,
         )
@@ -908,9 +908,12 @@ class DouyinLeadService:
 
         works: list[dict[str, Any]] = []
         comments: list[dict[str, Any]] = []
-        item_snapshots: list[Any] = []
         creator_info: dict[str, Any] | None = None
-        from plugins.douyin_lead.adapters.collector import RawContentItem, RawComment
+        from plugins.douyin_lead.adapters.collector import (
+            RawComment,
+            RawContentItem,
+            RawCreator,
+        )
 
         for record in records:
             if isinstance(record, RawContentItem):
@@ -926,20 +929,18 @@ class DouyinLeadService:
                         **metrics,
                     }
                 )
-                item_snapshots.append(
-                    self.benchmarks.create_item_snapshot(
-                        workspace_id=workspace_id,
-                        benchmark_snapshot_id=snapshot.id,
-                        content_item_id=None,
-                        platform_item_id=record.platform_item_id,
-                        title=record.title,
-                        url=record.url,
-                        digg_count=metrics.get("diggCount"),
-                        comment_count=metrics.get("commentCount"),
-                        share_count=metrics.get("shareCount"),
-                        collect_count=metrics.get("collectCount"),
-                        published_at=record.published_at,
-                    )
+                self.benchmarks.create_item_snapshot(
+                    workspace_id=workspace_id,
+                    benchmark_snapshot_id=snapshot.id,
+                    content_item_id=None,
+                    platform_item_id=record.platform_item_id,
+                    title=record.title,
+                    url=record.url,
+                    digg_count=metrics.get("diggCount"),
+                    comment_count=metrics.get("commentCount"),
+                    share_count=metrics.get("shareCount"),
+                    collect_count=metrics.get("collectCount"),
+                    published_at=record.published_at,
                 )
             elif isinstance(record, RawComment):
                 comments.append(
@@ -949,8 +950,23 @@ class DouyinLeadService:
                         "publishedAt": record.published_at,
                     }
                 )
+            elif isinstance(record, RawCreator):
+                creator_info = {
+                    "nickname": record.display_name,
+                    "follower_count": record.follower_count,
+                    "following_count": record.following_count,
+                    "total_favorited": record.total_favorited,
+                    "aweme_count": record.aweme_count,
+                }
 
         projected = project_public_creator_info(creator_info)
+        completeness = benchmark_data_completeness(
+            account_metrics=projected,
+            works=works,
+        )
+        research_status = (
+            "completed" if completeness["complete"] else "partial"
+        )
         draft = draft_summary_from_public_evidence(
             display_name=projected.get("displayName") or account.display_name,
             profile_url=account.profile_url,
@@ -961,7 +977,7 @@ class DouyinLeadService:
         finished = self.benchmarks.finish_snapshot(
             workspace_id,
             snapshot.id,
-            status="completed",
+            status=research_status,
             follower_count=projected.get("followerCount"),
             following_count=projected.get("followingCount"),
             total_favorited=projected.get("totalFavorited"),
@@ -972,8 +988,11 @@ class DouyinLeadService:
                 "mode": "public_creator_profile",
                 "requested": True,
                 "completed": True,
+                "dataComplete": completeness["complete"],
                 "worksLimit": works_limit,
                 "commentsPerWork": comments_per_work,
+                "commentCapacity": len(works) * comments_per_work,
+                **completeness,
             },
             summary={
                 "draft": draft,
@@ -989,7 +1008,7 @@ class DouyinLeadService:
         updated_account = self.benchmarks.update_account_status(
             workspace_id,
             account.id,
-            research_status="completed",
+            research_status=research_status,
             display_name=projected.get("displayName"),
             platform_account_id=account.platform_account_id,
             last_error_code=None,
@@ -998,13 +1017,14 @@ class DouyinLeadService:
         self.audit.append(
             workspace_id=workspace_id,
             actor="current-user",
-            action="benchmark_research.completed",
+            action=f"benchmark_research.{research_status}",
             target=updated_account.id,
-            result="accepted",
+            result=research_status,
             payload={
                 "snapshot_id": finished.id,
                 "works": len(works),
                 "comments": len(comments),
+                "missing_fields": completeness["missingFieldCount"],
             },
         )
         return self.get_benchmark_account_detail(workspace_id, updated_account.id)

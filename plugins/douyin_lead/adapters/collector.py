@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal, Mapping, Protocol, runtime_checkable
 
@@ -101,7 +102,25 @@ class RawComment:
     record_type: Literal["comment"] = "comment"
 
 
-RawRecord = RawContentItem | RawComment
+@dataclass(frozen=True)
+class RawCreator:
+    """Public aggregate creator data emitted by the reviewed sidecar patch.
+
+    ``author_id`` is an anonymized hash used only to bind this record to the
+    collected works. Raw platform IDs and private profile fields never enter
+    the collector contract.
+    """
+
+    author_id: str
+    display_name: str | None
+    follower_count: int | None
+    following_count: int | None
+    total_favorited: int | None
+    aweme_count: int | None
+    record_type: Literal["creator"] = "creator"
+
+
+RawRecord = RawContentItem | RawComment | RawCreator
 
 
 def _bounded_metadata(raw: Mapping[str, Any], known: set[str]) -> dict[str, Any]:
@@ -117,6 +136,18 @@ def _bounded_metadata(raw: Mapping[str, Any], known: set[str]) -> dict[str, Any]
 
 def raw_record_from_mapping(raw: Mapping[str, Any]) -> RawRecord:
     record_type = raw.get("record_type")
+    if record_type == "creator":
+        author_id = str(raw.get("creator_hash") or "").strip()
+        if not author_id:
+            raise ValueError("creator record requires an anonymized creator hash")
+        return RawCreator(
+            author_id=author_id,
+            display_name=_optional_string(raw.get("nickname")),
+            follower_count=_optional_int(raw.get("follower_count")),
+            following_count=_optional_int(raw.get("following_count")),
+            total_favorited=_optional_int(raw.get("total_favorited")),
+            aweme_count=_optional_int(raw.get("aweme_count")),
+        )
     if record_type == "content" or (record_type is None and raw.get("aweme_url")):
         known = {
             "record_type",
@@ -177,6 +208,17 @@ def _optional_string(value: Any) -> str | None:
         return None
     normalized = str(value).strip()
     return normalized or None
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    normalized = str(value).strip()
+    if not normalized or not re.fullmatch(r"-?\d+", normalized):
+        return None
+    return int(normalized)
 
 
 @runtime_checkable

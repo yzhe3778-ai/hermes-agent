@@ -40,6 +40,13 @@ The reviewed
 applies the requested work limit to creator pagination and detail callbacks.
 Without it, upstream creator mode can fetch every public work before Hermes
 truncates imported results, exceeding the non-commercial POC request budget.
+The reviewed
+[`patches/mediacrawler-public-creator-metrics-v1.patch`](./patches/mediacrawler-public-creator-metrics-v1.patch)
+replaces the upstream teaching edition's creator-storage no-op with a strict
+public aggregate projection. It stores only an anonymized creator hash, masked
+nickname, follower/following/favorited/work counts, and a timestamp. Gender,
+avatar, signature, IP location, contact fields, raw `uid`, and raw `sec_uid`
+remain excluded.
 
 Hermes may start the separately installed WebUI with its checkout-local Python
 environment and bind it to the configured loopback port. Process ownership is
@@ -111,6 +118,9 @@ Used endpoints:
 12. Apply the creator-cap patch so creator pagination and detail fetching stop
     at `CRAWLER_MAX_NOTES_COUNT`; import-time truncation remains a second
     boundary, not the primary request limit.
+13. Apply the public-creator-metrics patch before creator research. The adapter
+    requires its marker for creator mode and reads the resulting creator record
+    only after matching its anonymized hash to a collected work.
 
 ### Commercial gate
 

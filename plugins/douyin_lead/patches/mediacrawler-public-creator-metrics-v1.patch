@@ -1,0 +1,31 @@
+diff --git a/store/douyin/__init__.py b/store/douyin/__init__.py
+index a1e9207..ec9bedd 100644
+--- a/store/douyin/__init__.py
++++ b/store/douyin/__init__.py
+@@ -217,8 +217,24 @@ async def update_dy_aweme_comment(aweme_id: str, comment_item: Dict):
+ 
+ 
+ async def save_creator(user_id: str, creator: Dict):
+-    # 教学版：创作者个人资料(昵称/性别/头像/签名/IP/粉丝数等)不再落库，防骚扰。
+-    return
++    # HERMES_PUBLIC_CREATOR_METRICS_PATCH_V1
++    # Persist only public aggregate metrics needed for one-account research.
++    # Private profile attributes and raw platform IDs remain excluded.
++    del user_id
++    user_info = creator.get("user", creator) if isinstance(creator, dict) else {}
++    creator_hash = anonymize_user_id(user_info.get("uid"))
++    if not creator_hash:
++        return
++    public_creator = {
++        "creator_hash": creator_hash,
++        "nickname": mask_nickname(user_info.get("nickname")),
++        "follower_count": user_info.get("follower_count"),
++        "following_count": user_info.get("following_count"),
++        "total_favorited": user_info.get("total_favorited"),
++        "aweme_count": user_info.get("aweme_count"),
++        "last_modify_ts": utils.get_current_timestamp(),
++    }
++    await DouyinStoreFactory.create_store().store_creator(creator=public_creator)
+ 
+ 
+ async def update_dy_aweme_image(aweme_id, pic_content, extension_file_name):

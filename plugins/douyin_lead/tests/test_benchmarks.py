@@ -199,6 +199,21 @@ def test_public_creator_projection_whitelists_fields_and_drops_private() -> None
     metrics = project_public_item_metrics(raw_item)
     assert metrics == {"diggCount": 100, "commentCount": 5, "shareCount": 3, "collectCount": 2}
 
+    flat_metrics = project_public_item_metrics(
+        {
+            "liked_count": "101",
+            "comment_count": "20",
+            "share_count": "5",
+            "collected_count": "9",
+        }
+    )
+    assert flat_metrics == {
+        "diggCount": 101,
+        "commentCount": 20,
+        "shareCount": 5,
+        "collectCount": 9,
+    }
+
     empty_metrics = project_public_item_metrics(None)
     assert empty_metrics == {
         "diggCount": None,
