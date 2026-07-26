@@ -21,10 +21,15 @@ from plugins.douyin_lead.domain.models import (
     ContentItemRecord,
     DemandClusterMemberRecord,
     DemandClusterRecord,
+    DirectMessageActionRecord,
+    DirectMessageAutomationPolicyRecord,
     InsightReviewRecord,
     LeadRecord,
+    LeadRuleMatchRecord,
     LiveEventRecord,
     LiveSessionRecord,
+    MessageRuleRecord,
+    PublicProfileLookupRecord,
     ReplyActionRecord,
     ReplyDraftRecord,
     ReportExportRecord,
@@ -33,6 +38,7 @@ from plugins.douyin_lead.domain.models import (
 from plugins.douyin_lead.domain.state_machine import (
     InvalidStateTransition,
     require_collection_job_transition,
+    require_direct_message_action_transition,
     require_reply_action_transition,
     require_reply_draft_transition,
 )
@@ -214,6 +220,102 @@ def _live_event(row: sqlite3.Row) -> LiveEventRecord:
         event_key=row["event_key"],
         payload=json.loads(row["payload_json"]),
         observed_at=row["observed_at"],
+    )
+
+
+def _message_rule(row: sqlite3.Row) -> MessageRuleRecord:
+    return MessageRuleRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        name=row["name"],
+        keywords=json.loads(row["keywords_json"]),
+        normalized_keywords=json.loads(row["normalized_keywords_json"]),
+        reply_template=row["reply_template"],
+        version=int(row["version"]),
+        enabled=bool(row["enabled"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _lead_rule_match(row: sqlite3.Row) -> LeadRuleMatchRecord:
+    return LeadRuleMatchRecord(
+        lead_id=row["lead_id"],
+        workspace_id=row["workspace_id"],
+        live_event_id=row["live_event_id"],
+        message_rule_id=row["message_rule_id"],
+        message_rule_version=int(row["message_rule_version"]),
+        rule_snapshot=json.loads(row["rule_snapshot_json"]),
+        matched_keywords=json.loads(row["matched_keywords_json"]),
+        source_text_sha256=row["source_text_sha256"],
+        created_at=row["created_at"],
+    )
+
+
+def _profile_lookup(row: sqlite3.Row) -> PublicProfileLookupRecord:
+    return PublicProfileLookupRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        lead_id=row["lead_id"],
+        live_event_id=row["live_event_id"],
+        nickname=row["nickname"],
+        room_url=row["room_url"],
+        source=row["source"],
+        status=row["status"],
+        profile_url=row["profile_url"],
+        douyin_id=row["douyin_id"],
+        attempt_count=int(row["attempt_count"]),
+        failure_code=row["failure_code"],
+        failure_message=row["failure_message"],
+        claimed_at=row["claimed_at"],
+        resolved_at=row["resolved_at"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _direct_message_action(row: sqlite3.Row) -> DirectMessageActionRecord:
+    return DirectMessageActionRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        lead_id=row["lead_id"],
+        lookup_id=row["lookup_id"],
+        draft_id=row["draft_id"],
+        message_rule_id=row["message_rule_id"],
+        message_rule_version=int(row["message_rule_version"]),
+        local_date=row["local_date"],
+        idempotency_key=row["idempotency_key"],
+        target_profile_url=row["target_profile_url"],
+        target_douyin_id=row["target_douyin_id"],
+        target_nickname=row["target_nickname"],
+        target_fingerprint=row["target_fingerprint"],
+        message_sha256=row["message_sha256"],
+        status=row["status"],
+        approval_id=row["approval_id"],
+        approval_expires_at=row["approval_expires_at"],
+        dispatch_owner=row["dispatch_owner"],
+        dispatch_token_sha256=row["dispatch_token_sha256"],
+        dispatched_at=row["dispatched_at"],
+        verification=json.loads(row["verification_json"])
+        if row["verification_json"]
+        else None,
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _direct_message_policy(
+    row: sqlite3.Row,
+) -> DirectMessageAutomationPolicyRecord:
+    return DirectMessageAutomationPolicyRecord(
+        workspace_id=row["workspace_id"],
+        mode=row["mode"],
+        daily_cap=int(row["daily_cap"]),
+        enabled_rule_ids=json.loads(row["enabled_rule_ids_json"]),
+        circuit_breaker_open=bool(row["circuit_breaker_open"]),
+        circuit_breaker_reason=row["circuit_breaker_reason"],
+        explicitly_enabled_at=row["explicitly_enabled_at"],
+        updated_at=row["updated_at"],
     )
 
 
@@ -3071,3 +3173,731 @@ class BenchmarkRepository:
                 "SELECT * FROM benchmark_item_snapshots WHERE id = ?", (record_id,)
             ).fetchone()
         return _benchmark_item_snapshot(row)
+
+
+class MessageRuleRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def create(
+        self,
+        *,
+        workspace_id: str,
+        name: str,
+        keywords: list[str],
+        normalized_keywords: list[str],
+        reply_template: str,
+        enabled: bool = True,
+    ) -> MessageRuleRecord:
+        record_id = _id("rule")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO message_rules(
+                    id, workspace_id, name, keywords_json,
+                    normalized_keywords_json, reply_template, version,
+                    enabled, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    name,
+                    _json(keywords),
+                    _json(normalized_keywords),
+                    reply_template,
+                    int(enabled),
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM message_rules WHERE id = ?", (record_id,)
+            ).fetchone()
+        return _message_rule(row)
+
+    def get(self, workspace_id: str, rule_id: str) -> MessageRuleRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM message_rules
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (workspace_id, rule_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(rule_id)
+        return _message_rule(row)
+
+    def list(self, workspace_id: str) -> list[MessageRuleRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM message_rules
+                WHERE workspace_id = ?
+                ORDER BY created_at, id
+                """,
+                (workspace_id,),
+            ).fetchall()
+        return [_message_rule(row) for row in rows]
+
+    def update(
+        self,
+        *,
+        workspace_id: str,
+        rule_id: str,
+        name: str,
+        keywords: list[str],
+        normalized_keywords: list[str],
+        reply_template: str,
+        enabled: bool,
+    ) -> MessageRuleRecord:
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE message_rules
+                SET name = ?, keywords_json = ?, normalized_keywords_json = ?,
+                    reply_template = ?, enabled = ?, version = version + 1,
+                    updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    name,
+                    _json(keywords),
+                    _json(normalized_keywords),
+                    reply_template,
+                    int(enabled),
+                    _now(),
+                    workspace_id,
+                    rule_id,
+                ),
+            )
+            if result.rowcount != 1:
+                raise KeyError(rule_id)
+            row = conn.execute(
+                "SELECT * FROM message_rules WHERE workspace_id = ? AND id = ?",
+                (workspace_id, rule_id),
+            ).fetchone()
+        return _message_rule(row)
+
+
+class LeadRuleMatchRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def create(
+        self,
+        *,
+        workspace_id: str,
+        lead_id: str,
+        live_event_id: str,
+        rule: MessageRuleRecord,
+        matched_keywords: list[str],
+        source_text_sha256: str,
+    ) -> LeadRuleMatchRecord:
+        snapshot = {
+            "id": rule.id,
+            "name": rule.name,
+            "keywords": rule.keywords,
+            "normalized_keywords": rule.normalized_keywords,
+            "reply_template": rule.reply_template,
+            "version": rule.version,
+        }
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO lead_rule_matches(
+                    lead_id, workspace_id, live_event_id, message_rule_id,
+                    message_rule_version, rule_snapshot_json,
+                    matched_keywords_json, source_text_sha256, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    lead_id,
+                    workspace_id,
+                    live_event_id,
+                    rule.id,
+                    rule.version,
+                    _json(snapshot),
+                    _json(matched_keywords),
+                    source_text_sha256,
+                    _now(),
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT * FROM lead_rule_matches
+                WHERE workspace_id = ? AND live_event_id = ?
+                """,
+                (workspace_id, live_event_id),
+            ).fetchone()
+        return _lead_rule_match(row)
+
+    def get_for_lead(
+        self, workspace_id: str, lead_id: str
+    ) -> LeadRuleMatchRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM lead_rule_matches
+                WHERE workspace_id = ? AND lead_id = ?
+                """,
+                (workspace_id, lead_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(lead_id)
+        return _lead_rule_match(row)
+
+
+class ProfileLookupRepository:
+    RETRYABLE_STATUSES = frozenset({"ambiguous", "not_found", "blocked", "failed"})
+    RESULT_STATUSES = frozenset(
+        {"verified", "ambiguous", "not_found", "blocked", "failed"}
+    )
+
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def enqueue(
+        self,
+        *,
+        workspace_id: str,
+        nickname: str,
+        room_url: str,
+        source: str,
+        lead_id: str | None = None,
+        live_event_id: str | None = None,
+    ) -> PublicProfileLookupRecord:
+        record_id = _id("profile_lookup")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO native_profile_lookups(
+                    id, workspace_id, lead_id, live_event_id, nickname,
+                    room_url, source, status, profile_url, douyin_id,
+                    attempt_count, failure_code, failure_message, claimed_at,
+                    resolved_at, created_at, updated_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, NULL,
+                    0, NULL, NULL, NULL, NULL, ?, ?
+                )
+                """,
+                (
+                    record_id,
+                    workspace_id,
+                    lead_id,
+                    live_event_id,
+                    nickname,
+                    room_url,
+                    source,
+                    now,
+                    now,
+                ),
+            )
+            if lead_id is None:
+                row = conn.execute(
+                    "SELECT * FROM native_profile_lookups WHERE id = ?",
+                    (record_id,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT * FROM native_profile_lookups
+                    WHERE workspace_id = ? AND lead_id = ?
+                    """,
+                    (workspace_id, lead_id),
+                ).fetchone()
+        return _profile_lookup(row)
+
+    def get(self, workspace_id: str, lookup_id: str) -> PublicProfileLookupRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM native_profile_lookups
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (workspace_id, lookup_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(lookup_id)
+        return _profile_lookup(row)
+
+    def list(
+        self, workspace_id: str, *, limit: int = 50
+    ) -> list[PublicProfileLookupRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM native_profile_lookups
+                WHERE workspace_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (workspace_id, limit),
+            ).fetchall()
+        return [_profile_lookup(row) for row in rows]
+
+    def claim(
+        self, *, workspace_id: str, lookup_id: str
+    ) -> PublicProfileLookupRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE native_profile_lookups
+                SET status = 'resolving', attempt_count = attempt_count + 1,
+                    claimed_at = ?, failure_code = NULL,
+                    failure_message = NULL, updated_at = ?
+                WHERE workspace_id = ? AND id = ? AND status = 'queued'
+                """,
+                (now, now, workspace_id, lookup_id),
+            )
+            if result.rowcount != 1:
+                current = conn.execute(
+                    """
+                    SELECT status FROM native_profile_lookups
+                    WHERE workspace_id = ? AND id = ?
+                    """,
+                    (workspace_id, lookup_id),
+                ).fetchone()
+                if current is None:
+                    raise KeyError(lookup_id)
+                raise InvalidStateTransition(
+                    "profile lookup", current["status"], "resolving"
+                )
+            row = conn.execute(
+                "SELECT * FROM native_profile_lookups WHERE id = ?",
+                (lookup_id,),
+            ).fetchone()
+        return _profile_lookup(row)
+
+    def resolve(
+        self,
+        *,
+        workspace_id: str,
+        lookup_id: str,
+        status: str,
+        profile_url: str | None = None,
+        douyin_id: str | None = None,
+        failure_code: str | None = None,
+        failure_message: str | None = None,
+    ) -> PublicProfileLookupRecord:
+        if status not in self.RESULT_STATUSES:
+            raise ValueError(f"unsupported lookup result status: {status}")
+        if status == "verified" and (not profile_url or not douyin_id):
+            raise ValueError("verified lookup requires profile_url and douyin_id")
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE native_profile_lookups
+                SET status = ?, profile_url = ?, douyin_id = ?,
+                    failure_code = ?, failure_message = ?, resolved_at = ?,
+                    updated_at = ?
+                WHERE workspace_id = ? AND id = ? AND status = 'resolving'
+                """,
+                (
+                    status,
+                    profile_url if status == "verified" else None,
+                    douyin_id if status == "verified" else None,
+                    failure_code,
+                    failure_message,
+                    now,
+                    now,
+                    workspace_id,
+                    lookup_id,
+                ),
+            )
+            if result.rowcount != 1:
+                current = conn.execute(
+                    """
+                    SELECT status FROM native_profile_lookups
+                    WHERE workspace_id = ? AND id = ?
+                    """,
+                    (workspace_id, lookup_id),
+                ).fetchone()
+                if current is None:
+                    raise KeyError(lookup_id)
+                raise InvalidStateTransition(
+                    "profile lookup", current["status"], status
+                )
+            row = conn.execute(
+                "SELECT * FROM native_profile_lookups WHERE id = ?",
+                (lookup_id,),
+            ).fetchone()
+        return _profile_lookup(row)
+
+    def retry(
+        self, *, workspace_id: str, lookup_id: str
+    ) -> PublicProfileLookupRecord:
+        now = _now()
+        placeholders = ",".join("?" for _ in self.RETRYABLE_STATUSES)
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                f"""
+                UPDATE native_profile_lookups
+                SET status = 'queued', profile_url = NULL, douyin_id = NULL,
+                    failure_code = NULL, failure_message = NULL,
+                    claimed_at = NULL, resolved_at = NULL, updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                  AND status IN ({placeholders})
+                """,
+                (
+                    now,
+                    workspace_id,
+                    lookup_id,
+                    *sorted(self.RETRYABLE_STATUSES),
+                ),
+            )
+            if result.rowcount != 1:
+                current = conn.execute(
+                    """
+                    SELECT status FROM native_profile_lookups
+                    WHERE workspace_id = ? AND id = ?
+                    """,
+                    (workspace_id, lookup_id),
+                ).fetchone()
+                if current is None:
+                    raise KeyError(lookup_id)
+                raise InvalidStateTransition(
+                    "profile lookup", current["status"], "queued"
+                )
+            row = conn.execute(
+                "SELECT * FROM native_profile_lookups WHERE id = ?",
+                (lookup_id,),
+            ).fetchone()
+        return _profile_lookup(row)
+
+
+class DuplicateDirectMessageAction(RuntimeError):
+    code = "DIRECT_MESSAGE_ALREADY_EXISTS"
+
+
+class DirectMessageActionRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def create(
+        self,
+        *,
+        workspace_id: str,
+        lead_id: str,
+        lookup_id: str,
+        draft_id: str,
+        message_rule_id: str,
+        message_rule_version: int,
+        local_date: str,
+        idempotency_key: str,
+        target_profile_url: str,
+        target_douyin_id: str,
+        target_nickname: str,
+        target_fingerprint: str,
+        message_sha256: str,
+    ) -> DirectMessageActionRecord:
+        record_id = _id("dm_action")
+        now = _now()
+        try:
+            with self.database.transaction() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO direct_message_actions(
+                        id, workspace_id, lead_id, lookup_id, draft_id,
+                        message_rule_id, message_rule_version, local_date,
+                        idempotency_key, target_profile_url, target_douyin_id,
+                        target_nickname, target_fingerprint, message_sha256,
+                        status, created_at, updated_at
+                    ) VALUES (
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        'pending_approval', ?, ?
+                    )
+                    """,
+                    (
+                        record_id,
+                        workspace_id,
+                        lead_id,
+                        lookup_id,
+                        draft_id,
+                        message_rule_id,
+                        message_rule_version,
+                        local_date,
+                        idempotency_key,
+                        target_profile_url,
+                        target_douyin_id,
+                        target_nickname,
+                        target_fingerprint,
+                        message_sha256,
+                        now,
+                        now,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM direct_message_actions WHERE id = ?",
+                    (record_id,),
+                ).fetchone()
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateDirectMessageAction(idempotency_key) from exc
+        return _direct_message_action(row)
+
+    def get(
+        self, workspace_id: str, action_id: str
+    ) -> DirectMessageActionRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM direct_message_actions
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (workspace_id, action_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(action_id)
+        return _direct_message_action(row)
+
+    def list(
+        self, workspace_id: str, *, limit: int = 100
+    ) -> list[DirectMessageActionRecord]:
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM direct_message_actions
+                WHERE workspace_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (workspace_id, limit),
+            ).fetchall()
+        return [_direct_message_action(row) for row in rows]
+
+    def approve(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        approval_id: str,
+        approval_expires_at: str,
+    ) -> DirectMessageActionRecord:
+        require_direct_message_action_transition("pending_approval", "approved")
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE direct_message_actions
+                SET status = 'approved', approval_id = ?,
+                    approval_expires_at = ?, updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                  AND status = 'pending_approval'
+                """,
+                (
+                    approval_id,
+                    approval_expires_at,
+                    _now(),
+                    workspace_id,
+                    action_id,
+                ),
+            )
+            if result.rowcount != 1:
+                self._raise_transition(conn, workspace_id, action_id, "approved")
+            row = conn.execute(
+                "SELECT * FROM direct_message_actions WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+        return _direct_message_action(row)
+
+    def claim_target_verified(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        approval_id: str,
+        dispatch_owner: str,
+    ) -> DirectMessageActionRecord:
+        require_direct_message_action_transition("approved", "target_verified")
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE direct_message_actions
+                SET status = 'target_verified', dispatch_owner = ?,
+                    updated_at = ?
+                WHERE workspace_id = ? AND id = ? AND status = 'approved'
+                  AND approval_id = ?
+                """,
+                (
+                    dispatch_owner,
+                    _now(),
+                    workspace_id,
+                    action_id,
+                    approval_id,
+                ),
+            )
+            if result.rowcount != 1:
+                self._raise_transition(
+                    conn, workspace_id, action_id, "target_verified"
+                )
+            row = conn.execute(
+                "SELECT * FROM direct_message_actions WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+        return _direct_message_action(row)
+
+    def claim_dispatch(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        dispatch_owner: str,
+        dispatch_token_sha256: str,
+        actor: str,
+    ) -> DirectMessageActionRecord:
+        require_direct_message_action_transition("target_verified", "dispatched")
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE direct_message_actions
+                SET status = 'dispatched', dispatch_token_sha256 = ?,
+                    dispatched_at = ?, updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                  AND status = 'target_verified' AND dispatch_owner = ?
+                """,
+                (
+                    dispatch_token_sha256,
+                    now,
+                    now,
+                    workspace_id,
+                    action_id,
+                    dispatch_owner,
+                ),
+            )
+            if result.rowcount != 1:
+                self._raise_transition(conn, workspace_id, action_id, "dispatched")
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, actor, action, target, result,
+                    payload_json, created_at
+                ) VALUES (?, ?, ?, 'direct_message_dispatch_claimed', ?,
+                          'dispatched', ?, ?)
+                """,
+                (
+                    _id("audit"),
+                    workspace_id,
+                    actor,
+                    action_id,
+                    _json({"dispatch_owner": dispatch_owner}),
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM direct_message_actions WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+        return _direct_message_action(row)
+
+    def finalize(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+        status: str,
+        verification: dict[str, Any],
+        actor: str,
+    ) -> DirectMessageActionRecord:
+        with self.database.transaction() as conn:
+            current = conn.execute(
+                """
+                SELECT * FROM direct_message_actions
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (workspace_id, action_id),
+            ).fetchone()
+            if current is None:
+                raise KeyError(action_id)
+            if current["status"] == status == "verified":
+                return _direct_message_action(current)
+            require_direct_message_action_transition(current["status"], status)
+            now = _now()
+            conn.execute(
+                """
+                UPDATE direct_message_actions
+                SET status = ?, verification_json = ?, updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (
+                    status,
+                    _json(verification),
+                    now,
+                    workspace_id,
+                    action_id,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_events(
+                    id, workspace_id, actor, action, target, result,
+                    payload_json, created_at
+                ) VALUES (?, ?, ?, 'direct_message_finalized', ?, ?, ?, ?)
+                """,
+                (
+                    _id("audit"),
+                    workspace_id,
+                    actor,
+                    action_id,
+                    status,
+                    _json(verification),
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM direct_message_actions WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+        return _direct_message_action(row)
+
+    @staticmethod
+    def _raise_transition(
+        conn: sqlite3.Connection,
+        workspace_id: str,
+        action_id: str,
+        target: str,
+    ) -> None:
+        current = conn.execute(
+            """
+            SELECT status FROM direct_message_actions
+            WHERE workspace_id = ? AND id = ?
+            """,
+            (workspace_id, action_id),
+        ).fetchone()
+        if current is None:
+            raise KeyError(action_id)
+        raise InvalidStateTransition(
+            "direct message action", current["status"], target
+        )
+
+
+class DirectMessageAutomationPolicyRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def get_or_create(
+        self, workspace_id: str
+    ) -> DirectMessageAutomationPolicyRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO direct_message_automation_policies(
+                    workspace_id, mode, daily_cap, enabled_rule_ids_json,
+                    circuit_breaker_open, updated_at
+                ) VALUES (?, 'manual', 10, '[]', 0, ?)
+                """,
+                (workspace_id, now),
+            )
+            row = conn.execute(
+                """
+                SELECT * FROM direct_message_automation_policies
+                WHERE workspace_id = ?
+                """,
+                (workspace_id,),
+            ).fetchone()
+        return _direct_message_policy(row)

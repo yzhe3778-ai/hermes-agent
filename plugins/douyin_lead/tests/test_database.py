@@ -23,8 +23,13 @@ EXPECTED_TABLES = {
     "demand_clusters",
     "insight_reviews",
     "leads",
+    "lead_rule_matches",
     "live_events",
     "live_sessions",
+    "message_rules",
+    "native_profile_lookups",
+    "direct_message_actions",
+    "direct_message_automation_policies",
     "reply_actions",
     "reply_drafts",
     "report_export_templates",
@@ -70,7 +75,7 @@ def test_fresh_database_enables_safety_pragmas_and_schema(tmp_path: Path) -> Non
     assert journal_mode.lower() == "wal"
     assert foreign_keys == 1
     assert tables == EXPECTED_TABLES
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     assert "author_label" in content_columns
     assert "author_label" in comment_columns
     assert {
@@ -104,7 +109,7 @@ def test_database_initialization_is_idempotent(tmp_path: Path) -> None:
             "SELECT COUNT(*) FROM schema_migrations"
         ).fetchone()[0]
 
-    assert migration_count == 11
+    assert migration_count == 12
 
 
 def test_existing_version_one_database_is_upgraded_without_data_loss(
@@ -182,7 +187,7 @@ def test_existing_version_one_database_is_upgraded_without_data_loss(
     assert existing == "job_existing"
     assert content_links == 1
     assert comment_links == 1
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
 
 def test_collection_jobs_accept_video_comment_kind(tmp_path: Path) -> None:
@@ -273,4 +278,87 @@ def test_existing_version_six_database_expands_collection_job_kind_check(
 
     assert existing == "keyword_search"
     assert created.kind == "video_comments"
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+
+def test_version_twelve_migrates_existing_profile_lookups_without_data_loss(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "douyin_lead.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE schema_migrations(
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT NOT NULL
+        );
+        INSERT INTO schema_migrations(version, applied_at)
+        VALUES
+            (1, '2026-07-18T00:00:00Z'),
+            (2, '2026-07-18T00:00:00Z'),
+            (3, '2026-07-18T00:00:00Z'),
+            (4, '2026-07-18T00:00:00Z'),
+            (5, '2026-07-18T00:00:00Z'),
+            (6, '2026-07-18T00:00:00Z'),
+            (7, '2026-07-18T00:00:00Z'),
+            (8, '2026-07-18T00:00:00Z'),
+            (9, '2026-07-18T00:00:00Z'),
+            (10, '2026-07-18T00:00:00Z'),
+            (11, '2026-07-18T00:00:00Z');
+        CREATE TABLE native_profile_lookups (
+            id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            nickname TEXT NOT NULL,
+            room_url TEXT NOT NULL,
+            source TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (
+                status IN ('queued', 'verified', 'ambiguous', 'not_found', 'blocked')
+            ),
+            profile_url TEXT,
+            douyin_id TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX native_profile_lookups_workspace_created_idx
+            ON native_profile_lookups(workspace_id, created_at DESC);
+        INSERT INTO native_profile_lookups(
+            id, workspace_id, nickname, room_url, source, status,
+            profile_url, douyin_id, created_at, updated_at
+        ) VALUES (
+            'profile_lookup_existing', 'local-default', '测试用户',
+            'https://live.douyin.com/123', 'embedded-live-comment', 'verified',
+            'https://www.douyin.com/user/example', 'public-id',
+            '2026-07-25T00:00:00Z', '2026-07-25T00:01:00Z'
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    DouyinLeadDatabase(path).initialize()
+
+    with sqlite3.connect(path) as upgraded:
+        upgraded.row_factory = sqlite3.Row
+        row = upgraded.execute(
+            "SELECT * FROM native_profile_lookups WHERE id = ?",
+            ("profile_lookup_existing",),
+        ).fetchone()
+        columns = {
+            info[1]
+            for info in upgraded.execute("PRAGMA table_info(native_profile_lookups)")
+        }
+
+    assert row is not None
+    assert row["status"] == "verified"
+    assert row["douyin_id"] == "public-id"
+    assert row["attempt_count"] == 0
+    assert row["lead_id"] is None
+    assert {
+        "attempt_count",
+        "claimed_at",
+        "failure_code",
+        "failure_message",
+        "lead_id",
+        "live_event_id",
+        "resolved_at",
+    } <= columns

@@ -129,6 +129,93 @@ class LiveEventRecord:
 
 
 @dataclass(frozen=True)
+class MessageRuleRecord:
+    id: str
+    workspace_id: str
+    name: str
+    keywords: list[str]
+    normalized_keywords: list[str]
+    reply_template: str
+    version: int
+    enabled: bool
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class LeadRuleMatchRecord:
+    lead_id: str
+    workspace_id: str
+    live_event_id: str
+    message_rule_id: str
+    message_rule_version: int
+    rule_snapshot: dict[str, Any]
+    matched_keywords: list[str]
+    source_text_sha256: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class PublicProfileLookupRecord:
+    id: str
+    workspace_id: str
+    lead_id: str | None
+    live_event_id: str | None
+    nickname: str
+    room_url: str
+    source: str
+    status: str
+    profile_url: str | None
+    douyin_id: str | None
+    attempt_count: int
+    failure_code: str | None
+    failure_message: str | None
+    claimed_at: str | None
+    resolved_at: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class DirectMessageActionRecord:
+    id: str
+    workspace_id: str
+    lead_id: str
+    lookup_id: str
+    draft_id: str
+    message_rule_id: str
+    message_rule_version: int
+    local_date: str
+    idempotency_key: str
+    target_profile_url: str
+    target_douyin_id: str
+    target_nickname: str
+    target_fingerprint: str
+    message_sha256: str
+    status: str
+    approval_id: str | None
+    approval_expires_at: str | None
+    dispatch_owner: str | None
+    dispatch_token_sha256: str | None
+    dispatched_at: str | None
+    verification: dict[str, Any] | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class DirectMessageAutomationPolicyRecord:
+    workspace_id: str
+    mode: str
+    daily_cap: int
+    enabled_rule_ids: list[str]
+    circuit_breaker_open: bool
+    circuit_breaker_reason: str | None
+    explicitly_enabled_at: str | None
+    updated_at: str
+
+
+@dataclass(frozen=True)
 class ReplyActionRecord:
     id: str
     workspace_id: str

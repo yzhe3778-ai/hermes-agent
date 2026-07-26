@@ -522,6 +522,153 @@ CREATE INDEX demand_cluster_members_insight_idx
 """
 
 
+MIGRATION_12 = """
+CREATE TABLE message_rules (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    keywords_json TEXT NOT NULL,
+    normalized_keywords_json TEXT NOT NULL,
+    reply_template TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (version >= 1),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, name)
+);
+CREATE INDEX message_rules_workspace_enabled_idx
+    ON message_rules(workspace_id, enabled, updated_at DESC);
+
+CREATE TABLE lead_rule_matches (
+    lead_id TEXT PRIMARY KEY REFERENCES leads(id) ON DELETE RESTRICT,
+    workspace_id TEXT NOT NULL,
+    live_event_id TEXT NOT NULL REFERENCES live_events(id) ON DELETE RESTRICT,
+    message_rule_id TEXT NOT NULL REFERENCES message_rules(id) ON DELETE RESTRICT,
+    message_rule_version INTEGER NOT NULL CHECK (message_rule_version >= 1),
+    rule_snapshot_json TEXT NOT NULL,
+    matched_keywords_json TEXT NOT NULL,
+    source_text_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(workspace_id, live_event_id)
+);
+CREATE INDEX lead_rule_matches_workspace_rule_idx
+    ON lead_rule_matches(workspace_id, message_rule_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS native_profile_lookups (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    nickname TEXT NOT NULL,
+    room_url TEXT NOT NULL,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (
+        status IN ('queued', 'verified', 'ambiguous', 'not_found', 'blocked')
+    ),
+    profile_url TEXT,
+    douyin_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+DROP INDEX IF EXISTS native_profile_lookups_workspace_created_idx;
+ALTER TABLE native_profile_lookups RENAME TO native_profile_lookups_legacy;
+
+CREATE TABLE native_profile_lookups (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    lead_id TEXT,
+    live_event_id TEXT,
+    nickname TEXT NOT NULL,
+    room_url TEXT NOT NULL,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (
+        status IN (
+            'queued', 'resolving', 'verified', 'ambiguous',
+            'not_found', 'blocked', 'failed'
+        )
+    ),
+    profile_url TEXT,
+    douyin_id TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    failure_code TEXT,
+    failure_message TEXT,
+    claimed_at TEXT,
+    resolved_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (
+        status != 'verified'
+        OR (profile_url IS NOT NULL AND douyin_id IS NOT NULL)
+    )
+);
+INSERT INTO native_profile_lookups(
+    id, workspace_id, nickname, room_url, source, status,
+    profile_url, douyin_id, attempt_count, resolved_at, created_at, updated_at
+)
+SELECT
+    id, workspace_id, nickname, room_url, source, status,
+    profile_url, douyin_id, 0,
+    CASE WHEN status = 'verified' THEN updated_at ELSE NULL END,
+    created_at, updated_at
+FROM native_profile_lookups_legacy;
+DROP TABLE native_profile_lookups_legacy;
+CREATE INDEX native_profile_lookups_workspace_created_idx
+    ON native_profile_lookups(workspace_id, created_at DESC);
+CREATE INDEX native_profile_lookups_workspace_status_idx
+    ON native_profile_lookups(workspace_id, status, updated_at);
+CREATE UNIQUE INDEX native_profile_lookups_lead_idx
+    ON native_profile_lookups(workspace_id, lead_id)
+    WHERE lead_id IS NOT NULL;
+
+CREATE TABLE direct_message_actions (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    lead_id TEXT NOT NULL REFERENCES leads(id) ON DELETE RESTRICT,
+    lookup_id TEXT NOT NULL REFERENCES native_profile_lookups(id) ON DELETE RESTRICT,
+    draft_id TEXT NOT NULL REFERENCES reply_drafts(id) ON DELETE RESTRICT,
+    message_rule_id TEXT NOT NULL REFERENCES message_rules(id) ON DELETE RESTRICT,
+    message_rule_version INTEGER NOT NULL CHECK (message_rule_version >= 1),
+    local_date TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    target_profile_url TEXT NOT NULL,
+    target_douyin_id TEXT NOT NULL,
+    target_nickname TEXT NOT NULL,
+    target_fingerprint TEXT NOT NULL,
+    message_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (
+        status IN (
+            'pending_approval', 'approved', 'target_verified', 'dispatched',
+            'verified', 'verification_failed', 'unknown', 'blocked'
+        )
+    ),
+    approval_id TEXT,
+    approval_expires_at TEXT,
+    dispatch_owner TEXT,
+    dispatch_token_sha256 TEXT,
+    dispatched_at TEXT,
+    verification_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, idempotency_key)
+);
+CREATE INDEX direct_message_actions_workspace_status_idx
+    ON direct_message_actions(workspace_id, status, updated_at DESC);
+CREATE INDEX direct_message_actions_lead_idx
+    ON direct_message_actions(workspace_id, lead_id, created_at DESC);
+
+CREATE TABLE direct_message_automation_policies (
+    workspace_id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL DEFAULT 'manual' CHECK (mode IN ('manual', 'automatic')),
+    daily_cap INTEGER NOT NULL DEFAULT 10 CHECK (daily_cap BETWEEN 1 AND 200),
+    enabled_rule_ids_json TEXT NOT NULL DEFAULT '[]',
+    circuit_breaker_open INTEGER NOT NULL DEFAULT 0 CHECK (
+        circuit_breaker_open IN (0, 1)
+    ),
+    circuit_breaker_reason TEXT,
+    explicitly_enabled_at TEXT,
+    updated_at TEXT NOT NULL
+);
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -534,6 +681,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (9, MIGRATION_9),
     (10, MIGRATION_10),
     (11, MIGRATION_11),
+    (12, MIGRATION_12),
 )
 
 

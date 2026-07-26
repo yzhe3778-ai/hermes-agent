@@ -9,9 +9,15 @@ from plugins.douyin_lead.storage.repositories import (
     AuditEventRepository,
     CollectionEventRepository,
     CollectionJobRepository,
+    DirectMessageActionRepository,
+    DirectMessageAutomationPolicyRepository,
+    DuplicateDirectMessageAction,
     DuplicateIdempotencyKey,
     EvidenceRepository,
+    LeadRuleMatchRepository,
     LiveEventRepository,
+    MessageRuleRepository,
+    ProfileLookupRepository,
     ReplyActionRepository,
 )
 
@@ -309,3 +315,240 @@ def test_collection_events_are_idempotent_and_append_only(
                 "UPDATE collection_events SET event_type = 'rewritten' WHERE id = ?",
                 (first.id,),
             )
+
+
+def test_message_rule_update_versions_without_changing_match_snapshot(
+    database: DouyinLeadDatabase,
+) -> None:
+    rules = MessageRuleRepository(database)
+    rule = rules.create(
+        workspace_id="local-default",
+        name="价格咨询",
+        keywords=["  报价  "],
+        normalized_keywords=["报价"],
+        reply_template="您好，这是第一版。",
+    )
+    events = LiveEventRepository(database)
+    session = events.create_session(
+        workspace_id="local-default",
+        room_url="https://live.douyin.com/123",
+        browser_partition="persist:hermes-browser-douyin-operator",
+    )
+    event, _ = events.append(
+        workspace_id="local-default",
+        live_session_id=session.id,
+        event_type="comment",
+        event_key="room:123:event:rule",
+        payload={"nickname": "测试用户", "text": "可以报价吗"},
+    )
+    lead = EvidenceRepository(database).create_lead(
+        workspace_id="local-default",
+        source_kind="live_event",
+        source_id=event.id,
+        intent_score=100,
+        intent_labels=["keyword_match"],
+        risk_labels=[],
+        rationale="命中规则：价格咨询",
+        status="qualified",
+    )
+    match = LeadRuleMatchRepository(database).create(
+        workspace_id="local-default",
+        lead_id=lead.id,
+        live_event_id=event.id,
+        rule=rule,
+        matched_keywords=["报价"],
+        source_text_sha256="source-sha",
+    )
+
+    updated = rules.update(
+        workspace_id="local-default",
+        rule_id=rule.id,
+        name=rule.name,
+        keywords=["报价", "价格"],
+        normalized_keywords=["报价", "价格"],
+        reply_template="您好，这是第二版。",
+        enabled=True,
+    )
+
+    assert updated.version == 2
+    assert match.message_rule_version == 1
+    assert match.rule_snapshot["reply_template"] == "您好，这是第一版。"
+
+
+def test_profile_lookup_claim_resolve_and_explicit_retry(
+    database: DouyinLeadDatabase,
+) -> None:
+    lookups = ProfileLookupRepository(database)
+    queued = lookups.enqueue(
+        workspace_id="local-default",
+        nickname="测试用户",
+        room_url="https://live.douyin.com/123",
+        source="embedded-live-comment",
+    )
+
+    resolving = lookups.claim(
+        workspace_id="local-default",
+        lookup_id=queued.id,
+    )
+    assert resolving.status == "resolving"
+    assert resolving.attempt_count == 1
+
+    failed = lookups.resolve(
+        workspace_id="local-default",
+        lookup_id=queued.id,
+        status="blocked",
+        failure_code="RISK_CONTROL",
+        failure_message="页面出现风险提示",
+    )
+    assert failed.status == "blocked"
+    with pytest.raises(InvalidStateTransition):
+        lookups.claim(workspace_id="local-default", lookup_id=queued.id)
+
+    retried = lookups.retry(
+        workspace_id="local-default",
+        lookup_id=queued.id,
+    )
+    assert retried.status == "queued"
+    assert retried.attempt_count == 1
+
+
+def test_direct_message_dispatch_claim_is_at_most_once_and_audited(
+    database: DouyinLeadDatabase,
+) -> None:
+    evidence = EvidenceRepository(database)
+    events = LiveEventRepository(database)
+    session = events.create_session(
+        workspace_id="local-default",
+        room_url="https://live.douyin.com/123",
+        browser_partition="persist:hermes-browser-douyin-operator",
+    )
+    event, _ = events.append(
+        workspace_id="local-default",
+        live_session_id=session.id,
+        event_type="comment",
+        event_key="room:123:event:dm",
+        payload={"nickname": "测试用户", "text": "想了解价格"},
+    )
+    lead = evidence.create_lead(
+        workspace_id="local-default",
+        source_kind="live_event",
+        source_id=event.id,
+        intent_score=100,
+        intent_labels=["keyword_match"],
+        risk_labels=[],
+        rationale="命中规则",
+        status="qualified",
+    )
+    rule = MessageRuleRepository(database).create(
+        workspace_id="local-default",
+        name="价格咨询",
+        keywords=["价格"],
+        normalized_keywords=["价格"],
+        reply_template="您好，可以为您介绍。",
+    )
+    lookup = ProfileLookupRepository(database).enqueue(
+        workspace_id="local-default",
+        lead_id=lead.id,
+        live_event_id=event.id,
+        nickname="测试用户",
+        room_url=session.room_url,
+        source="live-lead-qualification",
+    )
+    ProfileLookupRepository(database).claim(
+        workspace_id="local-default",
+        lookup_id=lookup.id,
+    )
+    lookup = ProfileLookupRepository(database).resolve(
+        workspace_id="local-default",
+        lookup_id=lookup.id,
+        status="verified",
+        profile_url="https://www.douyin.com/user/example",
+        douyin_id="public-id",
+    )
+    draft = evidence.create_reply_draft(
+        workspace_id="local-default",
+        lead_id=lead.id,
+        knowledge_refs=[{"rule_id": rule.id, "version": rule.version}],
+        text="您好，可以为您介绍。",
+        text_sha256="message-sha",
+        model_ref="deterministic/rule-template",
+    )
+    actions = DirectMessageActionRepository(database)
+    action = actions.create(
+        workspace_id="local-default",
+        lead_id=lead.id,
+        lookup_id=lookup.id,
+        draft_id=draft.id,
+        message_rule_id=rule.id,
+        message_rule_version=rule.version,
+        local_date="2026-07-26",
+        idempotency_key="daily-idem",
+        target_profile_url=lookup.profile_url or "",
+        target_douyin_id=lookup.douyin_id or "",
+        target_nickname=lookup.nickname,
+        target_fingerprint="target-sha",
+        message_sha256=draft.text_sha256,
+    )
+    approved = actions.approve(
+        workspace_id="local-default",
+        action_id=action.id,
+        approval_id="approval-1",
+        approval_expires_at="2099-01-01T00:00:00Z",
+    )
+    actions.claim_target_verified(
+        workspace_id="local-default",
+        action_id=approved.id,
+        approval_id=approved.approval_id or "",
+        dispatch_owner="worker-1",
+    )
+
+    dispatched = actions.claim_dispatch(
+        workspace_id="local-default",
+        action_id=action.id,
+        dispatch_owner="worker-1",
+        dispatch_token_sha256="token-sha",
+        actor="skill",
+    )
+
+    assert dispatched.status == "dispatched"
+    with pytest.raises(InvalidStateTransition):
+        actions.claim_dispatch(
+            workspace_id="local-default",
+            action_id=action.id,
+            dispatch_owner="worker-1",
+            dispatch_token_sha256="second-token-sha",
+            actor="skill",
+        )
+    audit = AuditEventRepository(database).list_for_target(
+        "local-default", action.id
+    )
+    assert [event.action for event in audit] == [
+        "direct_message_dispatch_claimed"
+    ]
+    with pytest.raises(DuplicateDirectMessageAction):
+        actions.create(
+            workspace_id="local-default",
+            lead_id=lead.id,
+            lookup_id=lookup.id,
+            draft_id=draft.id,
+            message_rule_id=rule.id,
+            message_rule_version=rule.version,
+            local_date="2026-07-26",
+            idempotency_key="daily-idem",
+            target_profile_url=lookup.profile_url or "",
+            target_douyin_id=lookup.douyin_id or "",
+            target_nickname=lookup.nickname,
+            target_fingerprint="target-sha",
+            message_sha256=draft.text_sha256,
+        )
+
+
+def test_direct_message_policy_defaults_to_manual(
+    database: DouyinLeadDatabase,
+) -> None:
+    policy = DirectMessageAutomationPolicyRepository(database).get_or_create(
+        "local-default"
+    )
+
+    assert policy.mode == "manual"
+    assert policy.circuit_breaker_open is False

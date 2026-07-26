@@ -25,6 +25,23 @@ REPLY_ACTION_TRANSITIONS: Mapping[str, Set[str]] = {
     "verified": frozenset(),
 }
 
+DIRECT_MESSAGE_ACTION_TRANSITIONS: Mapping[str, Set[str]] = {
+    "approved": frozenset({"target_verified", "blocked"}),
+    "blocked": frozenset(),
+    "dispatched": frozenset(
+        {"verified", "verification_failed", "unknown", "blocked"}
+    ),
+    "pending_approval": frozenset({"approved"}),
+    "target_verified": frozenset({"dispatched", "blocked"}),
+    "unknown": frozenset(
+        {"verified", "verification_failed", "unknown", "blocked"}
+    ),
+    "verification_failed": frozenset(
+        {"verified", "unknown", "verification_failed"}
+    ),
+    "verified": frozenset(),
+}
+
 REPLY_DRAFT_TRANSITIONS: Mapping[str, Set[str]] = {
     "approved": frozenset({"superseded"}),
     "generated": frozenset({"needs_review", "superseded"}),
@@ -52,6 +69,11 @@ def require_collection_job_transition(current: str, target: str) -> None:
 def require_reply_action_transition(current: str, target: str) -> None:
     if target not in REPLY_ACTION_TRANSITIONS.get(current, frozenset()):
         raise InvalidStateTransition("reply action", current, target)
+
+
+def require_direct_message_action_transition(current: str, target: str) -> None:
+    if target not in DIRECT_MESSAGE_ACTION_TRANSITIONS.get(current, frozenset()):
+        raise InvalidStateTransition("direct message action", current, target)
 
 
 def require_reply_draft_transition(current: str, target: str) -> None:
