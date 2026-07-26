@@ -921,6 +921,56 @@ describe('DouyinLeadAgentView', () => {
     })
   })
 
+  it('labels deterministic scoring as rules instead of AI', async () => {
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      counts: { ...createdJob.counts, commentsAccepted: 1, leadsCreated: 1 },
+      id: 'job-completed',
+      latestAnalysisRun: {
+        analyzedCount: 1,
+        collectionJobId: 'job-completed',
+        comparisonKey: 'rules-v1',
+        completedAt: '2026-07-18T08:02:00Z',
+        createdAt: '2026-07-18T08:01:00Z',
+        eligibleForTrend: true,
+        errorCode: null,
+        errorMessage: null,
+        failedCount: 0,
+        id: 'analysis-rules',
+        inputCount: 1,
+        modelRef: 'deterministic/v1',
+        promptVersion: 'lead-intent-v1',
+        startedAt: '2026-07-18T08:01:00Z',
+        status: 'completed',
+        taxonomyVersion: 'lead-intent-v1',
+        triggerKind: 'manual',
+        updatedAt: '2026-07-18T08:02:00Z',
+        workspaceId: 'local-default'
+      },
+      status: 'completed'
+    }
+    const candidate = {
+      evidence: leadDetail.evidence,
+      lead: { ...leadDetail.lead, status: 'candidate' as const },
+      profileLookup: null
+    }
+
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+    listJobResults.mockImplementation(async (_jobId, kind) => ({
+      items: kind === 'leads' ? [candidate] : [leadDetail.evidence],
+      nextCursor: null
+    }))
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
+    expect(await screen.findByText(/当前批次使用规则评分/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '需求线索 1' }))
+
+    expect(await screen.findByText(/规则 高意向.*意向 84/)).toBeTruthy()
+    expect(screen.queryByText(/AI 高意向/)).toBeNull()
+  })
+
   it('starts a public Douyin ID lookup for a high-intent task-center comment', async () => {
     const completedJob: CollectionJob = {
       ...createdJob,

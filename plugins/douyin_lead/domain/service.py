@@ -1363,7 +1363,6 @@ class DouyinLeadService:
                 workspace_id, run.id, input_count=input_count
             )
             adapter = runtime_analysis_adapter() or DeterministicLeadIntelligenceAdapter()
-            fallback = DeterministicLeadIntelligenceAdapter()
             target_keywords = tuple(
                 str(value)[:200]
                 for value in job.query.get("keywords", [])
@@ -1391,18 +1390,7 @@ class DouyinLeadService:
                             content_url=(content.url or "")[:2_000] or None,
                             target_keywords=target_keywords,
                         )
-                        try:
-                            analysis = adapter.analyze(evidence)
-                        except Exception as adapter_exc:
-                            logger.warning(
-                                "douyin-lead analysis adapter %s failed for comment %s; "
-                                "falling back to deterministic: %s: %s",
-                                type(adapter).__name__,
-                                comment.id,
-                                type(adapter_exc).__name__,
-                                str(adapter_exc)[:300],
-                            )
-                            analysis = fallback.analyze(evidence)
+                        analysis = adapter.analyze(evidence)
                         insight = self._persist_comment_insight(
                             workspace_id=workspace_id,
                             analysis_run_id=run.id,
@@ -1415,7 +1403,14 @@ class DouyinLeadService:
                             analysis=analysis,
                         )
                         analyzed += 1
-                    except Exception:
+                    except Exception as comment_exc:
+                        logger.warning(
+                            "douyin-lead analysis adapter %s failed for comment %s: %s: %s",
+                            type(adapter).__name__,
+                            comment.id,
+                            type(comment_exc).__name__,
+                            str(comment_exc)[:300],
+                        )
                         failed += 1
                         continue
                 if next_offset is None:

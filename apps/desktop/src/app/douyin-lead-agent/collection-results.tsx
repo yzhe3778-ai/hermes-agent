@@ -146,12 +146,14 @@ function CommentRows({ items }: { items: CommentEvidence[] }) {
 }
 
 function LeadRows({
+  analysisModelRef,
   items,
   lookupLoadingLeadId,
   onLookup,
   onStatusChange,
   updatingLeadId
 }: {
+  analysisModelRef: null | string
   items: CollectionJobLeadResult[]
   lookupLoadingLeadId: null | string
   onLookup: (leadId: string) => void
@@ -164,6 +166,7 @@ function LeadRows({
 
   // 高意向在前，同分按创建顺序保持稳定
   const sorted = [...items].sort((a, b) => b.lead.intentScore - a.lead.intentScore)
+  const scoringLabel = analysisModelRef?.startsWith('deterministic/') ? '规则' : 'AI'
 
   return (
     <div className="divide-y divide-(--ui-stroke-tertiary)">
@@ -182,7 +185,8 @@ function LeadRows({
           >
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={isHighIntent ? 'default' : 'muted'}>
-                {isHighIntent ? '🔥 AI 高意向' : 'AI 候选'} · 意向 {item.lead.intentScore}
+                {isHighIntent ? `🔥 ${scoringLabel} 高意向` : `${scoringLabel} 候选`} · 意向{' '}
+                {item.lead.intentScore}
               </Badge>
               <span className="text-xs text-(--ui-text-secondary)">{item.evidence.authorLabel || '评论用户'}</span>
             </div>
@@ -350,7 +354,8 @@ export function CollectionResults({
       return 2_000
     }
   })
-  const analysisRun = analysisStatusQuery.data?.latestAnalysisRun ?? null
+  const analysisRun = analysisStatusQuery.data?.latestAnalysisRun ?? job.latestAnalysisRun ?? null
+  const deterministicScoring = analysisRun?.modelRef.startsWith('deterministic/') ?? false
   const analysisRunTerminal =
     analysisRun &&
     (analysisRun.status === 'completed' ||
@@ -426,6 +431,21 @@ export function CollectionResults({
           已有评论分析启动失败，请重试。
         </div>
       )}
+      {analysisRun?.status === 'failed' && (
+        <div className="border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-xs text-destructive">
+          AI 分析失败：{analysisRun.errorMessage || '模型没有生成有效结果。'} 未使用规则评分冒充 AI 结果。
+        </div>
+      )}
+      {analysisRun?.status === 'partial' && (
+        <div className="border-b border-amber-500/30 bg-amber-500/5 px-4 py-2 text-xs text-amber-700">
+          AI 分析仅完成 {analysisRun.analyzedCount}/{analysisRun.inputCount} 条，其余评论未生成评分。
+        </div>
+      )}
+      {deterministicScoring && analysisRun.status === 'completed' && (
+        <div className="border-b border-(--ui-stroke-tertiary) bg-(--ui-fill-secondary) px-4 py-2 text-xs text-(--ui-text-secondary)">
+          当前批次使用规则评分（{analysisRun.modelRef}），不是大语言模型评分。
+        </div>
+      )}
       <div className="flex flex-wrap gap-1 border-b border-(--ui-stroke-tertiary) px-4 py-2">
         {visibleTabs.map(item => (
           <Button
@@ -470,6 +490,7 @@ export function CollectionResults({
                 </div>
               )}
               <LeadRows
+                analysisModelRef={analysisRun?.modelRef ?? null}
                 items={resultItems as CollectionJobLeadResult[]}
                 lookupLoadingLeadId={lookupMutation.isPending ? (lookupMutation.variables ?? null) : null}
                 onLookup={leadId => lookupMutation.mutate(leadId)}

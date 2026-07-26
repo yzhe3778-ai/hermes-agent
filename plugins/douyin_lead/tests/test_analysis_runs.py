@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from plugins.douyin_lead.domain.scoring import configure_runtime_analysis_adapter
 from plugins.douyin_lead.domain.service import DouyinLeadService, DouyinLeadServiceError
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
@@ -180,6 +181,36 @@ def test_analysis_truncates_oversized_public_context_instead_of_stranding_run(
     assert finished.status == "completed"
     assert finished.analyzed_count == 1
     assert finished.failed_count == 0
+
+
+def test_configured_llm_failure_does_not_persist_rule_score_as_ai(
+    service: DouyinLeadService,
+) -> None:
+    class FailingAnalysisAdapter:
+        model_ref = "fake/llm"
+
+        def analyze(self, _evidence):
+            raise RuntimeError("model unavailable")
+
+    job_id = _seed_completed_job(service)
+    configure_runtime_analysis_adapter(FailingAnalysisAdapter())
+    try:
+        run = service.create_analysis_run(
+            "local-default", job_id, trigger_kind="manual"
+        )
+        finished = service.execute_analysis_run("local-default", run.id)
+    finally:
+        configure_runtime_analysis_adapter(None)
+
+    insights, _ = service.list_comment_insights(
+        "local-default", analysis_run_id=run.id, limit=10
+    )
+
+    assert finished.model_ref == "fake/llm"
+    assert finished.status == "failed"
+    assert finished.analyzed_count == 0
+    assert finished.failed_count == 1
+    assert insights == []
 
 
 def test_unhandled_analysis_error_finishes_run_as_failed(
