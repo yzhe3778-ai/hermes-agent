@@ -1011,6 +1011,44 @@ describe('DouyinLeadAgentView', () => {
     )
   })
 
+  it('uses a Douyin ID collected with the comment without a second lookup', async () => {
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      counts: { ...createdJob.counts, commentsAccepted: 1, leadsCreated: 1 },
+      id: 'job-completed',
+      status: 'completed'
+    }
+    const candidate = {
+      evidence: {
+        ...leadDetail.evidence,
+        authorId: 'official-comment-user-id',
+        authorIdKind: 'comment_user_id' as const,
+        authorProfileUrl: 'https://www.douyin.com/user/public-profile-123',
+        authorVisibleId: 'public_douyin_123',
+        likeCount: 23
+      },
+      lead: { ...leadDetail.lead, status: 'candidate' as const },
+      profileLookup: null
+    }
+
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+    listJobResults.mockImplementation(async (_jobId, kind) => ({
+      items: kind === 'leads' ? [candidate] : [candidate.evidence],
+      nextCursor: null
+    }))
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
+    expect(await screen.findByText('抖音号 public_douyin_123')).toBeTruthy()
+    expect(screen.getByText('赞 23')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '需求线索 1' }))
+
+    expect(await screen.findByText('抖音号 public_douyin_123')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '获取抖音号' })).toBeNull()
+    expect(enqueueLeadProfileLookup).not.toHaveBeenCalled()
+  })
+
   it('lets the operator explicitly dismiss an AI-scored comment', async () => {
     const completedJob: CollectionJob = {
       ...createdJob,

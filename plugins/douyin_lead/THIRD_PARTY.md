@@ -94,6 +94,10 @@ Used endpoints:
    checkout sets it to `False` and retains a platform-specific `USER_DATA_DIR`.
 6. The Douyin store emits anonymized creator hashes and masked nicknames. Hermes
    preserves those privacy properties and does not attempt to recover raw IDs.
+   The Hermes-owned comment contract can also carry an explicitly supplied
+   `comment_user_id`, `open_id`, public Douyin ID, and public profile URL from a
+   separately authorized source, but this reviewed MediaCrawler integration
+   does not populate those fields.
 7. The reviewed upstream search loop forces `CRAWLER_MAX_NOTES_COUNT` to at
    least 10. An unlicensed Hermes adapter therefore refuses to start unless the
    reviewed POC cap patch is present. The adapter independently truncates

@@ -24,6 +24,9 @@ DEFAULT_FIELD_KEYS = (
     "work_published_at",
     "work_url",
     "comment_author_label",
+    "comment_author_visible_id",
+    "comment_author_profile_url",
+    "comment_like_count",
     "comment_text",
     "comment_published_at",
     "lead_status",
@@ -59,13 +62,16 @@ FIELD_DESCRIPTIONS: tuple[tuple[str, str, str], ...] = (
     ("作品发布时间", "作品", "公开可见发布时间。"),
     ("作品链接", "作品", "公开 HTTPS 作品链接。"),
     ("评论作者", "评论", "公开昵称；不含平台内部作者 ID。"),
+    ("抖音号", "评论", "采集来源明确提供的公开抖音号；不含匿名哈希。"),
+    ("用户主页", "评论", "采集来源明确提供的公开抖音主页。"),
+    ("评论获赞", "评论", "评论采集时公开可见的获赞数。"),
     ("评论内容", "评论", "公开评论正文。"),
     ("评论发布时间", "评论", "公开可见发布时间。"),
     ("线索状态", "需求线索", "当前线索投影状态。"),
-    ("意向分", "需求线索", "AI 意向评分 0-100。"),
-    ("意向标签", "需求线索", "AI 意向标签。"),
-    ("风险标签", "需求线索", "AI 风险标签。"),
-    ("评分理由", "需求线索", "AI 判断理由；可被人工复核覆盖为当前展示值。"),
+    ("意向分", "需求线索", "当前分析引擎生成的意向评分 0-100。"),
+    ("意向标签", "需求线索", "当前分析引擎生成的意向标签。"),
+    ("风险标签", "需求线索", "当前分析引擎生成的风险标签。"),
+    ("评分理由", "需求线索", "分析判断理由；可被人工复核覆盖为当前展示值。"),
 )
 
 # Column-to-field-key mapping per sheet. None means always included (structural column).
@@ -91,6 +97,9 @@ _SHEET_COLUMN_FIELD_KEYS: dict[str, list[str | None]] = {
     "评论": [
         "job_label",              # 任务标签
         "comment_author_label",   # 评论作者
+        "comment_author_visible_id",  # 抖音号
+        "comment_author_profile_url", # 用户主页
+        "comment_like_count",     # 评论获赞
         "comment_text",           # 评论内容
         "comment_published_at",   # 发布时间
         None,                     # 作品标题
@@ -104,6 +113,9 @@ _SHEET_COLUMN_FIELD_KEYS: dict[str, list[str | None]] = {
         "risk_labels",   # 风险标签
         "rationale",     # 评分理由
         None,            # 评论作者
+        "comment_author_visible_id",  # 抖音号
+        "comment_author_profile_url", # 用户主页
+        "comment_like_count",          # 评论获赞
         None,            # 评论内容
         None,            # 作品标题
         None,            # 作品链接
@@ -202,14 +214,15 @@ def job_label(job: CollectionJobRecord) -> str:
 def analysis_status_label(run: AnalysisRunRecord | None) -> str:
     if run is None:
         return "未分析"
+    engine = "规则" if run.model_ref.startswith("deterministic/") else "AI"
     if run.status in {"queued", "running"}:
-        return f"分析中 {run.analyzed_count}/{run.input_count or '?'}"
+        return f"{engine}分析中 {run.analyzed_count}/{run.input_count or '?'}"
     if run.status == "partial":
-        return f"部分分析 {run.analyzed_count}/{run.input_count}"
+        return f"{engine}部分分析 {run.analyzed_count}/{run.input_count}"
     if run.status == "completed":
-        return f"分析完成 {run.analyzed_count}/{run.input_count}"
+        return f"{engine}分析完成 {run.analyzed_count}/{run.input_count}"
     if run.status == "failed":
-        return "分析失败"
+        return f"{engine}分析失败"
     return run.status
 
 
@@ -449,6 +462,9 @@ def build_research_report_xlsx(
                 (
                     job_label(job),
                     item.get("authorLabel"),
+                    item.get("authorVisibleId"),
+                    item.get("authorProfileUrl"),
+                    item.get("likeCount"),
                     item.get("text"),
                     item.get("publishedAt"),
                     content.get("title"),
@@ -468,6 +484,9 @@ def build_research_report_xlsx(
                     "、".join(lead.get("riskLabels") or []),
                     lead.get("rationale"),
                     evidence.get("authorLabel"),
+                    evidence.get("authorVisibleId"),
+                    evidence.get("authorProfileUrl"),
+                    evidence.get("likeCount"),
                     evidence.get("text"),
                     content.get("title"),
                     content.get("url"),
@@ -498,14 +517,25 @@ def build_research_report_xlsx(
         ),
         (
             "评论",
-            ("任务标签", "评论作者", "评论内容", "发布时间", "作品标题", "作品链接"),
+            (
+                "任务标签",
+                "评论作者",
+                "抖音号",
+                "用户主页",
+                "评论获赞",
+                "评论内容",
+                "发布时间",
+                "作品标题",
+                "作品链接",
+            ),
             comment_rows,
         ),
         (
             "需求线索",
             (
                 "任务标签", "状态", "意向分", "意向标签", "风险标签",
-                "评分理由", "评论作者", "评论内容", "作品标题", "作品链接",
+                "评分理由", "评论作者", "抖音号", "用户主页", "评论获赞",
+                "评论内容", "作品标题", "作品链接",
             ),
             lead_rows,
         ),

@@ -80,11 +80,15 @@ def _seed_completed_job_with_data(client: TestClient) -> str:
             RawComment(
                 platform_comment_id="export-comment-1",
                 platform_item_id="export-work-1",
-                author_id="viewer-1",
+                author_id="official-comment-user-id",
                 author_label="准备装修的小林",
                 text="最近在装修，想了解木门报价。",
                 published_at=1752796810,
                 parent_comment_id=None,
+                author_id_kind="comment_user_id",
+                author_visible_id="public_douyin_123",
+                author_profile_url="https://www.douyin.com/user/public-profile-123",
+                like_count=23,
             ),
         ],
         cursor="records:2",
@@ -204,6 +208,9 @@ def test_report_export_api_writes_history_and_five_sheets(client: TestClient) ->
         )
     assert "全屋木门怎么选" in shared
     assert "最近在装修，想了解木门报价。" in shared
+    assert "public_douyin_123" in shared
+    assert "https://www.douyin.com/user/public-profile-123" in shared
+    assert ">23<" in shared
     assert "字段说明" in " ".join(names)
     assert "cookie" not in shared.lower()
     assert "platform_item_id" not in shared.lower()

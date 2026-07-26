@@ -91,6 +91,17 @@ function EmptyResults({ label }: { label: string }) {
   )
 }
 
+function sourceIdentity(item: CommentEvidence): null | { label: string; value: string } {
+  if (item.authorVisibleId) {
+    return { label: '抖音号', value: item.authorVisibleId }
+  }
+  if (item.authorId && item.authorIdKind && item.authorIdKind !== 'anonymous_hash') {
+    const label = item.authorIdKind === 'open_id' ? 'Open ID' : '平台用户 ID'
+    return { label, value: item.authorId }
+  }
+  return null
+}
+
 function WorkRows({ items }: { items: ContentItemEvidence[] }) {
   if (items.length === 0) {
     return <EmptyResults label="作品" />
@@ -124,23 +135,49 @@ function CommentRows({ items }: { items: CommentEvidence[] }) {
 
   return (
     <div className="divide-y divide-(--ui-stroke-tertiary)">
-      {items.map(item => (
-        <article className="grid gap-1.5 px-4 py-3" key={item.id}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-(--ui-text-secondary)">{item.authorLabel || '评论用户'}</span>
-            <span className="font-mono text-[0.68rem] text-(--ui-text-tertiary)">{displayDate(item.publishedAt)}</span>
-          </div>
-          <p className="whitespace-pre-wrap text-sm leading-5 text-(--ui-text-primary)">{item.text}</p>
-          <a
-            className="line-clamp-1 text-xs text-(--ui-text-tertiary) hover:text-(--ui-text-secondary) hover:underline"
-            href={item.contentItem.url}
-            rel="noreferrer"
-            target="_blank"
-          >
-            来源：{item.contentItem.title || item.contentItem.url}
-          </a>
-        </article>
-      ))}
+      {items.map(item => {
+        const identity = sourceIdentity(item)
+        return (
+          <article className="grid gap-1.5 px-4 py-3" key={item.id}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-(--ui-text-secondary)">
+                {item.authorLabel || '评论用户'}
+              </span>
+              <span className="font-mono text-[0.68rem] text-(--ui-text-tertiary)">
+                {displayDate(item.publishedAt)}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {identity && (
+                <Badge variant="muted">
+                  {identity.label} {identity.value}
+                </Badge>
+              )}
+              {item.authorIdKind === 'anonymous_hash' && <Badge variant="muted">匿名采集标识</Badge>}
+              {typeof item.likeCount === 'number' && <Badge variant="muted">赞 {item.likeCount}</Badge>}
+              {item.authorProfileUrl && (
+                <a
+                  className="text-xs text-(--ui-text-secondary) hover:underline"
+                  href={item.authorProfileUrl}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  查看公开主页
+                </a>
+              )}
+            </div>
+            <p className="whitespace-pre-wrap text-sm leading-5 text-(--ui-text-primary)">{item.text}</p>
+            <a
+              className="line-clamp-1 text-xs text-(--ui-text-tertiary) hover:text-(--ui-text-secondary) hover:underline"
+              href={item.contentItem.url}
+              rel="noreferrer"
+              target="_blank"
+            >
+              来源：{item.contentItem.title || item.contentItem.url}
+            </a>
+          </article>
+        )
+      })}
     </div>
   )
 }
@@ -173,6 +210,7 @@ function LeadRows({
       {sorted.map(item => {
         const isHighIntent = item.lead.intentScore >= 70
         const lookup = item.profileLookup
+        const identity = sourceIdentity(item.evidence)
         const lookupAllowed =
           item.lead.status !== 'dismissed' && (isHighIntent || item.lead.status === 'qualified')
         return (
@@ -214,7 +252,23 @@ function LeadRows({
                 确认高价值用户
               </label>
               {item.lead.status === 'qualified' && <Badge>已确认</Badge>}
-              {lookup?.status === 'verified' && lookup.douyinId ? (
+              {identity ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge>
+                    {identity.label} {identity.value}
+                  </Badge>
+                  {item.evidence.authorProfileUrl && (
+                    <a
+                      className="text-(--ui-text-secondary) hover:underline"
+                      href={item.evidence.authorProfileUrl}
+                      rel="noreferrer"
+                      target="_blank"
+                    >
+                      查看公开主页
+                    </a>
+                  )}
+                </div>
+              ) : lookup?.status === 'verified' && lookup.douyinId ? (
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <Badge>抖音号 {lookup.douyinId}</Badge>
                   {lookup.profileUrl && (
@@ -441,7 +495,7 @@ export function CollectionResults({
           AI 分析仅完成 {analysisRun.analyzedCount}/{analysisRun.inputCount} 条，其余评论未生成评分。
         </div>
       )}
-      {deterministicScoring && analysisRun.status === 'completed' && (
+      {analysisRun && deterministicScoring && analysisRun.status === 'completed' && (
         <div className="border-b border-(--ui-stroke-tertiary) bg-(--ui-fill-secondary) px-4 py-2 text-xs text-(--ui-text-secondary)">
           当前批次使用规则评分（{analysisRun.modelRef}），不是大语言模型评分。
         </div>
