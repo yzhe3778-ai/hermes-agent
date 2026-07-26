@@ -24,6 +24,8 @@ DEFAULT_FIELD_KEYS = (
     "work_published_at",
     "work_url",
     "comment_author_label",
+    "comment_platform_user_id",
+    "comment_platform_user_id_kind",
     "comment_author_visible_id",
     "comment_author_profile_url",
     "comment_like_count",
@@ -62,6 +64,8 @@ FIELD_DESCRIPTIONS: tuple[tuple[str, str, str], ...] = (
     ("作品发布时间", "作品", "公开可见发布时间。"),
     ("作品链接", "作品", "公开 HTTPS 作品链接。"),
     ("评论作者", "评论", "公开昵称；不含平台内部作者 ID。"),
+    ("官方用户 ID", "评论", "授权来源明确提供的非匿名用户标识。"),
+    ("用户 ID 类型", "评论", "comment_user_id、open_id 或 visible_douyin_id。"),
     ("抖音号", "评论", "采集来源明确提供的公开抖音号；不含匿名哈希。"),
     ("用户主页", "评论", "采集来源明确提供的公开抖音主页。"),
     ("评论获赞", "评论", "评论采集时公开可见的获赞数。"),
@@ -97,6 +101,8 @@ _SHEET_COLUMN_FIELD_KEYS: dict[str, list[str | None]] = {
     "评论": [
         "job_label",              # 任务标签
         "comment_author_label",   # 评论作者
+        "comment_platform_user_id",  # 官方用户 ID
+        "comment_platform_user_id_kind",  # 用户 ID 类型
         "comment_author_visible_id",  # 抖音号
         "comment_author_profile_url", # 用户主页
         "comment_like_count",     # 评论获赞
@@ -113,6 +119,8 @@ _SHEET_COLUMN_FIELD_KEYS: dict[str, list[str | None]] = {
         "risk_labels",   # 风险标签
         "rationale",     # 评分理由
         None,            # 评论作者
+        "comment_platform_user_id",       # 官方用户 ID
+        "comment_platform_user_id_kind",  # 用户 ID 类型
         "comment_author_visible_id",  # 抖音号
         "comment_author_profile_url", # 用户主页
         "comment_like_count",          # 评论获赞
@@ -431,6 +439,13 @@ def build_research_report_xlsx(
     comment_rows: list[tuple[object, ...]] = []
     lead_rows: list[tuple[object, ...]] = []
 
+    def platform_identity(item: dict[str, Any]) -> tuple[str | None, str | None]:
+        kind = item.get("authorIdKind")
+        if kind not in {"comment_user_id", "open_id", "visible_douyin_id"}:
+            return None, None
+        value = item.get("authorId")
+        return (str(value), str(kind)) if value else (None, None)
+
     for job in jobs:
         run = latest_runs.get(job.id)
         summary_rows.append(
@@ -458,10 +473,13 @@ def build_research_report_xlsx(
             )
         for item in comments_by_job.get(job.id, []):
             content = item.get("contentItem") or {}
+            platform_user_id, platform_user_id_kind = platform_identity(item)
             comment_rows.append(
                 (
                     job_label(job),
                     item.get("authorLabel"),
+                    platform_user_id,
+                    platform_user_id_kind,
                     item.get("authorVisibleId"),
                     item.get("authorProfileUrl"),
                     item.get("likeCount"),
@@ -475,6 +493,7 @@ def build_research_report_xlsx(
             lead = item.get("lead") or {}
             evidence = item.get("evidence") or {}
             content = evidence.get("contentItem") or {}
+            platform_user_id, platform_user_id_kind = platform_identity(evidence)
             lead_rows.append(
                 (
                     job_label(job),
@@ -484,6 +503,8 @@ def build_research_report_xlsx(
                     "、".join(lead.get("riskLabels") or []),
                     lead.get("rationale"),
                     evidence.get("authorLabel"),
+                    platform_user_id,
+                    platform_user_id_kind,
                     evidence.get("authorVisibleId"),
                     evidence.get("authorProfileUrl"),
                     evidence.get("likeCount"),
@@ -520,6 +541,8 @@ def build_research_report_xlsx(
             (
                 "任务标签",
                 "评论作者",
+                "官方用户 ID",
+                "用户 ID 类型",
                 "抖音号",
                 "用户主页",
                 "评论获赞",
@@ -534,8 +557,9 @@ def build_research_report_xlsx(
             "需求线索",
             (
                 "任务标签", "状态", "意向分", "意向标签", "风险标签",
-                "评分理由", "评论作者", "抖音号", "用户主页", "评论获赞",
-                "评论内容", "作品标题", "作品链接",
+                "评分理由", "评论作者", "官方用户 ID", "用户 ID 类型",
+                "抖音号", "用户主页", "评论获赞", "评论内容", "作品标题",
+                "作品链接",
             ),
             lead_rows,
         ),

@@ -208,6 +208,8 @@ def test_report_export_api_writes_history_and_five_sheets(client: TestClient) ->
         )
     assert "全屋木门怎么选" in shared
     assert "最近在装修，想了解木门报价。" in shared
+    assert "official-comment-user-id" in shared
+    assert "comment_user_id" in shared
     assert "public_douyin_123" in shared
     assert "https://www.douyin.com/user/public-profile-123" in shared
     assert ">23<" in shared
