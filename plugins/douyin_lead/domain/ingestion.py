@@ -307,9 +307,10 @@ class IngestionService:
             """
             INSERT OR IGNORE INTO comments(
                 id, workspace_id, content_item_id, platform,
-                platform_comment_id, author_id, author_label, text, published_at,
-                canonical_hash, raw_ref, created_at
-            ) VALUES (?, ?, ?, 'douyin', ?, ?, ?, ?, ?, ?, ?, ?)
+                platform_comment_id, author_id, author_label, author_id_kind,
+                author_visible_id, author_profile_url, like_count, text,
+                published_at, canonical_hash, raw_ref, created_at
+            ) VALUES (?, ?, ?, 'douyin', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record_id,
@@ -318,6 +319,10 @@ class IngestionService:
                 value.platform_comment_id,
                 value.author_id,
                 value.author_label,
+                value.author_id_kind,
+                value.author_visible_id,
+                value.author_profile_url,
+                value.like_count,
                 value.text,
                 value.published_at,
                 value.canonical_hash,

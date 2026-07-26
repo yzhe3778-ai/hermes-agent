@@ -66,6 +66,10 @@ class CommentRecord:
     canonical_hash: str
     raw_ref: str | None
     created_at: str
+    author_id_kind: str | None = None
+    author_visible_id: str | None = None
+    author_profile_url: str | None = None
+    like_count: int | None = None
 
 
 @dataclass(frozen=True)

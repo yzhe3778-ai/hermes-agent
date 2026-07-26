@@ -618,11 +618,15 @@ def test_completed_job_results_are_visible_and_exportable_as_real_xlsx(
             RawComment(
                 platform_comment_id="comment-result-1",
                 platform_item_id="work-result-1",
-                author_id="viewer-1",
+                author_id="official-comment-user-id",
                 author_label="准备装修的小林",
                 text="最近在装修，想了解木门报价。",
                 published_at=1752796810,
                 parent_comment_id=None,
+                author_id_kind="comment_user_id",
+                author_visible_id="public_douyin_123",
+                author_profile_url="https://www.douyin.com/user/public-profile-123",
+                like_count=23,
             ),
         ],
         cursor="records:2",
@@ -652,6 +656,13 @@ def test_completed_job_results_are_visible_and_exportable_as_real_xlsx(
     ]
     assert comments.status_code == 200
     assert comments.json()["items"][0]["text"] == "最近在装修，想了解木门报价。"
+    assert comments.json()["items"][0]["authorId"] == "official-comment-user-id"
+    assert comments.json()["items"][0]["authorIdKind"] == "comment_user_id"
+    assert comments.json()["items"][0]["authorVisibleId"] == "public_douyin_123"
+    assert comments.json()["items"][0]["authorProfileUrl"] == (
+        "https://www.douyin.com/user/public-profile-123"
+    )
+    assert comments.json()["items"][0]["likeCount"] == 23
     assert comments.json()["items"][0]["contentItem"]["platformItemId"] == "work-result-1"
     assert comments.json()["nextCursor"] is None
 

@@ -98,6 +98,10 @@ class RawComment:
     text: str
     published_at: int | str | None
     parent_comment_id: str | None
+    author_id_kind: str | None = None
+    author_visible_id: str | None = None
+    author_profile_url: str | None = None
+    like_count: int | None = None
     source_metadata: Mapping[str, Any] = field(default_factory=dict)
     record_type: Literal["comment"] = "comment"
 
@@ -184,6 +188,14 @@ def raw_record_from_mapping(raw: Mapping[str, Any]) -> RawRecord:
             "content",
             "create_time",
             "parent_comment_id",
+            "platform_user_id",
+            "platform_user_id_kind",
+            "visible_douyin_id",
+            "profile_url",
+            "like_count",
+            # Never retain unreviewed raw identifiers in bounded metadata.
+            "uid",
+            "sec_uid",
         }
         platform_comment_id = str(raw.get("comment_id") or "").strip()
         platform_item_id = str(raw.get("aweme_id") or "").strip()
@@ -193,11 +205,20 @@ def raw_record_from_mapping(raw: Mapping[str, Any]) -> RawRecord:
         return RawComment(
             platform_comment_id=platform_comment_id,
             platform_item_id=platform_item_id,
-            author_id=_optional_string(raw.get("creator_hash")),
+            author_id=_optional_string(
+                raw.get("platform_user_id") or raw.get("creator_hash")
+            ),
             author_label=_optional_string(raw.get("nickname")),
             text=text,
             published_at=raw.get("create_time"),
             parent_comment_id=_optional_string(raw.get("parent_comment_id")),
+            author_id_kind=(
+                _optional_string(raw.get("platform_user_id_kind"))
+                or ("anonymous_hash" if raw.get("creator_hash") else None)
+            ),
+            author_visible_id=_optional_string(raw.get("visible_douyin_id")),
+            author_profile_url=_optional_string(raw.get("profile_url")),
+            like_count=_optional_int(raw.get("like_count")),
             source_metadata=_bounded_metadata(raw, known),
         )
     raise ValueError("unknown collector record type")

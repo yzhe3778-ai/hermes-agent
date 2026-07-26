@@ -248,9 +248,13 @@ export interface ContentItemEvidence {
 
 export interface CommentEvidence {
   authorId: null | string;
+  authorIdKind?: null | "anonymous_hash" | "comment_user_id" | "open_id" | "visible_douyin_id";
   authorLabel: null | string;
+  authorProfileUrl?: null | string;
+  authorVisibleId?: null | string;
   contentItem: ContentItemEvidence;
   id: string;
+  likeCount?: null | number;
   platformCommentId: null | string;
   publishedAt: null | IsoDateTime;
   text: string;

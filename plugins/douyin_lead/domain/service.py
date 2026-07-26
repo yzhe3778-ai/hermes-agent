@@ -2662,9 +2662,13 @@ def comment_evidence_to_dict(
 ) -> dict[str, Any]:
     return {
         "authorId": comment.author_id,
+        "authorIdKind": comment.author_id_kind,
         "authorLabel": comment.author_label,
+        "authorProfileUrl": comment.author_profile_url,
+        "authorVisibleId": comment.author_visible_id,
         "contentItem": content_item_to_dict(content),
         "id": comment.id,
+        "likeCount": comment.like_count,
         "platformCommentId": comment.platform_comment_id,
         "publishedAt": comment.published_at,
         "text": comment.text,

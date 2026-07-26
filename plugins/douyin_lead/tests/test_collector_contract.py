@@ -111,3 +111,34 @@ def test_creator_contract_keeps_only_public_aggregates() -> None:
         "13800000000",
     ):
         assert forbidden not in serialized
+
+
+def test_comment_contract_accepts_only_explicit_source_identity_fields() -> None:
+    record = raw_record_from_mapping(
+        {
+            "record_type": "comment",
+            "comment_id": "comment-identity-1",
+            "aweme_id": "work-identity-1",
+            "creator_hash": "anonymous-hash",
+            "platform_user_id": "official-comment-user-id",
+            "platform_user_id_kind": "comment_user_id",
+            "visible_douyin_id": "public_douyin_123",
+            "profile_url": "https://www.douyin.com/user/public-profile-123",
+            "nickname": "公***户",
+            "content": "预算两万元，想了解报价。",
+            "create_time": 1752796810,
+            "like_count": "23",
+            "uid": "unreviewed-raw-uid",
+            "sec_uid": "unreviewed-raw-sec-uid",
+        }
+    )
+
+    assert isinstance(record, RawComment)
+    assert record.author_id == "official-comment-user-id"
+    assert record.author_id_kind == "comment_user_id"
+    assert record.author_visible_id == "public_douyin_123"
+    assert record.author_profile_url == "https://www.douyin.com/user/public-profile-123"
+    assert record.like_count == 23
+    serialized = repr(record)
+    assert "unreviewed-raw-uid" not in serialized
+    assert "unreviewed-raw-sec-uid" not in serialized

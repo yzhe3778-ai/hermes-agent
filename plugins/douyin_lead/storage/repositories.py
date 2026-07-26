@@ -118,6 +118,10 @@ def _comment(row: sqlite3.Row) -> CommentRecord:
         platform_comment_id=row["platform_comment_id"],
         author_id=row["author_id"],
         author_label=row["author_label"],
+        author_id_kind=row["author_id_kind"],
+        author_visible_id=row["author_visible_id"],
+        author_profile_url=row["author_profile_url"],
+        like_count=row["like_count"],
         text=row["text"],
         published_at=row["published_at"],
         canonical_hash=row["canonical_hash"],
@@ -167,6 +171,10 @@ def _joined_comment(row: sqlite3.Row) -> CommentRecord:
         platform_comment_id=row["evidence_comment_platform_comment_id"],
         author_id=row["evidence_comment_author_id"],
         author_label=row["evidence_comment_author_label"],
+        author_id_kind=row["evidence_comment_author_id_kind"],
+        author_visible_id=row["evidence_comment_author_visible_id"],
+        author_profile_url=row["evidence_comment_author_profile_url"],
+        like_count=row["evidence_comment_like_count"],
         text=row["evidence_comment_text"],
         published_at=row["evidence_comment_published_at"],
         canonical_hash=row["evidence_comment_canonical_hash"],
@@ -957,6 +965,10 @@ class EvidenceRepository:
         platform_comment_id: str | None,
         author_id: str | None,
         author_label: str | None = None,
+        author_id_kind: str | None = None,
+        author_visible_id: str | None = None,
+        author_profile_url: str | None = None,
+        like_count: int | None = None,
         text: str,
         canonical_hash: str,
         published_at: str | None = None,
@@ -968,9 +980,10 @@ class EvidenceRepository:
                 """
                 INSERT OR IGNORE INTO comments(
                     id, workspace_id, content_item_id, platform,
-                    platform_comment_id, author_id, author_label, text, published_at,
-                    canonical_hash, raw_ref, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    platform_comment_id, author_id, author_label, author_id_kind,
+                    author_visible_id, author_profile_url, like_count, text,
+                    published_at, canonical_hash, raw_ref, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record_id,
@@ -980,6 +993,10 @@ class EvidenceRepository:
                     platform_comment_id,
                     author_id,
                     author_label,
+                    author_id_kind,
+                    author_visible_id,
+                    author_profile_url,
+                    like_count,
                     text,
                     published_at,
                     canonical_hash,
@@ -1121,6 +1138,10 @@ class EvidenceRepository:
                   comments.platform_comment_id AS evidence_comment_platform_comment_id,
                   comments.author_id AS evidence_comment_author_id,
                   comments.author_label AS evidence_comment_author_label,
+                  comments.author_id_kind AS evidence_comment_author_id_kind,
+                  comments.author_visible_id AS evidence_comment_author_visible_id,
+                  comments.author_profile_url AS evidence_comment_author_profile_url,
+                  comments.like_count AS evidence_comment_like_count,
                   comments.text AS evidence_comment_text,
                   comments.published_at AS evidence_comment_published_at,
                   comments.canonical_hash AS evidence_comment_canonical_hash,

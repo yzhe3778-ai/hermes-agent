@@ -87,6 +87,61 @@ def test_comment_identity_prefers_platform_id_and_has_safe_fallback() -> None:
     assert canonical_comment_hash(no_id) != canonical_comment_hash(other_author)
 
 
+def test_comment_source_identity_is_normalized_and_persisted(
+    database: DouyinLeadDatabase, tmp_path: Path
+) -> None:
+    job_id = _running_job(database)
+    ingestion = IngestionService(database, RawEvidenceStore(tmp_path / "raw"))
+    content = RawContentItem(
+        platform_item_id="work-identity-1",
+        url="https://www.douyin.com/video/work-identity-1",
+        author_id="creator-1",
+        author_label="创***者",
+        title="木门方案",
+        published_at=1752796800,
+        source_keyword="木门",
+    )
+    comment = RawComment(
+        platform_comment_id="comment-identity-1",
+        platform_item_id="work-identity-1",
+        author_id="official-comment-user-id",
+        author_label="公***户",
+        text="预算两万元，想了解报价。",
+        published_at=1752796810,
+        parent_comment_id=None,
+        author_id_kind="comment_user_id",
+        author_visible_id="public_douyin_123",
+        author_profile_url="https://www.douyin.com/user/public-profile-123",
+        like_count=23,
+    )
+
+    result = ingestion.ingest(
+        job_id=job_id,
+        workspace_id=WORKSPACE_ID,
+        records=[content, comment],
+        cursor="records:2",
+    )
+
+    with database.connection() as conn:
+        stored = conn.execute(
+            """
+            SELECT author_id, author_id_kind, author_visible_id,
+                   author_profile_url, like_count
+            FROM comments WHERE platform_comment_id = ?
+            """,
+            ("comment-identity-1",),
+        ).fetchone()
+
+    assert result.comments_accepted == 1
+    assert tuple(stored) == (
+        "official-comment-user-id",
+        "comment_user_id",
+        "public_douyin_123",
+        "https://www.douyin.com/user/public-profile-123",
+        23,
+    )
+
+
 def test_fixture_ingestion_is_idempotent_and_updates_progress_atomically(
     database: DouyinLeadDatabase, tmp_path: Path
 ) -> None:

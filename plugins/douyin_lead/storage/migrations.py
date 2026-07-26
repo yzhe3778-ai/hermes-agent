@@ -669,6 +669,17 @@ CREATE TABLE direct_message_automation_policies (
 """
 
 
+MIGRATION_13 = """
+ALTER TABLE comments ADD COLUMN author_id_kind TEXT;
+ALTER TABLE comments ADD COLUMN author_visible_id TEXT;
+ALTER TABLE comments ADD COLUMN author_profile_url TEXT;
+ALTER TABLE comments ADD COLUMN like_count INTEGER;
+CREATE INDEX comments_workspace_visible_author_idx
+    ON comments(workspace_id, author_visible_id)
+    WHERE author_visible_id IS NOT NULL;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -682,6 +693,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (10, MIGRATION_10),
     (11, MIGRATION_11),
     (12, MIGRATION_12),
+    (13, MIGRATION_13),
 )
 
 
@@ -698,6 +710,21 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
     applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
     for version, sql in MIGRATIONS:
         if version in applied:
+            continue
+        if version == 13 and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'comments'"
+        ).fetchone() is None:
+            # Sparse migration fixtures and intentionally partial developer
+            # databases can omit the evidence table while declaring older
+            # versions. Record the additive migration as a no-op in that case.
+            conn.execute(
+                """
+                INSERT INTO schema_migrations(version, applied_at)
+                VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                """,
+                (version,),
+            )
+            conn.commit()
             continue
         try:
             conn.executescript(
