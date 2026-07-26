@@ -1,0 +1,32 @@
+diff --git a/store/douyin/__init__.py b/store/douyin/__init__.py
+--- a/store/douyin/__init__.py
++++ b/store/douyin/__init__.py
+@@ -25,0 +26 @@
++from urllib.parse import quote
+@@ -196,6 +197,10 @@ async def update_dy_aweme_comment(aweme_id: str, comment_item: Dict):
+         utils.logger.error(f"[store.douyin.update_dy_aweme_comment] comment_aweme_id: {comment_aweme_id} != aweme_id: {aweme_id}")
+         return
+     user_info = comment_item.get("user", {})
++    public_sec_uid = str(user_info.get("sec_uid") or "").strip()
++    public_douyin_id = str(
++        user_info.get("unique_id") or user_info.get("short_id") or ""
++    ).strip()
+     comment_id = comment_item.get("cid")
+     parent_comment_id = comment_item.get("reply_id", "0")
+     save_comment_item = {
+@@ -205,6 +210,15 @@ async def update_dy_aweme_comment(aweme_id: str, comment_item: Dict):
+         "content": comment_item.get("text"),
+         "creator_hash": anonymize_user_id(user_info.get("uid")),  # 创作者匿名哈希(不存原始 uid)
+         "nickname": mask_nickname(user_info.get("nickname")),  # 用户昵称(已脱敏)
++        # HERMES_PUBLIC_COMMENT_IDENTITY_PATCH_V1
++        # Retain only the public identity that is already exposed on the
++        # commenter's profile. Raw uid remains excluded.
++        "visible_douyin_id": public_douyin_id or None,
++        "profile_url": (
++            f"https://www.douyin.com/user/{quote(public_sec_uid, safe='')}"
++            if public_sec_uid
++            else None
++        ),
+         "sub_comment_count": str(comment_item.get("reply_comment_total", 0)),
+         "like_count": (comment_item.get("digg_count") if comment_item.get("digg_count") else 0),
+         "last_modify_ts": utils.get_current_timestamp(),

@@ -47,6 +47,12 @@ public aggregate projection. It stores only an anonymized creator hash, masked
 nickname, follower/following/favorited/work counts, and a timestamp. Gender,
 avatar, signature, IP location, contact fields, raw `uid`, and raw `sec_uid`
 remain excluded.
+The reviewed
+[`patches/mediacrawler-public-comment-identity-v1.patch`](./patches/mediacrawler-public-comment-identity-v1.patch)
+adds only the public Douyin ID already shown on the commenter's profile and the
+canonical public profile URL derived from `sec_uid`. The raw `uid`, cookies,
+contact fields, full raw response, avatar, and unmasked nickname remain
+excluded.
 
 Hermes may start the separately installed WebUI with its checkout-local Python
 environment and bind it to the configured loopback port. Process ownership is
@@ -92,12 +98,11 @@ Used endpoints:
 5. The reviewed upstream default is `CDP_CONNECT_EXISTING = True`, which could
    attach to a user's daily Chrome. Hermes refuses to start unless the reviewed
    checkout sets it to `False` and retains a platform-specific `USER_DATA_DIR`.
-6. The Douyin store emits anonymized creator hashes and masked nicknames. Hermes
-   preserves those privacy properties and does not attempt to recover raw IDs.
-   The Hermes-owned comment contract can also carry an explicitly supplied
-   `comment_user_id`, `open_id`, public Douyin ID, and public profile URL from a
-   separately authorized source, but this reviewed MediaCrawler integration
-   does not populate those fields.
+6. The Douyin store emits anonymized creator hashes and masked nicknames.
+   After the reviewed public-comment-identity patch is applied, it also emits
+   only the public Douyin ID shown on the profile and the canonical public
+   profile URL. Internal `uid` remains excluded. Hermes refuses collection when
+   the patch marker is absent.
 7. The reviewed upstream search loop forces `CRAWLER_MAX_NOTES_COUNT` to at
    least 10. An unlicensed Hermes adapter therefore refuses to start unless the
    reviewed POC cap patch is present. The adapter independently truncates
@@ -125,6 +130,10 @@ Used endpoints:
 13. Apply the public-creator-metrics patch before creator research. The adapter
     requires its marker for creator mode and reads the resulting creator record
     only after matching its anonymized hash to a collected work.
+14. Apply the public-comment-identity patch before comment collection. The
+    adapter requires its marker for every collection mode and accepts only the
+    resulting `visible_douyin_id` and public HTTPS `profile_url`; it never
+    imports raw `uid` or `sec_uid` as a separate identifier.
 
 ### Commercial gate
 

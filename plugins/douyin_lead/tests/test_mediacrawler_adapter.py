@@ -32,6 +32,7 @@ def _verified_checkout() -> CheckoutVerification:
         profile_dir="browser_data/cdp_dy_user_data_dir",
         poc_cap_enforced=True,
         public_creator_metrics_supported=True,
+        public_comment_identity_supported=True,
     )
 
 
@@ -66,6 +67,8 @@ class FakeMediaCrawlerServer:
                 "creator_hash": "viewer-hash-1",
                 "nickname": "用***户",
                 "create_time": 1752796810,
+                "visible_douyin_id": "public-user-1",
+                "profile_url": "https://www.douyin.com/user/public-profile-1",
             },
             {
                 "comment_id": "comment-2",
@@ -265,6 +268,10 @@ def test_start_status_logs_and_new_record_slice(
     assert [record.platform_item_id for record in records] == ["work-1", "work-1", "work-1"]
     assert isinstance(records[1], RawComment)
     assert records[1].platform_comment_id == "comment-1"
+    assert records[1].author_visible_id == "public-user-1"
+    assert records[1].author_profile_url == (
+        "https://www.douyin.com/user/public-profile-1"
+    )
 
 
 def test_nonzero_exit_is_failed_even_if_legacy_sidecar_reports_idle(
@@ -385,7 +392,14 @@ def test_detail_mode_reads_existing_upserted_detail_files_for_the_requested_vide
             "comment_id": "comment-1",
             "aweme_id": video_id,
             "content": "真实评论",
-        }
+        },
+        {
+            "comment_id": "comment-1",
+            "aweme_id": video_id,
+            "content": "真实评论",
+            "visible_douyin_id": "public-user-1",
+            "profile_url": "https://www.douyin.com/user/public-profile-1",
+        },
     ]
 
     run = adapter.start(_detail_spec())
@@ -395,6 +409,11 @@ def test_detail_mode_reads_existing_upserted_detail_files_for_the_requested_vide
 
     assert [type(record) for record in records] == [RawContentItem, RawComment]
     assert [record.platform_item_id for record in records] == [video_id, video_id]
+    assert isinstance(records[1], RawComment)
+    assert records[1].author_visible_id == "public-user-1"
+    assert records[1].author_profile_url == (
+        "https://www.douyin.com/user/public-profile-1"
+    )
 
 
 def test_start_creator_mode_sends_creator_ids_without_keywords(
@@ -443,6 +462,7 @@ def test_creator_mode_requires_reviewed_public_metrics_patch(
             profile_dir="browser_data/cdp_dy_user_data_dir",
             poc_cap_enforced=True,
             public_creator_metrics_supported=False,
+            public_comment_identity_supported=True,
         ),
     )
 
@@ -457,6 +477,35 @@ def test_creator_mode_requires_reviewed_public_metrics_patch(
                 creator_ids=("MS4wLjABAAAA_test",),
             )
         )
+
+    assert error.value.code == "COLLECTOR_VERSION_MISMATCH"
+    assert fake_server.start_payload is None
+
+
+def test_collection_requires_reviewed_public_comment_identity_patch(
+    fake_server: FakeMediaCrawlerServer,
+) -> None:
+    client = httpx.Client(
+        base_url="http://127.0.0.1:8080",
+        transport=httpx.MockTransport(fake_server),
+    )
+    adapter = MediaCrawlerAdapter(
+        "http://127.0.0.1:8080",
+        client=client,
+        checkout_verifier=lambda: CheckoutVerification(
+            ready=True,
+            commit=TESTED_COMMIT,
+            message="comment identity patch missing",
+            profile_dir="browser_data/cdp_dy_user_data_dir",
+            poc_cap_enforced=True,
+            public_creator_metrics_supported=True,
+            public_comment_identity_supported=False,
+        ),
+    )
+
+    assert adapter.health().ready is False
+    with pytest.raises(MediaCrawlerAdapterError) as error:
+        adapter.start(_spec())
 
     assert error.value.code == "COLLECTOR_VERSION_MISMATCH"
     assert fake_server.start_payload is None
@@ -830,8 +879,11 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
     store_path.parent.mkdir(parents=True)
     store_path.write_text(
         "# HERMES_PUBLIC_CREATOR_METRICS_PATCH_V1\n"
+        "# HERMES_PUBLIC_COMMENT_IDENTITY_PATCH_V1\n"
         'public_creator = {"creator_hash": creator_hash, "follower_count": 1, '
         '"following_count": 2, "total_favorited": 3, "aweme_count": 4}\n'
+        'public_identity = {"visible_douyin_id": user_info.get("unique_id") '
+        'or user_info.get("short_id"), "profile_url": user_info.get("sec_uid")}\n'
         "await DouyinStoreFactory.create_store().store_creator(creator=public_creator)\n",
         encoding="utf-8",
     )
@@ -846,6 +898,7 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
     assert verified.poc_cap_enforced is True
     assert verified.persistent_profile_supported is True
     assert verified.public_creator_metrics_supported is True
+    assert verified.public_comment_identity_supported is True
 
     store_path.write_text("# unpatched store\n", encoding="utf-8")
     missing_creator_metrics = inspect_mediacrawler_checkout(checkout)
@@ -853,8 +906,11 @@ def test_checkout_inspection_requires_pinned_commit_and_new_profile(tmp_path: Pa
     assert missing_creator_metrics.public_creator_metrics_supported is False
     store_path.write_text(
         "# HERMES_PUBLIC_CREATOR_METRICS_PATCH_V1\n"
+        "# HERMES_PUBLIC_COMMENT_IDENTITY_PATCH_V1\n"
         'public_creator = {"creator_hash": creator_hash, "follower_count": 1, '
         '"following_count": 2, "total_favorited": 3, "aweme_count": 4}\n'
+        'public_identity = {"visible_douyin_id": user_info.get("unique_id") '
+        'or user_info.get("short_id"), "profile_url": user_info.get("sec_uid")}\n'
         "await DouyinStoreFactory.create_store().store_creator(creator=public_creator)\n",
         encoding="utf-8",
     )

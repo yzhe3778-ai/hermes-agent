@@ -43,6 +43,7 @@ PERSISTENT_PROFILE_PATCH_MARKER = "HERMES_PERSISTENT_PROFILE_PATCH_V1"
 NAVIGATION_PATCH_MARKER = "HERMES_DOUYIN_NAVIGATION_PATCH_V1"
 CREATOR_CAP_PATCH_MARKER = "HERMES_DOUYIN_CREATOR_CAP_PATCH_V1"
 PUBLIC_CREATOR_METRICS_PATCH_MARKER = "HERMES_PUBLIC_CREATOR_METRICS_PATCH_V1"
+PUBLIC_COMMENT_IDENTITY_PATCH_MARKER = "HERMES_PUBLIC_COMMENT_IDENTITY_PATCH_V1"
 
 
 def _now() -> str:
@@ -59,6 +60,7 @@ class CheckoutVerification:
     poc_cap_enforced: bool = False
     persistent_profile_supported: bool = False
     public_creator_metrics_supported: bool = False
+    public_comment_identity_supported: bool = False
 
 
 def _git_head(checkout: Path) -> str | None:
@@ -163,6 +165,7 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
     poc_cap_enforced = False
     persistent_profile_supported = False
     public_creator_metrics_supported = False
+    public_comment_identity_supported = False
     try:
         core_path = (root / "media_platform" / "douyin" / "core.py").resolve(strict=True)
         core_path.relative_to(root)
@@ -246,10 +249,22 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
                 "store_creator(creator=public_creator)",
             )
         )
+        public_comment_identity_supported = all(
+            marker in store_source
+            for marker in (
+                PUBLIC_COMMENT_IDENTITY_PATCH_MARKER,
+                '"visible_douyin_id"',
+                '"profile_url"',
+                'user_info.get("sec_uid")',
+                'user_info.get("unique_id")',
+                'user_info.get("short_id")',
+            )
+        )
     except (OSError, UnicodeError, ValueError):
         poc_cap_enforced = False
         persistent_profile_supported = False
         public_creator_metrics_supported = False
+        public_comment_identity_supported = False
 
     return CheckoutVerification(
         True,
@@ -259,6 +274,7 @@ def inspect_mediacrawler_checkout(checkout: Path | None) -> CheckoutVerification
         poc_cap_enforced=poc_cap_enforced,
         persistent_profile_supported=persistent_profile_supported,
         public_creator_metrics_supported=public_creator_metrics_supported,
+        public_comment_identity_supported=public_comment_identity_supported,
     )
 
 
@@ -364,6 +380,14 @@ class MediaCrawlerAdapter:
             if raise_on_error:
                 raise error
             return CollectorHealth(False, str(error), verification.commit)
+        if not verification.public_comment_identity_supported:
+            error = MediaCrawlerAdapterError(
+                "COLLECTOR_VERSION_MISMATCH",
+                "MediaCrawler checkout is missing the reviewed public comment identity patch",
+            )
+            if raise_on_error:
+                raise error
+            return CollectorHealth(False, str(error), verification.commit)
         try:
             payload = self._request_json("GET", "/api/health")
             if payload.get("status") != "ok":
@@ -386,6 +410,11 @@ class MediaCrawlerAdapter:
             raise MediaCrawlerAdapterError(
                 "COLLECTOR_VERSION_MISMATCH",
                 "MediaCrawler checkout is missing the reviewed Hermes integration patches",
+            )
+        if not verification.public_comment_identity_supported:
+            raise MediaCrawlerAdapterError(
+                "COLLECTOR_VERSION_MISMATCH",
+                "MediaCrawler checkout is missing the reviewed public comment identity patch",
             )
         if spec.mode == "creator" and not verification.public_creator_metrics_supported:
             raise MediaCrawlerAdapterError(
@@ -573,7 +602,24 @@ class MediaCrawlerAdapter:
                 if "_comments_" in data_file.name
                 else "creator"
             )
-            for raw in records[start_index : data_file.record_count]:
+            record_batch = records[start_index : data_file.record_count]
+            if record_type == "comment" and start_index == 0:
+                latest_comments: dict[str, Any] = {}
+                for raw in record_batch:
+                    if not isinstance(raw, Mapping):
+                        raise MediaCrawlerAdapterError(
+                            "COLLECTOR_MALFORMED_RESPONSE",
+                            "MediaCrawler emitted a non-object record",
+                        )
+                    comment_id = str(raw.get("comment_id") or "").strip()
+                    if not comment_id:
+                        raise MediaCrawlerAdapterError(
+                            "COLLECTOR_MALFORMED_RESPONSE",
+                            "MediaCrawler emitted an invalid Douyin record",
+                        )
+                    latest_comments[comment_id] = raw
+                record_batch = list(latest_comments.values())
+            for raw in record_batch:
                 if not isinstance(raw, Mapping):
                     raise MediaCrawlerAdapterError(
                         "COLLECTOR_MALFORMED_RESPONSE", "MediaCrawler emitted a non-object record"
