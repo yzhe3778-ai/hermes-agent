@@ -27,6 +27,7 @@ export type DouyinLeadWorkspaceClient = TaskCenterClient &
 
 export interface LaunchDouyinLeadAgentRequest {
   cwd: string
+  keepSessionActive?: boolean
   presentation?: 'current' | 'window'
   preserveWorkspace?: boolean
   profileId: string

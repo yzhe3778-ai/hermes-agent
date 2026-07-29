@@ -59,7 +59,7 @@ export function LeadIdList({ className, entries, onLaunchLookup, onRetryLookup, 
             自动识别的高价值用户
           </h2>
           <p className="mt-1 text-xs text-(--ui-text-tertiary)">
-            规则命中后自动建档并排队核对公开抖音号；刷新或重启不会丢失。
+            规则命中后自动建档；已采集公开主页链接的用户会优先直达核对，其他用户再按昵称核对。
           </p>
         </div>
         <span className="text-xs text-(--ui-text-tertiary)">{entries.length} 人</span>
@@ -138,7 +138,9 @@ export function LeadIdList({ className, entries, onLaunchLookup, onRetryLookup, 
                             : lookup?.status === 'resolving'
                               ? '正在核对 ID'
                               : lookup?.status === 'queued'
-                                ? '等待核对 ID'
+                                ? lookup.profileUrl
+                                  ? '主页已获取，待核对'
+                                  : '等待核对 ID'
                                 : lookup?.status === 'ambiguous'
                                   ? '身份需人工核对'
                                   : lookup
@@ -160,7 +162,7 @@ export function LeadIdList({ className, entries, onLaunchLookup, onRetryLookup, 
                             variant="secondary"
                           >
                             <Codicon name={busyId === entry.id ? 'loading' : 'search'} spinning={busyId === entry.id} />
-                            核对 ID
+                            {lookup.profileUrl ? '打开主页核对' : '核对 ID'}
                           </Button>
                         )}
                         {lookup && ['ambiguous', 'blocked', 'failed', 'not_found'].includes(lookup.status) && (

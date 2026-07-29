@@ -249,6 +249,15 @@ class RequestReplyApprovalRequest(ApiModel):
     expires_in_seconds: int = Field(ge=30, le=900)
 
 
+class PrepareCommentDirectMessageRequest(ApiModel):
+    message_text: str = Field(min_length=1, max_length=500)
+
+
+class PrepareCommentDirectMessageBatchRequest(ApiModel):
+    message_text: str = Field(min_length=1, max_length=500)
+    expires_in_seconds: int = Field(default=300, ge=30, le=900)
+
+
 class EnqueueProfileLookupRequest(ApiModel):
     nickname: str = Field(min_length=1, max_length=240)
     room_url: str = Field(min_length=1, max_length=500)
@@ -481,6 +490,7 @@ def _live_lead_to_dict(record) -> dict[str, Any]:
     return {
         "authorId": payload.get("author_id"),
         "authorLabel": payload.get("author_label"),
+        "authorProfileUrl": payload.get("author_profile_url"),
         "createdAt": record.lead.created_at,
         "id": record.lead.id,
         "intentLabels": record.lead.intent_labels,
@@ -1446,6 +1456,152 @@ def prepare_direct_message_action(
             },
         )
     return service.to_dict(action)
+
+
+@router.post(
+    "/leads/{lead_id}/direct-message-actions",
+    status_code=201,
+    response_model=None,
+)
+def prepare_comment_direct_message_action(
+    lead_id: str,
+    body: PrepareCommentDirectMessageRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    lead_service = _service()
+    workspace_id = _workspace_id(request)
+    try:
+        lead_service.enqueue_comment_profile_lookup(workspace_id, lead_id)
+        service = DirectMessageActionService(lead_service.database)
+        action = service.prepare(
+            workspace_id=workspace_id,
+            lead_id=lead_id,
+            message_text=body.message_text,
+        )
+    except (DirectMessageActionError, DouyinLeadServiceError) as exc:
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "code": exc.code,
+                "message": str(exc),
+                "retryable": exc.retryable,
+            },
+        )
+    return service.to_dict(action)
+
+
+@router.post(
+    "/jobs/{job_id}/direct-message-batches",
+    status_code=201,
+    response_model=None,
+)
+def prepare_comment_direct_message_batch(
+    job_id: str,
+    body: PrepareCommentDirectMessageBatchRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    lead_service = _service()
+    workspace_id = _workspace_id(request)
+    try:
+        lead_service.get_job(workspace_id, job_id)
+        selected = []
+        offset = 0
+        while True:
+            records, next_offset = lead_service.evidence.list_job_leads(
+                workspace_id,
+                job_id,
+                limit=200,
+                offset=offset,
+            )
+            selected.extend(
+                lead for lead, _comment, _content, _model_ref in records
+                if lead.status == "qualified"
+            )
+            if next_offset is None:
+                break
+            offset = next_offset
+        if not selected:
+            raise DouyinLeadServiceError(
+                "INVALID_STATE_TRANSITION",
+                "当前任务没有人工确认或 AI 自动勾选的高价值用户。",
+                status=409,
+            )
+        if len(selected) > 10:
+            raise DouyinLeadServiceError(
+                "INVALID_REQUEST",
+                "一次最多处理 10 位已勾选用户，请拆分任务后重试。",
+                status=422,
+            )
+
+        blocked = []
+        for lead in selected:
+            lookup = lead_service.enqueue_comment_profile_lookup(
+                workspace_id, lead.id
+            )
+            if (
+                lookup.status != "verified"
+                or not lookup.profile_url
+                or not lookup.douyin_id
+            ):
+                blocked.append(lookup.nickname)
+        if blocked:
+            sample = "、".join(blocked[:3])
+            suffix = f"等 {len(blocked)} 人" if len(blocked) > 3 else ""
+            raise DouyinLeadServiceError(
+                "LOOKUP_NOT_VERIFIED",
+                f"{sample}{suffix}尚未取得可核验的主页链接和抖音号，请先完成身份核对。",
+                status=409,
+            )
+
+        service = DirectMessageActionService(lead_service.database)
+        prepared = [
+            service.prepare(
+                workspace_id=workspace_id,
+                lead_id=lead.id,
+                message_text=body.message_text,
+            )
+            for lead in selected
+        ]
+        actions = []
+        already_processed = []
+        seen_ids: set[str] = set()
+        for action in prepared:
+            if action.id in seen_ids:
+                continue
+            seen_ids.add(action.id)
+            if action.status in {
+                "blocked",
+                "dispatched",
+                "target_verified",
+                "unknown",
+                "verification_failed",
+                "verified",
+            }:
+                already_processed.append(action)
+                continue
+            actions.append(
+                service.request_approval(
+                    workspace_id=workspace_id,
+                    action_id=action.id,
+                    expires_in_seconds=body.expires_in_seconds,
+                )
+            )
+    except (DirectMessageActionError, DouyinLeadServiceError) as exc:
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "code": exc.code,
+                "message": str(exc),
+                "retryable": exc.retryable,
+            },
+        )
+    return {
+        "actions": [service.to_dict(action) for action in actions],
+        "alreadyProcessed": [
+            service.to_dict(action) for action in already_processed
+        ],
+        "selectedCount": len(selected),
+    }
 
 
 @router.get("/direct-message-actions", response_model=None)

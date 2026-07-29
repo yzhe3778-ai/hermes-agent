@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from plugins.douyin_lead.adapters.desktop_browser import (
     DesktopBrowserLiveAdapter,
+    DesktopBrowserNavigationError,
     DesktopBrowserReadError,
     DesktopBrowserUnavailable,
 )
@@ -100,6 +101,7 @@ class FakeDesktopCallback:
 def _comment_event() -> dict[str, Any]:
     return {
         "authorId": "viewer-1",
+        "authorProfileUrl": "https://www.douyin.com/user/public-profile-123?from=live-chat",
         "eventId": "room:123456:comment:event-1",
         "kind": "comment",
         "observedAt": 1_721_280_000_000,
@@ -175,6 +177,84 @@ def test_adapter_accepts_a_verified_target_after_navigation_confirmation_fails()
         ("browser_navigate", {"url": ROOM_URL}),
         ("browser_snapshot", {}),
     ]
+
+
+def test_adapter_waits_for_the_requested_room_after_a_successful_redirect() -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def callback(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append((name, dict(args)))
+        if name == "browser_navigate":
+            return {
+                "success": True,
+                "desktop_browser": True,
+                "url": "https://www.douyin.com/",
+            }
+        if name == "browser_snapshot":
+            return {
+                "success": True,
+                "desktop_browser": True,
+                "url": ROOM_URL,
+            }
+        raise AssertionError(f"unexpected desktop operation: {name} {args}")
+
+    adapter = DesktopBrowserLiveAdapter(callback)
+
+    assert adapter.navigate(ROOM_URL) == ROOM_URL
+    assert calls == [
+        ("browser_navigate", {"url": ROOM_URL}),
+        ("browser_snapshot", {}),
+    ]
+
+
+def test_adapter_rejects_a_successful_navigation_that_stays_on_the_homepage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(desktop_browser_module, "sleep", lambda _seconds: None)
+
+    def callback(name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        if name in {"browser_navigate", "browser_snapshot"}:
+            return {
+                "success": True,
+                "desktop_browser": True,
+                "url": "https://www.douyin.com/",
+            }
+        raise AssertionError(f"unexpected desktop operation: {name}")
+
+    adapter = DesktopBrowserLiveAdapter(callback)
+
+    with pytest.raises(DesktopBrowserNavigationError, match="did not reach"):
+        adapter.navigate(ROOM_URL)
+
+
+def test_live_monitor_reports_target_room_not_ready_after_a_homepage_redirect(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(desktop_browser_module, "sleep", lambda _seconds: None)
+
+    def callback(name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        if name in {"browser_navigate", "browser_snapshot"}:
+            return {
+                "success": True,
+                "desktop_browser": True,
+                "url": "https://www.douyin.com/",
+            }
+        raise AssertionError(f"unexpected desktop operation: {name}")
+
+    service = LiveMonitorService(DouyinLeadDatabase(tmp_path / "douyin_lead.db"))
+
+    with pytest.raises(LiveMonitorError) as exc_info:
+        service.start(
+            workspace_id="local-default",
+            room_url=ROOM_URL,
+            keywords=(),
+            browser_partition="douyin-operator",
+            adapter=DesktopBrowserLiveAdapter(callback),
+        )
+
+    assert exc_info.value.code == "LIVE_ROOM_NOT_READY"
+    assert exc_info.value.retryable is True
+    assert "指定房间" in str(exc_info.value)
 
 
 def test_adapter_retries_target_verification_while_the_navigated_page_settles(
@@ -356,6 +436,10 @@ def test_live_events_are_persisted_deduped_across_reconnect_and_stop_on_page_cha
     comment = next(event for event in events if event.event_type == "comment")
     gift = next(event for event in events if event.event_type == "gift")
     assert comment.payload["matched_keywords"] == ["报价"]
+    assert (
+        comment.payload["author_profile_url"]
+        == "https://www.douyin.com/user/public-profile-123"
+    )
     assert comment.payload["replyable"] is True
     assert gift.payload["replyable"] is False
 
@@ -451,6 +535,10 @@ def test_live_api_requires_attached_desktop_session_and_streams_persisted_events
     assert page.status_code == 200
     payload = page.json()
     assert payload["items"][0]["text"] == "木门怎么报价？"
+    assert (
+        payload["items"][0]["authorProfileUrl"]
+        == "https://www.douyin.com/user/public-profile-123"
+    )
     assert payload["items"][0]["matchedKeywords"] == ["报价"]
     assert payload["session"]["eventsAccepted"] == 1
     assert "desktop-session-1" not in page.text

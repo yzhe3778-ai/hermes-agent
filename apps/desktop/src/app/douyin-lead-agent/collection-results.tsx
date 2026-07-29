@@ -8,6 +8,8 @@ import type {
   ContentItemEvidence,
   CursorPage,
   CursorPagination,
+  DirectMessageAction,
+  DirectMessageBatchResult,
   Lead,
   ProfileLookup
 } from '@hermes/shared'
@@ -18,7 +20,16 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 
 import { collectionJobLabel } from './jobs-table'
@@ -52,6 +63,8 @@ interface CollectionResultsProps {
   client: CollectionResultsClient
   job: CollectionJob
   onClose: () => void
+  onStartDirectMessage: (leadId: string, messageText: string) => Promise<DirectMessageAction>
+  onStartDirectMessageBatch: (jobId: string, messageText: string) => Promise<DirectMessageBatchResult>
   onStartProfileLookup: (leadId: string) => Promise<ProfileLookup>
 }
 
@@ -140,9 +153,7 @@ function CommentRows({ items }: { items: CommentEvidence[] }) {
         return (
           <article className="grid gap-1.5 px-4 py-3" key={item.id}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-medium text-(--ui-text-secondary)">
-                {item.authorLabel || '评论用户'}
-              </span>
+              <span className="text-xs font-medium text-(--ui-text-secondary)">{item.authorLabel || '评论用户'}</span>
               <span className="font-mono text-[0.68rem] text-(--ui-text-tertiary)">
                 {displayDate(item.publishedAt)}
               </span>
@@ -184,15 +195,21 @@ function CommentRows({ items }: { items: CommentEvidence[] }) {
 
 function LeadRows({
   analysisModelRef,
+  directMessageActions,
+  directMessageLoadingLeadId,
   items,
   lookupLoadingLeadId,
+  onDirectMessage,
   onLookup,
   onStatusChange,
   updatingLeadId
 }: {
   analysisModelRef: null | string
+  directMessageActions: ReadonlyMap<string, DirectMessageAction>
+  directMessageLoadingLeadId: null | string
   items: CollectionJobLeadResult[]
   lookupLoadingLeadId: null | string
+  onDirectMessage: (item: CollectionJobLeadResult) => void
   onLookup: (leadId: string) => void
   onStatusChange: (leadId: string, status: Lead['status']) => void
   updatingLeadId: null | string
@@ -212,8 +229,11 @@ function LeadRows({
         const identity = sourceIdentity(item.evidence)
         const scoringModelRef = item.analysisModelRef ?? analysisModelRef
         const scoringLabel = scoringModelRef?.startsWith('deterministic/') ? '规则' : 'AI'
-        const lookupAllowed =
-          item.lead.status !== 'dismissed' && (isHighIntent || item.lead.status === 'qualified')
+        const lookupAllowed = item.lead.status !== 'dismissed' && (isHighIntent || item.lead.status === 'qualified')
+        const directMessageIdentityReady =
+          Boolean(item.evidence.authorProfileUrl && item.evidence.authorVisibleId) ||
+          Boolean(lookup?.status === 'verified' && lookup.profileUrl && lookup.douyinId)
+        const directMessageAction = directMessageActions.get(item.lead.id)
         return (
           <article
             className={cn(
@@ -224,8 +244,7 @@ function LeadRows({
           >
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={isHighIntent ? 'default' : 'muted'}>
-                {isHighIntent ? `🔥 ${scoringLabel} 高意向` : `${scoringLabel} 候选`} · 意向{' '}
-                {item.lead.intentScore}
+                {isHighIntent ? `🔥 ${scoringLabel} 高意向` : `${scoringLabel} 候选`} · 意向 {item.lead.intentScore}
               </Badge>
               <span className="text-xs text-(--ui-text-secondary)">{item.evidence.authorLabel || '评论用户'}</span>
             </div>
@@ -320,6 +339,20 @@ function LeadRows({
                   获取抖音号
                 </Button>
               ) : null}
+              {item.lead.status === 'qualified' && directMessageIdentityReady && (
+                <Button
+                  disabled={directMessageLoadingLeadId === item.lead.id}
+                  onClick={() => onDirectMessage(item)}
+                  size="xs"
+                >
+                  <Codicon
+                    name={directMessageLoadingLeadId === item.lead.id ? 'loading' : 'mail'}
+                    spinning={directMessageLoadingLeadId === item.lead.id}
+                  />
+                  {directMessageAction ? '恢复私信执行' : '指定私信'}
+                </Button>
+              )}
+              {directMessageAction && <Badge variant="warn">已批准，Agent 已启动</Badge>}
               {item.lead.status === 'dismissed' ? (
                 <Badge variant="warn">已排除</Badge>
               ) : (
@@ -345,11 +378,21 @@ export function CollectionResults({
   client,
   job,
   onClose,
+  onStartDirectMessage,
+  onStartDirectMessageBatch,
   onStartProfileLookup
 }: CollectionResultsProps) {
   const [tab, setTab] = useState<ResultTab>('comments')
   const [analysisRequested, setAnalysisRequested] = useState(false)
   const [analysisRequestedAt, setAnalysisRequestedAt] = useState<string | null>(null)
+  const [directMessageActions, setDirectMessageActions] = useState(() => new Map<string, DirectMessageAction>())
+  const [directMessageTarget, setDirectMessageTarget] = useState<CollectionJobLeadResult | null>(null)
+  const [directMessageText, setDirectMessageText] = useState('')
+  const [directMessageError, setDirectMessageError] = useState<string | null>(null)
+  const [batchDialogOpen, setBatchDialogOpen] = useState(false)
+  const [batchMessageText, setBatchMessageText] = useState('')
+  const [batchMessageError, setBatchMessageError] = useState<string | null>(null)
+  const [batchResultSummary, setBatchResultSummary] = useState<string | null>(null)
   const queryClient = useQueryClient()
 
   const resultQuery = useInfiniteQuery({
@@ -378,6 +421,43 @@ export function CollectionResults({
       await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'job-results', job.id, 'leads'] })
     }
   })
+  const directMessageMutation = useMutation({
+    mutationFn: ({ leadId, messageText }: { leadId: string; messageText: string }) =>
+      onStartDirectMessage(leadId, messageText),
+    onMutate: () => setDirectMessageError(null),
+    onSuccess: action => {
+      setDirectMessageActions(current => new Map(current).set(action.leadId, action))
+      setDirectMessageTarget(null)
+      setDirectMessageText('')
+    },
+    onError: error => {
+      setDirectMessageError(error instanceof Error ? error.message : '私信动作启动失败，请重试。')
+    }
+  })
+  const batchMessageMutation = useMutation({
+    mutationFn: (messageText: string) => onStartDirectMessageBatch(job.id, messageText),
+    onMutate: () => {
+      setBatchMessageError(null)
+      setBatchResultSummary(null)
+    },
+    onSuccess: result => {
+      setDirectMessageActions(current => {
+        const next = new Map(current)
+        for (const action of [...result.actions, ...result.alreadyProcessed]) {
+          next.set(action.leadId, action)
+        }
+        return next
+      })
+      setBatchDialogOpen(false)
+      setBatchMessageText('')
+      setBatchResultSummary(
+        `已勾选 ${result.selectedCount} 人；新批准并启动 ${result.actions.length} 人，已处理且未重复发送 ${result.alreadyProcessed.length} 人。`
+      )
+    },
+    onError: error => {
+      setBatchMessageError(error instanceof Error ? error.message : '批量私信启动失败，请重试。')
+    }
+  })
   const analyzeMutation = useMutation({
     mutationFn: () => client.analyzeJob(job.id),
     onSuccess: async acceptedJob => {
@@ -402,7 +482,12 @@ export function CollectionResults({
       }
 
       // 终态停止轮询
-      if (run.status === 'completed' || run.status === 'partial' || run.status === 'failed' || run.status === 'cancelled') {
+      if (
+        run.status === 'completed' ||
+        run.status === 'partial' ||
+        run.status === 'failed' ||
+        run.status === 'cancelled'
+      ) {
         return false
       }
 
@@ -435,6 +520,10 @@ export function CollectionResults({
   }, [analysisComplete, analysisRun?.analyzedCount, job.id, queryClient])
 
   const loadedCount = resultQuery.data ? `${resultItems.length}${resultQuery.hasNextPage ? '+' : ''}` : null
+  const qualifiedLeadCount =
+    tab === 'leads'
+      ? (resultItems as CollectionJobLeadResult[]).filter(item => item.lead.status === 'qualified').length
+      : 0
 
   const tabs: Array<{ count: number | string; id: ResultTab; label: string }> = [
     { count: job.counts.commentsAccepted + job.counts.commentsDuplicate, id: 'comments', label: '评论' },
@@ -495,8 +584,7 @@ export function CollectionResults({
       )}
       {analysisRun?.status === 'partial' && (
         <div className="border-b border-amber-500/30 bg-amber-500/5 px-4 py-2 text-xs text-amber-700">
-          {analysisEngineLabel}分析仅完成 {analysisRun.analyzedCount}/{analysisRun.inputCount}{' '}
-          条，其余评论未生成评分。
+          {analysisEngineLabel}分析仅完成 {analysisRun.analyzedCount}/{analysisRun.inputCount} 条，其余评论未生成评分。
         </div>
       )}
       {analysisRun && deterministicScoring && analysisRun.status === 'completed' && (
@@ -537,6 +625,32 @@ export function CollectionResults({
           {tab === 'comments' && <CommentRows items={resultItems as CommentEvidence[]} />}
           {tab === 'leads' && (
             <>
+              <div className="grid gap-2 border-b border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) px-4 py-3 sm:flex sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-xs font-medium text-(--ui-text-primary)">
+                    已勾选高价值用户 {qualifiedLeadCount} 人
+                  </p>
+                  <p className="mt-1 text-[0.68rem] text-(--ui-text-tertiary)">
+                    AI 识别的目标用户会自动勾选；人工可以取消误选或补选遗漏用户，再使用统一模板批量私信。
+                  </p>
+                </div>
+                <Button
+                  disabled={qualifiedLeadCount === 0 || batchMessageMutation.isPending}
+                  onClick={() => {
+                    setBatchDialogOpen(true)
+                    setBatchMessageError(null)
+                  }}
+                  size="sm"
+                >
+                  <Codicon name="mail" />
+                  统一模板，一键私信
+                </Button>
+              </div>
+              {batchResultSummary && (
+                <div className="border-b border-(--ui-stroke-tertiary) bg-(--ui-fill-secondary) px-4 py-2 text-xs text-(--ui-text-secondary)">
+                  {batchResultSummary}
+                </div>
+              )}
               {reviewMutation.error && (
                 <div className="border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-xs text-destructive">
                   高价值用户状态保存失败，请重试。
@@ -549,8 +663,17 @@ export function CollectionResults({
               )}
               <LeadRows
                 analysisModelRef={analysisRun?.modelRef ?? null}
+                directMessageActions={directMessageActions}
+                directMessageLoadingLeadId={
+                  directMessageMutation.isPending ? (directMessageMutation.variables?.leadId ?? null) : null
+                }
                 items={resultItems as CollectionJobLeadResult[]}
                 lookupLoadingLeadId={lookupMutation.isPending ? (lookupMutation.variables ?? null) : null}
+                onDirectMessage={item => {
+                  setDirectMessageTarget(item)
+                  setDirectMessageText('')
+                  setDirectMessageError(null)
+                }}
                 onLookup={leadId => lookupMutation.mutate(leadId)}
                 onStatusChange={(leadId, status) => reviewMutation.mutate({ leadId, status })}
                 updatingLeadId={reviewMutation.isPending ? (reviewMutation.variables?.leadId ?? null) : null}
@@ -571,6 +694,141 @@ export function CollectionResults({
           )}
         </>
       )}
+      <Dialog
+        onOpenChange={open => {
+          if (!open && !directMessageMutation.isPending) {
+            setDirectMessageTarget(null)
+            setDirectMessageError(null)
+          }
+        }}
+        open={directMessageTarget !== null}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>确认指定并发送一条私信</DialogTitle>
+            <DialogDescription>
+              Hermes Agent 将只打开该目标用户的已保存主页，核对抖音号后发送一次已批准原文。
+            </DialogDescription>
+          </DialogHeader>
+          {directMessageTarget && (
+            <div className="grid gap-3">
+              <div className="rounded-md bg-(--ui-bg-quinary) p-3 text-xs leading-5 text-(--ui-text-secondary)">
+                <p>目标：{directMessageTarget.evidence.authorLabel || '评论用户'}</p>
+                <p>来源评论：{directMessageTarget.evidence.text}</p>
+              </div>
+              <label className="grid gap-1.5 text-xs font-medium text-(--ui-text-secondary)">
+                要发送的私信原文
+                <Textarea
+                  autoFocus
+                  className="min-h-28"
+                  maxLength={500}
+                  onChange={event => setDirectMessageText(event.target.value)}
+                  placeholder="输入本次要发送的完整私信，Agent 不会改写"
+                  value={directMessageText}
+                />
+              </label>
+              <p className="text-[0.68rem] text-(--ui-text-tertiary)">
+                {directMessageText.length}/500 · 确认后正文和目标会被绑定；目标不一致、风控或结果不确定时停止，不重发。
+              </p>
+              {directMessageError && (
+                <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                  {directMessageError}
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              disabled={directMessageMutation.isPending}
+              onClick={() => setDirectMessageTarget(null)}
+              variant="ghost"
+            >
+              取消
+            </Button>
+            <Button
+              disabled={directMessageMutation.isPending || !directMessageText.trim()}
+              onClick={() => {
+                if (!directMessageTarget || !directMessageText.trim()) {
+                  return
+                }
+                directMessageMutation.mutate({
+                  leadId: directMessageTarget.lead.id,
+                  messageText: directMessageText.trim()
+                })
+              }}
+            >
+              <Codicon
+                name={directMessageMutation.isPending ? 'loading' : 'check'}
+                spinning={directMessageMutation.isPending}
+              />
+              {directMessageMutation.isPending ? '正在批准并启动…' : '确认批准并启动 Agent'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        onOpenChange={open => {
+          if (!batchMessageMutation.isPending) {
+            setBatchDialogOpen(open)
+            if (!open) {
+              setBatchMessageError(null)
+            }
+          }
+        }}
+        open={batchDialogOpen}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>统一私信已勾选的高价值用户</DialogTitle>
+            <DialogDescription>
+              本任务中所有 AI 自动勾选或人工确认的用户都会使用同一条原文。Hermes 仍会逐人核验主页和抖音号。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3">
+            <div className="rounded-md bg-(--ui-bg-quinary) p-3 text-xs text-(--ui-text-secondary)">
+              当前页面已勾选 {qualifiedLeadCount} 人；最终名单以后端保存的勾选状态为准。
+            </div>
+            <label className="grid gap-1.5 text-xs font-medium text-(--ui-text-secondary)">
+              统一回复模板
+              <Textarea
+                autoFocus
+                className="min-h-32"
+                maxLength={500}
+                onChange={event => setBatchMessageText(event.target.value)}
+                placeholder="例如：您好，看到您在了解牙膏的价格和购买方式，可以和您详细介绍。"
+                value={batchMessageText}
+              />
+            </label>
+            <p className="text-[0.68rem] text-(--ui-text-tertiary)">
+              {batchMessageText.length}/500 · 正文不会被 Agent 改写；每位用户只允许发送一次。
+            </p>
+            {batchMessageError && (
+              <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                {batchMessageError}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button disabled={batchMessageMutation.isPending} onClick={() => setBatchDialogOpen(false)} variant="ghost">
+              取消
+            </Button>
+            <Button
+              disabled={batchMessageMutation.isPending || !batchMessageText.trim()}
+              onClick={() => {
+                if (batchMessageText.trim()) {
+                  batchMessageMutation.mutate(batchMessageText.trim())
+                }
+              }}
+            >
+              <Codicon
+                name={batchMessageMutation.isPending ? 'loading' : 'check'}
+                spinning={batchMessageMutation.isPending}
+              />
+              {batchMessageMutation.isPending ? '正在逐人批准并启动…' : `确认并私信已勾选用户`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   )
 }

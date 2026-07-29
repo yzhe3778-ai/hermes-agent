@@ -248,7 +248,12 @@ export interface ContentItemEvidence {
 
 export interface CommentEvidence {
   authorId: null | string;
-  authorIdKind?: null | "anonymous_hash" | "comment_user_id" | "open_id" | "visible_douyin_id";
+  authorIdKind?:
+    | null
+    | "anonymous_hash"
+    | "comment_user_id"
+    | "open_id"
+    | "visible_douyin_id";
   authorLabel: null | string;
   authorProfileUrl?: null | string;
   authorVisibleId?: null | string;
@@ -319,6 +324,7 @@ export type CollectionJobResultKind = keyof CollectionJobResultByKind;
 export interface LiveEvent {
   authorId: null | string;
   authorLabel: null | string;
+  authorProfileUrl?: null | string;
   eventKey: string;
   eventType: "comment" | "enter" | "follow" | "gift" | "system" | "unknown";
   id: string;
@@ -813,6 +819,15 @@ export interface MessageRuleInput {
   replyTemplate: string;
 }
 
+export interface PrepareCommentDirectMessageInput {
+  messageText: string;
+}
+
+export interface PrepareCommentDirectMessageBatchInput {
+  expiresInSeconds?: number;
+  messageText: string;
+}
+
 export type DirectMessageActionStatus =
   | "approved"
   | "blocked"
@@ -851,6 +866,12 @@ export interface DirectMessageActionResult {
   auditEvents: AuditEvent[];
 }
 
+export interface DirectMessageBatchResult {
+  actions: DirectMessageAction[];
+  alreadyProcessed: DirectMessageAction[];
+  selectedCount: number;
+}
+
 export interface DirectMessageAutomationPolicy {
   circuitBreakerOpen: boolean;
   circuitBreakerReason: null | string;
@@ -872,6 +893,7 @@ export interface LiveLeadMessageRule {
 export interface LiveLead {
   authorId: null | string;
   authorLabel: null | string;
+  authorProfileUrl?: null | string;
   createdAt: IsoDateTime;
   directMessageActions: DirectMessageAction[];
   drafts: ReplyDraft[];

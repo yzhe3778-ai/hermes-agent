@@ -1188,7 +1188,7 @@ class DouyinLeadService:
             raise DouyinLeadServiceError(
                 "NOT_FOUND", "评论证据不存在。", status=404
             ) from exc
-        status = "candidate"
+        status = self._automatic_target_status(analysis)
         lead = self.evidence.upsert_lead(
             workspace_id=workspace_id,
             source_kind=source_kind,
@@ -2077,7 +2077,7 @@ class DouyinLeadService:
         if existing is not None and existing.status in {"qualified", "dismissed"}:
             status = existing.status
         else:
-            status = "candidate"
+            status = self._automatic_target_status(analysis)
         lead = self.evidence.upsert_lead(
             workspace_id=workspace_id,
             source_kind="comment",
@@ -2121,6 +2121,26 @@ class DouyinLeadService:
         if "explicit_need" in labels:
             return "explicit_need"
         return "unclear"
+
+    @staticmethod
+    def _automatic_target_status(analysis: LeadAnalysis) -> str:
+        purchase_intent_labels = {
+            "budget_mentioned",
+            "comparison_intent",
+            "contact_request",
+            "explicit_need",
+            "product_question",
+            "timeline_mentioned",
+        }
+        labels = set(analysis.intent_labels)
+        risks = set(analysis.risk_labels)
+        if (
+            analysis.intent_score >= 70
+            and labels.intersection(purchase_intent_labels)
+            and "insufficient_evidence" not in risks
+        ):
+            return "qualified"
+        return "candidate"
 
     def _comment_insight_summary(
         self, workspace_id: str, insight: CommentInsightRecord
@@ -2234,6 +2254,12 @@ class DouyinLeadService:
             nickname=nickname,
             room_url=content.url,
             source="task-center-comment",
+            profile_url=comment.author_profile_url,
+            douyin_id=(
+                comment.author_visible_id
+                if comment.author_profile_url and comment.author_visible_id
+                else None
+            ),
             lead_id=lead.id,
         )
         self.audit.append(
@@ -2241,8 +2267,13 @@ class DouyinLeadService:
             actor="current-user",
             action="profile_lookup.enqueued",
             target=lookup.id,
-            result="queued",
+            result=lookup.status,
             payload={
+                "identity_source": (
+                    "collected_public_profile"
+                    if lookup.status == "verified"
+                    else "operator_lookup_required"
+                ),
                 "lead_id": lead.id,
                 "source_kind": "comment",
                 "source_url": content.url,

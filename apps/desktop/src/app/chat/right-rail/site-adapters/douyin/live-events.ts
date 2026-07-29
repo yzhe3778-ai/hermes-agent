@@ -42,6 +42,7 @@ interface RuntimeEvent {
   text: string
   userName: string
   authorId?: string
+  authorProfileUrl?: string
   sourceId?: string
 }
 
@@ -77,6 +78,37 @@ function douyinLiveWatchRuntime(request: DouyinLiveWatchRequest, config: Runtime
   }
 
   const roomId = () => location.pathname.split('/').filter(Boolean)[0] || undefined
+
+  const publicProfileUrl = (element: Element, userElement: Element | null) => {
+    const candidates = [
+      userElement?.closest('a[href]')?.getAttribute('href'),
+      userElement?.querySelector('a[href]')?.getAttribute('href'),
+      element.querySelector('a[href*="/user/"]')?.getAttribute('href')
+    ]
+
+    for (const candidate of candidates) {
+      if (!candidate) continue
+
+      try {
+        const parsed = new URL(candidate, location.href)
+        const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
+
+        if (
+          parsed.protocol === 'https:' &&
+          (host === 'douyin.com' || host.endsWith('.douyin.com')) &&
+          parsed.pathname.startsWith('/user/') &&
+          !parsed.username &&
+          !parsed.password
+        ) {
+          return `https://${host}${parsed.pathname.replace(/\/$/, '')}`
+        }
+      } catch {
+        // Ignore malformed or non-public anchors from the live-chat DOM.
+      }
+    }
+
+    return undefined
+  }
 
   const eventKind = (element: Element, text: string): DouyinLiveEventKind => {
     const marker = clean(`${element.getAttribute('data-e2e') || ''} ${element.className || ''}`).toLowerCase()
@@ -176,6 +208,7 @@ function douyinLiveWatchRuntime(request: DouyinLiveWatchRequest, config: Runtime
         userElement?.getAttribute('data-user-id') ||
         userElement?.getAttribute('data-uid')
     )
+    const authorProfileUrl = publicProfileUrl(element, userElement)
 
     return {
       adapterVersion: config.adapterVersion,
@@ -185,6 +218,7 @@ function douyinLiveWatchRuntime(request: DouyinLiveWatchRequest, config: Runtime
       text: clip(rawText, 2_000),
       userName: clip(rawUserName, 200),
       ...(authorId ? { authorId } : {}),
+      ...(authorProfileUrl ? { authorProfileUrl } : {}),
       ...(sourceId ? { sourceId } : {})
     }
   }

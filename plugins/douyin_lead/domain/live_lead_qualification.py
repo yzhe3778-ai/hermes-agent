@@ -16,6 +16,10 @@ from plugins.douyin_lead.domain.models import (
     MessageRuleRecord,
     PublicProfileLookupRecord,
 )
+from plugins.douyin_lead.domain.benchmarks import (
+    BenchmarkValidationError,
+    canonical_public_douyin_profile_url,
+)
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
     EvidenceRepository,
@@ -201,6 +205,13 @@ class LiveLeadQualificationService:
         )
 
         nickname = " ".join(str(event.payload.get("author_label") or "").split())[:240]
+        raw_profile_url = str(event.payload.get("author_profile_url") or "").strip()
+        try:
+            profile_url = canonical_public_douyin_profile_url(raw_profile_url).profile_url
+        except BenchmarkValidationError:
+            profile_url = None
+        if profile_url and not profile_url.startswith("https://www.douyin.com/user/"):
+            profile_url = None
         source_sha = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
         lead_id = _id("lead")
         lookup_id = _id("profile_lookup")
@@ -285,8 +296,8 @@ class LiveLeadQualificationService:
                         attempt_count, failure_code, failure_message, claimed_at,
                         resolved_at, created_at, updated_at
                     ) VALUES (
-                        ?, ?, ?, ?, ?, ?, 'live-lead-qualification', 'queued',
-                        NULL, NULL, 0, NULL, NULL, NULL, NULL, ?, ?
+                        ?, ?, ?, ?, ?, ?, ?, 'queued',
+                        ?, NULL, 0, NULL, NULL, NULL, NULL, ?, ?
                     )
                     """,
                     (
@@ -296,6 +307,12 @@ class LiveLeadQualificationService:
                         event.id,
                         nickname,
                         room_url,
+                        (
+                            "live-comment-profile-link"
+                            if profile_url
+                            else "live-lead-qualification"
+                        ),
+                        profile_url,
                         now,
                         now,
                     ),
@@ -324,6 +341,7 @@ class LiveLeadQualificationService:
                                 ],
                                 "matched_keywords": selected_keywords,
                                 "lookup_enqueued": bool(nickname),
+                                "profile_link_collected": bool(profile_url),
                             }
                         ),
                         now,

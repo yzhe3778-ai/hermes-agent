@@ -151,6 +151,7 @@ interface BrowserWatchResult {
     text: string
     userName: string
     authorId?: string
+    authorProfileUrl?: string
     sourceId?: string
   }>
   ok: boolean

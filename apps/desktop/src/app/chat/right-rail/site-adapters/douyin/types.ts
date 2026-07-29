@@ -46,6 +46,7 @@ export interface DouyinLiveEvent {
   text: string
   userName: string
   authorId?: string
+  authorProfileUrl?: string
   sourceId?: string
 }
 

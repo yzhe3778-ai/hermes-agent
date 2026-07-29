@@ -21,26 +21,30 @@ profile URL, or Douyin ID from the prompt as canonical data.
 
 1. Call `douyin_lead_get_profile_lookup` with the provided `lookup_id`.
 2. Require `status: queued`, a public source URL, and a non-empty public
-   nickname. If the record is already terminal, report it without browser work.
+   nickname. If `profile_url` is already present, treat it as the immutable
+   public-profile link collected with the comment; do not search by nickname.
+   If the record is already terminal, report it without browser work.
 3. Call `douyin_lead_claim_profile_lookup`. Only the worker that receives
    `status: resolving` may continue.
 4. Use the isolated native Chrome profile connected through the configured
    Chrome DevTools MCP endpoint. Never use the normal Chrome profile.
-5. Navigate to the persisted source URL and take a fresh snapshot.
-6. Locate the exact public nickname using current visible page evidence. Do not
-   infer identity from nickname alone when duplicate names exist.
-7. Open the candidate public profile and take a fresh snapshot.
-8. Accept only when:
+5. When the lookup has `profile_url`, navigate to that exact persisted public
+   profile and take a fresh snapshot. Otherwise navigate to the persisted
+   source URL, locate the exact public nickname using current visible page
+   evidence, and open the candidate profile. Do not infer identity from
+   nickname alone when duplicate names exist.
+6. Take a fresh snapshot of the candidate public profile.
+7. Accept only when:
    - the URL starts with `https://www.douyin.com/user/`;
    - the page visibly contains `抖音号：<public id>`;
    - the visible nickname and source evidence identify the selected target.
-9. Call `douyin_lead_submit_profile_lookup_result`:
+8. Call `douyin_lead_submit_profile_lookup_result`:
    - `verified` with the public profile URL and visible Douyin ID;
    - `ambiguous` for duplicate or insufficient identity evidence;
    - `not_found` after one bounded read-only search;
    - `blocked` for login wall, CAPTCHA, risk control, or platform warning;
    - `failed` for a concrete browser/tool failure.
-10. Re-read the same lookup and report its persisted terminal state.
+9. Re-read the same lookup and report its persisted terminal state.
 
 ## Safety boundary
 

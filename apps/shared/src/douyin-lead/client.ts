@@ -26,6 +26,7 @@ import type {
   DirectMessageAction,
   DirectMessageActionResult,
   DirectMessageAutomationPolicy,
+  DirectMessageBatchResult,
   EnqueueProfileLookupInput,
   GenerateDraftInput,
   GetDemandRadarInput,
@@ -44,6 +45,8 @@ import type {
   LiveSession,
   MessageRule,
   MessageRuleInput,
+  PrepareCommentDirectMessageInput,
+  PrepareCommentDirectMessageBatchInput,
   ProfileLookup,
   ReplyAction,
   ReplyActionResult,
@@ -98,6 +101,14 @@ export interface DouyinLeadClient {
   retryProfileLookup(lookupId: string): Promise<ProfileLookup>;
   ensureLiveLeadDraft(leadId: string): Promise<ReplyDraft>;
   prepareDirectMessageAction(leadId: string): Promise<DirectMessageAction>;
+  prepareCommentDirectMessageAction(
+    leadId: string,
+    input: PrepareCommentDirectMessageInput,
+  ): Promise<DirectMessageAction>;
+  prepareCommentDirectMessageBatch(
+    jobId: string,
+    input: PrepareCommentDirectMessageBatchInput,
+  ): Promise<DirectMessageBatchResult>;
   approveDirectMessageAction(
     actionId: string,
     input: RequestReplyApprovalInput,

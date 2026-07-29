@@ -75,3 +75,8 @@ def register(ctx: Any) -> None:
         skill_root / "douyin-dm-lead-recommendation" / "SKILL.md",
         "Execute one persisted, explicitly approved private-message action with an at-most-once dispatch permit and read-back verification.",
     )
+    ctx.register_skill(
+        "douyin-dm-lead-batch",
+        skill_root / "douyin-dm-lead-batch" / "SKILL.md",
+        "Execute a bounded list of persisted and approved private-message actions sequentially, preserving per-target verification and at-most-once dispatch.",
+    )

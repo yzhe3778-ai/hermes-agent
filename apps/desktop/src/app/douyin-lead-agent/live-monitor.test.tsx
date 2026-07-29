@@ -30,6 +30,7 @@ const eventPage: LiveEventPage = {
     {
       authorId: 'viewer-1',
       authorLabel: '准备装修的小林',
+      authorProfileUrl: 'https://www.douyin.com/user/example',
       eventKey: 'room:123456:comment:event-1',
       eventType: 'comment',
       id: 'event-1',

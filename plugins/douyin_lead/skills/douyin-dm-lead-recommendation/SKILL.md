@@ -1,6 +1,6 @@
 ---
 name: douyin-dm-lead-recommendation
-description: Execute one persisted and explicitly approved Douyin private-message action in isolated native Chrome, with an at-most-once dispatch claim and read-back verification.
+description: Execute one persisted and explicitly approved Douyin private-message action in the Hermes Desktop built-in browser, with an at-most-once dispatch claim and read-back verification.
 version: 2.0.0
 author: Hermes Agent
 license: MIT
@@ -31,11 +31,15 @@ nickname, public ID, profile URL, rule data, or message text.
 
 ## One-shot procedure
 
-1. Use only the isolated native Chrome profile connected through the configured
-   Chrome DevTools MCP endpoint.
+1. Use only the Hermes Desktop built-in browser attached to the current runtime
+   session. Use `browser_navigate`, `browser_snapshot`, and semantic
+   `browser_action` controls. Never use Chrome DevTools MCP, an external Chrome
+   profile, or a hard-coded remote-debugging port.
 2. Navigate to the persisted `targetProfileUrl` and take a fresh snapshot.
 3. Confirm both the visible nickname and `抖音号：<targetDouyinId>`.
-4. On login wall, CAPTCHA, risk prompt, or identity mismatch, call
+4. If the Desktop browser is unavailable before the dispatch boundary, stop
+   without claiming a permit and do not submit a terminal result. On a login
+   wall, CAPTCHA, risk prompt, or identity mismatch, call
    `douyin_lead_submit_direct_message_result` with `blocked` and stop.
 5. Call `douyin_lead_confirm_direct_message_target` with the exact observed
    profile URL, observed public ID, and a unique worker/run identifier.

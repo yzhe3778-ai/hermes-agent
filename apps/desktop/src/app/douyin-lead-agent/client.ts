@@ -24,6 +24,7 @@ import {
   type DirectMessageAction,
   type DirectMessageActionResult,
   type DirectMessageAutomationPolicy,
+  type DirectMessageBatchResult,
   DouyinLeadApiError,
   type DouyinLeadClient,
   type DouyinLeadConfig,
@@ -47,6 +48,8 @@ import {
   type LiveSession,
   type MessageRule,
   type MessageRuleInput,
+  type PrepareCommentDirectMessageInput,
+  type PrepareCommentDirectMessageBatchInput,
   type ProfileLookup,
   type ReplyAction,
   type ReplyActionResult,
@@ -461,6 +464,20 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
 
   prepareDirectMessageAction(leadId: string): Promise<DirectMessageAction> {
     return this.request(`/live-leads/${resourceId(leadId)}/direct-message-actions`, 'POST')
+  }
+
+  prepareCommentDirectMessageAction(
+    leadId: string,
+    input: PrepareCommentDirectMessageInput
+  ): Promise<DirectMessageAction> {
+    return this.request(`/leads/${resourceId(leadId)}/direct-message-actions`, 'POST', input)
+  }
+
+  prepareCommentDirectMessageBatch(
+    jobId: string,
+    input: PrepareCommentDirectMessageBatchInput
+  ): Promise<DirectMessageBatchResult> {
+    return this.request(`/jobs/${resourceId(jobId)}/direct-message-batches`, 'POST', input)
   }
 
   approveDirectMessageAction(actionId: string, input: RequestReplyApprovalInput): Promise<DirectMessageAction> {

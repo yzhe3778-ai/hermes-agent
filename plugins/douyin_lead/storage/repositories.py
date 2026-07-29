@@ -3280,6 +3280,19 @@ class MessageRuleRepository:
             raise KeyError(rule_id)
         return _message_rule(row)
 
+    def get_by_name(
+        self, workspace_id: str, name: str
+    ) -> MessageRuleRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM message_rules
+                WHERE workspace_id = ? AND name = ?
+                """,
+                (workspace_id, name),
+            ).fetchone()
+        return _message_rule(row) if row is not None else None
+
     def list(self, workspace_id: str) -> list[MessageRuleRecord]:
         with self.database.connection() as conn:
             rows = conn.execute(
@@ -3416,11 +3429,15 @@ class ProfileLookupRepository:
         nickname: str,
         room_url: str,
         source: str,
+        profile_url: str | None = None,
+        douyin_id: str | None = None,
         lead_id: str | None = None,
         live_event_id: str | None = None,
     ) -> PublicProfileLookupRecord:
         record_id = _id("profile_lookup")
         now = _now()
+        status = "verified" if profile_url and douyin_id else "queued"
+        resolved_at = now if status == "verified" else None
         with self.database.transaction() as conn:
             conn.execute(
                 """
@@ -3430,8 +3447,8 @@ class ProfileLookupRepository:
                     attempt_count, failure_code, failure_message, claimed_at,
                     resolved_at, created_at, updated_at
                 ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, NULL,
-                    0, NULL, NULL, NULL, NULL, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    0, NULL, NULL, NULL, ?, ?, ?
                 )
                 """,
                 (
@@ -3442,6 +3459,10 @@ class ProfileLookupRepository:
                     nickname,
                     room_url,
                     source,
+                    status,
+                    profile_url,
+                    douyin_id,
+                    resolved_at,
                     now,
                     now,
                 ),

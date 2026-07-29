@@ -31,6 +31,9 @@ export type TaskCenterClient = Pick<
   | 'listJobs'
   | 'openCollectorLogin'
   | 'pauseJob'
+  | 'prepareCommentDirectMessageAction'
+  | 'prepareCommentDirectMessageBatch'
+  | 'approveDirectMessageAction'
   | 'restartCollectorService'
   | 'startCollectorService'
   | 'startJob'
@@ -44,6 +47,7 @@ interface TaskCenterProps {
   ensureProfile?: () => Promise<{ created: boolean; profileId: string }>
   onLaunchAgent: (request: {
     cwd: string
+    keepSessionActive?: boolean
     presentation?: 'current' | 'window'
     preserveWorkspace?: boolean
     profileId: string
@@ -183,11 +187,7 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
     await Promise.all([healthQuery.refetch(), configQuery.refetch(), jobsQuery.refetch()])
   }
 
-  const launchAgent = async (
-    kind: 'agent' | 'operator',
-    prompt: string,
-    presentation?: 'current' | 'window'
-  ) => {
+  const launchAgent = async (kind: 'agent' | 'operator', prompt: string, presentation?: 'current' | 'window') => {
     setLaunching(kind)
     setActionError(null)
 
@@ -245,6 +245,81 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
       throw new Error('资料核对任务已入队，但未能打开核对 Agent。')
     }
     return lookup
+  }
+
+  const startCommentDirectMessage = async (leadId: string, messageText: string) => {
+    const profile = profileQuery.data ?? (await profileQuery.refetch()).data
+
+    if (!profile) {
+      throw new Error('Hermes 未能初始化抖音获客 Agent profile，尚未创建私信审批。')
+    }
+    const operatorBrowser = (await client.getHealth()).checks.operatorBrowser
+
+    if (operatorBrowser.state !== 'ready') {
+      throw new Error(`${operatorBrowser.message} 尚未创建私信审批。`)
+    }
+    const prepared = await client.prepareCommentDirectMessageAction(leadId, { messageText })
+    const approved = await client.approveDirectMessageAction(prepared.id, {
+      expiresInSeconds: 300
+    })
+
+    const prompt = [
+      '请先调用 skill_view 加载 douyin-approved-template-dm，再加载 douyin-lead:douyin-dm-lead-recommendation，并处理唯一指定的私信动作。',
+      `action_id: ${approved.id}`,
+      '所有目标主页、抖音号和私信正文都必须通过插件工具按 action_id 重新读取，不得使用提示词中的其他信息替代。',
+      '只使用当前运行会话绑定的 Hermes Desktop 内置浏览器；使用 browser_navigate、browser_snapshot 和语义 browser_action，禁止调用 Chrome DevTools MCP 或外部 Chrome。',
+      '打开动作绑定的目标用户主页，核对主页链接和页面可见抖音号完全一致后，再领取唯一一次发送许可。',
+      '只发送已批准的原文，不得改写、追加或发送第二条。遇到目标不一致、审批过期、验证码、风控或结果不确定，记录结果并停止；不得重发。'
+    ].join('\n')
+    const launched = await onLaunchAgent({
+      cwd,
+      keepSessionActive: true,
+      profileId: profile.profileId,
+      prompt
+    })
+
+    if (!launched) {
+      throw new Error('私信动作已批准，但未能打开执行 Agent；请在审批有效期内从动作记录恢复执行。')
+    }
+    return approved
+  }
+
+  const startCommentDirectMessageBatch = async (jobId: string, messageText: string) => {
+    const profile = profileQuery.data ?? (await profileQuery.refetch()).data
+
+    if (!profile) {
+      throw new Error('Hermes 未能初始化抖音获客 Agent profile，尚未创建批量私信审批。')
+    }
+    const operatorBrowser = (await client.getHealth()).checks.operatorBrowser
+
+    if (operatorBrowser.state !== 'ready') {
+      throw new Error(`${operatorBrowser.message} 尚未创建批量私信审批。`)
+    }
+    const result = await client.prepareCommentDirectMessageBatch(jobId, {
+      expiresInSeconds: 900,
+      messageText
+    })
+    if (result.actions.length === 0) {
+      return result
+    }
+
+    const prompt = [
+      '请先调用 skill_view 加载 douyin-approved-template-dm，再加载 douyin-lead:douyin-dm-lead-batch，并按顺序处理这一组已批准私信动作。',
+      `action_ids: ${JSON.stringify(result.actions.map(action => action.id))}`,
+      '提示词只提供动作 ID；所有目标主页、抖音号和统一私信正文必须通过插件工具逐个重新读取。',
+      '只使用当前运行会话绑定的 Hermes Desktop 内置浏览器；使用 browser_navigate、browser_snapshot 和语义 browser_action，禁止调用 Chrome DevTools MCP 或外部 Chrome。',
+      '每位用户只允许领取一次发送许可。目标不一致时记录并跳过；遇到登录墙、验证码、平台风控或浏览器断开时停止整批，不得重发。'
+    ].join('\n')
+    const launched = await onLaunchAgent({
+      cwd,
+      keepSessionActive: true,
+      profileId: profile.profileId,
+      prompt
+    })
+    if (!launched) {
+      throw new Error('批量私信动作已批准，但未能打开执行 Agent；请在审批有效期内恢复。')
+    }
+    return result
   }
 
   const queryError = profileQuery.error || healthQuery.error || configQuery.error || jobsQuery.error
@@ -425,6 +500,8 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
             client={client}
             job={selectedJob}
             onClose={() => setSelectedJobId(null)}
+            onStartDirectMessage={startCommentDirectMessage}
+            onStartDirectMessageBatch={startCommentDirectMessageBatch}
             onStartProfileLookup={startCommentProfileLookup}
           />
         )}

@@ -19,6 +19,7 @@ const rule: MessageRule = {
 const lead: LiveLead = {
   authorId: 'author-1',
   authorLabel: '测试用户',
+  authorProfileUrl: 'https://www.douyin.com/user/example',
   createdAt: '2026-07-26T08:01:00Z',
   directMessageActions: [],
   drafts: [
@@ -200,6 +201,9 @@ describe('LeadGenFlow', () => {
       onLaunchAgent.mock.invocationCallOrder[0]
     )
     const request = onLaunchAgent.mock.calls[0][0]
+    expect(request.keepSessionActive).toBe(true)
+    expect(request).not.toHaveProperty('presentation')
+    expect(request.prompt).toContain('douyin-approved-template-dm')
     expect(request.prompt).toContain('action_id: action-1')
     expect(request.prompt).not.toContain('public-douyin-id')
     expect(request.prompt).not.toContain('你好，可以给你介绍方案。')

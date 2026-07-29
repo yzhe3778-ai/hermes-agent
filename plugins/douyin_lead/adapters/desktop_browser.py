@@ -29,6 +29,10 @@ class DesktopBrowserReadError(RuntimeError):
     """Raised when the Desktop browser returns a failed or malformed read."""
 
 
+class DesktopBrowserNavigationError(DesktopBrowserReadError):
+    """Raised when the webview does not settle on the requested live room."""
+
+
 class DesktopBrowserLiveWatchError(DesktopBrowserReadError):
     """Raised when a well-formed Desktop live watcher reports a failure."""
 
@@ -102,26 +106,35 @@ class DesktopBrowserLiveAdapter:
         return raw
 
     def navigate(self, room_url: str) -> str:
+        navigation_error: DesktopBrowserReadError | None = None
         try:
             result = self._read("browser_navigate", {"url": room_url})
-            return _bounded_text(result.get("url"), limit=8_000)
-        except DesktopBrowserReadError as navigation_error:
-            # Electron can finish the actual navigation before the renderer's
-            # post-navigation snapshot confirmation settles. Treat that narrow
-            # race as success only after a fresh read proves the webview reached
-            # the requested location; a different page still preserves the
-            # original navigation error.
-            for delay_seconds in (0.0, 0.35, 0.65, 1.1, 1.8):
-                if delay_seconds:
-                    sleep(delay_seconds)
-                try:
-                    snapshot = self._read("browser_snapshot", {})
-                except DesktopBrowserReadError:
-                    continue
-                current_url = _bounded_text(snapshot.get("url"), limit=8_000)
-                if _same_browser_location(room_url, current_url):
-                    return current_url
+            current_url = _bounded_text(result.get("url"), limit=8_000)
+            if _same_browser_location(room_url, current_url):
+                return current_url
+        except DesktopBrowserReadError as exc:
+            navigation_error = exc
+
+        # Electron can acknowledge navigation before the embedded webview has
+        # settled. Do not start a live watcher until a fresh snapshot proves it
+        # reached the requested room; a changed URL such as the Douyin landing
+        # page is not sufficient.
+        for delay_seconds in (0.0, 0.35, 0.65, 1.1, 1.8):
+            if delay_seconds:
+                sleep(delay_seconds)
+            try:
+                snapshot = self._read("browser_snapshot", {})
+            except DesktopBrowserReadError:
+                continue
+            current_url = _bounded_text(snapshot.get("url"), limit=8_000)
+            if _same_browser_location(room_url, current_url):
+                return current_url
+
+        if navigation_error is not None:
             raise navigation_error
+        raise DesktopBrowserNavigationError(
+            "Hermes Desktop browser did not reach the requested Douyin live room"
+        )
 
     def _watch(self, command: str, *, max_events: int) -> DesktopLiveBatch:
         if command not in {"start", "poll", "stop"}:

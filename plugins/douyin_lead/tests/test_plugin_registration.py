@@ -44,6 +44,7 @@ def test_plugin_registers_bounded_tools_adapters_and_namespaced_skill() -> None:
     assert runtime_draft_adapter() is not None
     assert {name for name, _path, _description in ctx.skills} == {
         "douyin-lead-analysis",
+        "douyin-dm-lead-batch",
         "douyin-dm-lead-recommendation",
         "douyin-native-profile-id-handoff",
     }
@@ -108,6 +109,9 @@ def test_profile_and_dm_skills_use_immutable_ids_and_fail_closed() -> None:
     dm = (
         skill_root / "douyin-dm-lead-recommendation" / "SKILL.md"
     ).read_text(encoding="utf-8")
+    batch_dm = (
+        skill_root / "douyin-dm-lead-batch" / "SKILL.md"
+    ).read_text(encoding="utf-8")
 
     assert "Accept exactly one immutable `lookup_id`" in lookup
     assert "douyin_lead_claim_profile_lookup" in lookup
@@ -116,3 +120,12 @@ def test_profile_and_dm_skills_use_immutable_ids_and_fail_closed() -> None:
     assert "douyin_lead_claim_direct_message_dispatch" in dm
     assert "no path in this Skill may call it again" in dm
     assert "`douyinReply`" in dm
+    assert "Accept only an ordered `action_ids` list" in batch_dm
+    assert "at most 10" in batch_dm
+    assert "Never request a second dispatch permit" in batch_dm
+    assert "Hermes Desktop built-in browser" in dm
+    assert "Never use Chrome DevTools MCP" in dm
+    assert "Hermes Desktop built-in browser" in batch_dm
+    assert "Never use Chrome DevTools MCP" in batch_dm
+    assert "do not submit a" in batch_dm
+    assert "terminal result for any action" in batch_dm

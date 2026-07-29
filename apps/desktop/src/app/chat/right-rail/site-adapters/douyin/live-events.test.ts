@@ -82,6 +82,25 @@ describe('Douyin live event adapter', () => {
     expect(result.events.slice(1).every(event => event.replyable === false)).toBe(true)
   })
 
+  it('keeps the public profile link attached to a live comment', async () => {
+    runWatch('start')
+    addEvent(`
+      <div data-e2e="live-chat-message" data-message-id="comment-profile-1">
+        <a href="https://www.douyin.com/user/MS4wLjABAAAA_public_profile?from=chat">
+          <span data-e2e="live-chat-user-name">公开主页用户</span>
+        </a>
+        <span data-e2e="live-chat-message-text">想了解报价</span>
+      </div>
+    `)
+    await flushMutations()
+
+    expect(runWatch('poll').events[0]).toMatchObject({
+      authorProfileUrl: 'https://www.douyin.com/user/MS4wLjABAAAA_public_profile',
+      text: '想了解报价',
+      userName: '公开主页用户'
+    })
+  })
+
   it('reads current Douyin webcast chatroom markup and derives the user name', async () => {
     document.body.insertAdjacentHTML(
       'afterbegin',

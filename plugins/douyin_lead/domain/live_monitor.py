@@ -13,8 +13,13 @@ from urllib.parse import urlsplit, urlunsplit
 from plugins.douyin_lead.adapters.desktop_browser import (
     DesktopBrowserLiveAdapter,
     DesktopBrowserLiveWatchError,
+    DesktopBrowserNavigationError,
     DesktopBrowserReadError,
     DesktopLiveBatch,
+)
+from plugins.douyin_lead.domain.benchmarks import (
+    BenchmarkValidationError,
+    canonical_public_douyin_profile_url,
 )
 from plugins.douyin_lead.domain.models import LiveEventRecord, LiveSessionRecord
 from plugins.douyin_lead.domain.live_lead_qualification import (
@@ -101,6 +106,21 @@ def _clean(value: object, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
+def _public_profile_url(value: object) -> str | None:
+    raw = _clean(value, 2_000)
+    if not raw:
+        return None
+    try:
+        target = canonical_public_douyin_profile_url(raw)
+    except BenchmarkValidationError:
+        return None
+    return (
+        target.profile_url
+        if target.profile_url.startswith("https://www.douyin.com/user/")
+        else None
+    )
+
+
 class LiveMonitorService:
     def __init__(self, database: DouyinLeadDatabase) -> None:
         self.database = database
@@ -177,6 +197,19 @@ class LiveMonitorService:
                 stop_reason="page_changed",
             )
             raise
+        except DesktopBrowserNavigationError as exc:
+            self.events.set_status(
+                workspace_id=workspace_id,
+                live_session_id=session.id,
+                status="failed",
+                stop_reason="page_not_ready",
+            )
+            raise LiveMonitorError(
+                "LIVE_ROOM_NOT_READY",
+                "直播间尚未加载到指定房间。请保持操作浏览器打开，等待页面进入该直播间并显示公屏评论后重新检测。",
+                status=409,
+                retryable=True,
+            ) from exc
         except DesktopBrowserReadError as exc:
             self.events.set_status(
                 workspace_id=workspace_id,
@@ -350,6 +383,7 @@ class LiveMonitorService:
                 event_type = "unknown"
             author_id = _clean(raw.get("authorId"), 500) or None
             author_label = _clean(raw.get("userName"), 200) or None
+            author_profile_url = _public_profile_url(raw.get("authorProfileUrl"))
             source_id = _clean(raw.get("sourceId"), 500) or None
             text = _clean(raw.get("text"), 2_000) or None
             observed_at = _observed_at(raw.get("observedAt"))
@@ -382,6 +416,7 @@ class LiveMonitorService:
                     "adapter_version": batch.adapter_version,
                     "author_id": author_id,
                     "author_label": author_label,
+                    "author_profile_url": author_profile_url,
                     "matched_keywords": matched,
                     "replyable": replyable,
                     "sequence": raw.get("sequence")
@@ -442,6 +477,7 @@ def live_event_to_dict(event: LiveEventRecord) -> dict[str, Any]:
     return {
         "authorId": payload.get("author_id"),
         "authorLabel": payload.get("author_label"),
+        "authorProfileUrl": payload.get("author_profile_url"),
         "eventKey": event.event_key,
         "eventType": event.event_type,
         "id": event.id,

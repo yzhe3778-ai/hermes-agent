@@ -68,6 +68,41 @@ def _ra():
     return run_agent
 
 
+def _ensure_desktop_browser_tool_schemas(
+    tools: List[Dict[str, Any]],
+    *,
+    enabled_toolsets: Optional[List[str]],
+    disabled_toolsets: Optional[List[str]],
+) -> List[Dict[str, Any]]:
+    """Expose existing browser schemas when Desktop supplies the browser backend.
+
+    Registry availability checks probe the external agent-browser/CDP backend.
+    A Desktop session instead routes these same tool names through its injected
+    per-session webview callback, so an external CDP failure must not hide the
+    schemas from the model.
+    """
+    if enabled_toolsets is not None and "browser" not in enabled_toolsets:
+        return tools
+    if disabled_toolsets and "browser" in disabled_toolsets:
+        return tools
+
+    from tools.browser_tool import BROWSER_TOOL_SCHEMAS
+    from tools.desktop_browser_tool import DESKTOP_BROWSER_TOOL_NAMES
+
+    result = list(tools)
+    existing = {
+        str(tool.get("function", {}).get("name") or "")
+        for tool in result
+        if isinstance(tool, dict)
+    }
+    for schema in BROWSER_TOOL_SCHEMAS:
+        name = str(schema.get("name") or "")
+        if name in DESKTOP_BROWSER_TOOL_NAMES and name not in existing:
+            result.append({"type": "function", "function": schema})
+            existing.add(name)
+    return result
+
+
 def _build_codex_gpt55_autoraise_notice(autoraise: Dict[str, float]) -> str:
     """Build the one-time notice shown when Codex gpt-5.5 raises compaction.
 
@@ -1056,6 +1091,12 @@ def init_agent(
         disabled_toolsets=disabled_toolsets,
         quiet_mode=agent.quiet_mode,
     )
+    if agent.desktop_browser_callback is not None:
+        agent.tools = _ensure_desktop_browser_tool_schemas(
+            agent.tools,
+            enabled_toolsets=enabled_toolsets,
+            disabled_toolsets=disabled_toolsets,
+        )
     
     # Show tool configuration and store valid tool names for validation
     agent.valid_tool_names = set()

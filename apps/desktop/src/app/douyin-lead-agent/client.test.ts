@@ -86,6 +86,11 @@ describe('DesktopDouyinLeadClient', () => {
     await client.getLiveLead('lead/a?')
     await client.ensureLiveLeadDraft('lead/a?')
     await client.prepareDirectMessageAction('lead/a?')
+    await client.prepareCommentDirectMessageAction('lead/a?', { messageText: '你好，想和你沟通一下需求。' })
+    await client.prepareCommentDirectMessageBatch('job/a?', {
+      expiresInSeconds: 300,
+      messageText: '统一回复模板'
+    })
     await client.approveDirectMessageAction('dm/a?', { expiresInSeconds: 300 })
     await client.getDirectMessageAction('dm/a?')
     await client.listDirectMessageActions({ limit: 40 })
@@ -102,7 +107,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.executeReplyAction('action/a?')
     await client.verifyReplyAction('action/a?')
 
-    expect(api).toHaveBeenCalledTimes(55)
+    expect(api).toHaveBeenCalledTimes(57)
     const requests = api.mock.calls.map(([request]) => request)
 
     for (const request of requests) {
@@ -219,6 +224,18 @@ describe('DesktopDouyinLeadClient', () => {
     expect(requests).toContainEqual({
       method: 'POST',
       path: '/api/plugins/douyin-lead/live-leads/lead%2Fa%3F/direct-message-actions',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      body: { messageText: '你好，想和你沟通一下需求。' },
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/leads/lead%2Fa%3F/direct-message-actions',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      body: { expiresInSeconds: 300, messageText: '统一回复模板' },
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/jobs/job%2Fa%3F/direct-message-batches',
       profile: 'douyin-lead-agent'
     })
     expect(requests).toContainEqual({

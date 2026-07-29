@@ -93,6 +93,7 @@ import {
 } from './chat/right-rail'
 import { ChatSidebar } from './chat/sidebar'
 import { CommandPalette } from './command-palette'
+import { resolveLeadAgentLaunchMode } from './desktop-controller-utils'
 import { useGatewayBoot } from './gateway/hooks/use-gateway-boot'
 import { useGatewayRequest } from './gateway/hooks/use-gateway-request'
 import { useKeybinds } from './hooks/use-keybinds'
@@ -764,12 +765,14 @@ export function DesktopController() {
   const launchLeadAgent = useCallback(
     async ({
       cwd,
+      keepSessionActive = false,
       presentation = 'current',
       profileId,
       prompt,
       preserveWorkspace = false
     }: {
       cwd: string
+      keepSessionActive?: boolean
       presentation?: 'current' | 'window'
       preserveWorkspace?: boolean
       profileId: string
@@ -799,7 +802,21 @@ export function DesktopController() {
         return false
       }
 
-      if (presentation !== 'window' && preserveWorkspace) {
+      const launchMode = resolveLeadAgentLaunchMode({
+        keepSessionActive,
+        presentation,
+        preserveWorkspace
+      })
+
+      if (launchMode === 'active-session') {
+        // Browser-bound external writes must remain attached to the runtime
+        // session that created them. Returning to a workspace or resuming the
+        // stored chat in another window changes the active runtime id and the
+        // Desktop browser safety gate correctly rejects the hidden session.
+        return true
+      }
+
+      if (launchMode === 'restore-workspace') {
         // Keep the operator browser and the workspace on the same runtime
         // session. A secondary window resumes the stored session with a new
         // runtime id, which makes operatorSessionId point at the wrong rail.

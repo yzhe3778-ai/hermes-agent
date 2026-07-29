@@ -15,9 +15,11 @@ from plugins.douyin_lead.domain.native_chrome_handoff import (
     claim_lookup,
     submit_lookup_result,
 )
+from plugins.douyin_lead.domain.service import DouyinLeadService
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
     AuditEventRepository,
+    EvidenceRepository,
     LiveEventRepository,
 )
 
@@ -155,6 +157,31 @@ def test_expired_approval_is_rejected(tmp_path: Path) -> None:
     assert error.value.code == "APPROVAL_EXPIRED"
 
 
+def test_expired_approval_can_be_renewed_before_target_verification(
+    tmp_path: Path,
+) -> None:
+    database, service, _qualified, action = _seed_approved_action(tmp_path)
+    with database.transaction() as conn:
+        conn.execute(
+            """
+            UPDATE direct_message_actions
+            SET approval_expires_at = '2000-01-01T00:00:00+00:00'
+            WHERE id = ?
+            """,
+            (action.id,),
+        )
+
+    renewed = service.request_approval(
+        workspace_id="local-default",
+        action_id=action.id,
+        expires_in_seconds=300,
+    )
+
+    assert renewed.status == "approved"
+    assert renewed.approval_id != action.approval_id
+    assert renewed.approval_expires_at != action.approval_expires_at
+
+
 def test_unknown_result_allows_read_only_verification_but_no_redispatch(
     tmp_path: Path,
 ) -> None:
@@ -206,6 +233,89 @@ def test_daily_idempotency_returns_the_same_action(tmp_path: Path) -> None:
     )
 
     assert replay.id == action.id
+
+
+def test_qualified_comment_uses_collected_profile_and_exact_operator_message(
+    tmp_path: Path,
+) -> None:
+    database = DouyinLeadDatabase(tmp_path / "douyin_lead.db")
+    database.initialize()
+    evidence = EvidenceRepository(database)
+    content, _ = evidence.put_content_item(
+        workspace_id="local-default",
+        platform="douyin",
+        platform_item_id="video-1",
+        url="https://www.douyin.com/video/123",
+        author_id="creator-1",
+        title="装修方案",
+    )
+    comment, _ = evidence.put_comment(
+        workspace_id="local-default",
+        content_item_id=content.id,
+        platform="douyin",
+        platform_comment_id="comment-1",
+        author_id="comment-user-1",
+        author_label="准备装修的小林",
+        author_id_kind="comment_user_id",
+        author_visible_id="public_douyin_123",
+        author_profile_url="https://www.douyin.com/user/public-profile-123",
+        text="最近在装修，想了解报价。",
+        canonical_hash="comment-hash-1",
+    )
+    lead = evidence.create_lead(
+        workspace_id="local-default",
+        source_kind="comment",
+        source_id=comment.id,
+        intent_score=92,
+        intent_labels=["explicit_need", "product_question"],
+        risk_labels=[],
+        rationale="明确装修需求并询问报价。",
+        status="qualified",
+    )
+    lookup = DouyinLeadService(database=database).enqueue_comment_profile_lookup(
+        "local-default", lead.id
+    )
+    assert lookup.status == "verified"
+    assert lookup.profile_url == comment.author_profile_url
+    assert lookup.douyin_id == comment.author_visible_id
+
+    service = DirectMessageActionService(database)
+    action = service.prepare(
+        workspace_id="local-default",
+        lead_id=lead.id,
+        local_date="2026-07-26",
+        message_text="  你好，看到你在了解装修报价。  ",
+    )
+    approved = service.request_approval(
+        workspace_id="local-default",
+        action_id=action.id,
+        expires_in_seconds=300,
+    )
+    service.confirm_target(
+        workspace_id="local-default",
+        action_id=approved.id,
+        observed_profile_url=comment.author_profile_url or "",
+        observed_douyin_id=comment.author_visible_id or "",
+        dispatch_owner="skill-run-comment-1",
+    )
+    permit = service.claim_dispatch(
+        workspace_id="local-default",
+        action_id=approved.id,
+        dispatch_owner="skill-run-comment-1",
+    )
+
+    assert permit.message_text == "你好，看到你在了解装修报价。"
+    assert permit.action.target_profile_url == comment.author_profile_url
+    assert permit.action.target_douyin_id == comment.author_visible_id
+
+    with pytest.raises(DirectMessageActionError) as changed:
+        service.prepare(
+            workspace_id="local-default",
+            lead_id=lead.id,
+            local_date="2026-07-26",
+            message_text="换一条不同的私信",
+        )
+    assert changed.value.code == "DIRECT_MESSAGE_ALREADY_EXISTS"
 
 
 def test_concurrent_dispatch_claim_has_one_winner(tmp_path: Path) -> None:

@@ -771,7 +771,7 @@ def test_lead_list_and_detail_include_public_evidence_without_raw_paths(
     assert "raw/job-1" not in serialized
 
 
-def test_ai_analysis_stays_candidate_until_user_confirms_or_dismisses(
+def test_ai_analysis_auto_qualifies_high_intent_and_allows_user_override(
     client: TestClient,
 ) -> None:
     service, lead_id = _seed_lead()
@@ -799,7 +799,7 @@ def test_ai_analysis_stays_candidate_until_user_confirms_or_dismisses(
         json={"status": "dismissed"},
     )
 
-    assert analyzed.status == "candidate"
+    assert analyzed.status == "qualified"
     assert confirmed.status_code == 200
     assert confirmed.json()["status"] == "qualified"
     assert dismissed.status_code == 200

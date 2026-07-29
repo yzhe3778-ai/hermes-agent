@@ -61,6 +61,8 @@ const listLiveLeads = vi.fn()
 const ensureLiveLeadDraft = vi.fn()
 const retryProfileLookup = vi.fn()
 const prepareDirectMessageAction = vi.fn()
+const prepareCommentDirectMessageAction = vi.fn()
+const prepareCommentDirectMessageBatch = vi.fn()
 const approveDirectMessageAction = vi.fn()
 const getDirectMessageAutomationPolicy = vi.fn()
 const enqueueLeadProfileLookup = vi.fn()
@@ -265,6 +267,8 @@ function renderView() {
     ensureLiveLeadDraft,
     retryProfileLookup,
     prepareDirectMessageAction,
+    prepareCommentDirectMessageAction,
+    prepareCommentDirectMessageBatch,
     approveDirectMessageAction,
     getDirectMessageAutomationPolicy,
     enqueueLeadProfileLookup,
@@ -425,6 +429,8 @@ beforeEach(() => {
   ensureLiveLeadDraft.mockRejectedValue(new Error('not configured in workspace test'))
   retryProfileLookup.mockRejectedValue(new Error('not configured in workspace test'))
   prepareDirectMessageAction.mockRejectedValue(new Error('not configured in workspace test'))
+  prepareCommentDirectMessageAction.mockRejectedValue(new Error('not configured in workspace test'))
+  prepareCommentDirectMessageBatch.mockRejectedValue(new Error('not configured in workspace test'))
   approveDirectMessageAction.mockRejectedValue(new Error('not configured in workspace test'))
   getDirectMessageAutomationPolicy.mockResolvedValue({
     circuitBreakerOpen: false,
@@ -1048,6 +1054,234 @@ describe('DouyinLeadAgentView', () => {
     expect(await screen.findByText('抖音号 public_douyin_123')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '获取抖音号' })).toBeNull()
     expect(enqueueLeadProfileLookup).not.toHaveBeenCalled()
+  })
+
+  it('approves an exact comment DM before launching the Hermes Agent', async () => {
+    getHealth.mockResolvedValue({
+      ...health,
+      checks: {
+        ...health.checks,
+        operatorBrowser: {
+          code: 'OPERATOR_BROWSER_READY',
+          message: 'Hermes 内置浏览器已连接抖音，且未检测到登录提示。',
+          state: 'ready'
+        }
+      }
+    })
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      counts: { ...createdJob.counts, commentsAccepted: 1, leadsCreated: 1 },
+      id: 'job-completed',
+      status: 'completed'
+    }
+    const target = {
+      evidence: {
+        ...leadDetail.evidence,
+        authorId: 'official-comment-user-id',
+        authorIdKind: 'comment_user_id' as const,
+        authorProfileUrl: 'https://www.douyin.com/user/public-profile-123',
+        authorVisibleId: 'public_douyin_123'
+      },
+      lead: { ...leadDetail.lead, status: 'qualified' as const },
+      profileLookup: null
+    }
+    const pendingAction = {
+      approvalExpiresAt: null,
+      approvalId: null,
+      createdAt: '2026-07-26T08:00:00Z',
+      dispatchedAt: null,
+      draftId: 'draft-comment-dm',
+      id: 'dm-comment-1',
+      leadId: 'lead-1',
+      localDate: '2026-07-26',
+      lookupId: 'lookup-comment-1',
+      messageRuleId: 'rule-comment-dm',
+      messageRuleVersion: 1,
+      messageSha256: 'message-hash',
+      messageText: '你好，可以按你的预算介绍几个方案。',
+      status: 'pending_approval' as const,
+      targetDouyinId: 'public_douyin_123',
+      targetFingerprint: 'target-hash',
+      targetNickname: '准备装修的小林',
+      targetProfileUrl: 'https://www.douyin.com/user/public-profile-123',
+      updatedAt: '2026-07-26T08:00:00Z',
+      verification: null
+    }
+
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+    listJobResults.mockImplementation(async (_jobId, kind) => ({
+      items: kind === 'leads' ? [target] : [target.evidence],
+      nextCursor: null
+    }))
+    prepareCommentDirectMessageAction.mockResolvedValue(pendingAction)
+    approveDirectMessageAction.mockResolvedValue({
+      ...pendingAction,
+      approvalExpiresAt: '2026-07-26T08:05:00Z',
+      approvalId: 'approval-comment-1',
+      status: 'approved'
+    })
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
+    fireEvent.click(screen.getByRole('button', { name: '需求线索 1' }))
+    fireEvent.click(await screen.findByRole('button', { name: '指定私信' }))
+    fireEvent.change(screen.getByLabelText('要发送的私信原文'), {
+      target: { value: '你好，可以按你的预算介绍几个方案。' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '确认批准并启动 Agent' }))
+
+    await waitFor(() =>
+      expect(prepareCommentDirectMessageAction).toHaveBeenCalledWith('lead-1', {
+        messageText: '你好，可以按你的预算介绍几个方案。'
+      })
+    )
+    expect(approveDirectMessageAction).toHaveBeenCalledWith('dm-comment-1', {
+      expiresInSeconds: 300
+    })
+    await waitFor(() =>
+      expect(onLaunchAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cwd: '/workspaces/hermes',
+          keepSessionActive: true,
+          profileId: 'douyin-lead-agent',
+          prompt: expect.stringMatching(
+            /douyin-approved-template-dm[\s\S]*douyin-lead:douyin-dm-lead-recommendation[\s\S]*action_id: dm-comment-1[\s\S]*Hermes Desktop 内置浏览器/
+          )
+        })
+      )
+    )
+    expect(onLaunchAgent.mock.calls.at(-1)?.[0]).not.toHaveProperty('presentation')
+  })
+
+  it('uses one template to launch a bounded Hermes batch for every checked lead', async () => {
+    getHealth.mockResolvedValue({
+      ...health,
+      checks: {
+        ...health.checks,
+        operatorBrowser: {
+          code: 'OPERATOR_BROWSER_READY',
+          message: 'Hermes 内置浏览器已连接抖音，且未检测到登录提示。',
+          state: 'ready'
+        }
+      }
+    })
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      counts: { ...createdJob.counts, commentsAccepted: 1, leadsCreated: 1 },
+      id: 'job-completed',
+      status: 'completed'
+    }
+    const target = {
+      evidence: {
+        ...leadDetail.evidence,
+        authorProfileUrl: 'https://www.douyin.com/user/public-profile-123',
+        authorVisibleId: 'public_douyin_123'
+      },
+      lead: { ...leadDetail.lead, status: 'qualified' as const },
+      profileLookup: null
+    }
+    const approvedAction = {
+      approvalExpiresAt: '2026-07-26T08:05:00Z',
+      approvalId: 'approval-batch-1',
+      createdAt: '2026-07-26T08:00:00Z',
+      dispatchedAt: null,
+      draftId: 'draft-batch-1',
+      id: 'dm-batch-1',
+      leadId: 'lead-1',
+      localDate: '2026-07-26',
+      lookupId: 'lookup-batch-1',
+      messageRuleId: 'rule-comment-dm',
+      messageRuleVersion: 1,
+      messageSha256: 'batch-message-hash',
+      messageText: '您好，可以给您介绍牙膏价格和购买方式。',
+      status: 'approved' as const,
+      targetDouyinId: 'public_douyin_123',
+      targetFingerprint: 'target-hash',
+      targetNickname: '准备装修的小林',
+      targetProfileUrl: 'https://www.douyin.com/user/public-profile-123',
+      updatedAt: '2026-07-26T08:00:00Z',
+      verification: null
+    }
+
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+    listJobResults.mockImplementation(async (_jobId, kind) => ({
+      items: kind === 'leads' ? [target] : [target.evidence],
+      nextCursor: null
+    }))
+    prepareCommentDirectMessageBatch.mockResolvedValue({
+      actions: [approvedAction],
+      alreadyProcessed: [],
+      selectedCount: 1
+    })
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
+    fireEvent.click(screen.getByRole('button', { name: '需求线索 1' }))
+    expect(await screen.findByText('已勾选高价值用户 1 人')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '统一模板，一键私信' }))
+    fireEvent.change(screen.getByLabelText('统一回复模板'), {
+      target: { value: '您好，可以给您介绍牙膏价格和购买方式。' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '确认并私信已勾选用户' }))
+
+    await waitFor(() =>
+      expect(prepareCommentDirectMessageBatch).toHaveBeenCalledWith('job-completed', {
+        expiresInSeconds: 900,
+        messageText: '您好，可以给您介绍牙膏价格和购买方式。'
+      })
+    )
+    await waitFor(() =>
+      expect(onLaunchAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          keepSessionActive: true,
+          prompt: expect.stringMatching(
+            /douyin-approved-template-dm[\s\S]*douyin-lead:douyin-dm-lead-batch[\s\S]*action_ids: \["dm-batch-1"\][\s\S]*Hermes Desktop 内置浏览器/
+          )
+        })
+      )
+    )
+    expect(onLaunchAgent.mock.calls.at(-1)?.[0]).not.toHaveProperty('presentation')
+  })
+
+  it('does not create or approve a DM while the Desktop operator browser is unavailable', async () => {
+    const completedJob: CollectionJob = {
+      ...createdJob,
+      counts: { ...createdJob.counts, commentsAccepted: 1, leadsCreated: 1 },
+      id: 'job-completed',
+      status: 'completed'
+    }
+    const target = {
+      evidence: {
+        ...leadDetail.evidence,
+        authorProfileUrl: 'https://www.douyin.com/user/public-profile-123',
+        authorVisibleId: 'public_douyin_123'
+      },
+      lead: { ...leadDetail.lead, status: 'qualified' as const },
+      profileLookup: null
+    }
+
+    listJobs.mockResolvedValue({ items: [completedJob], nextCursor: null })
+    listJobResults.mockImplementation(async (_jobId, kind) => ({
+      items: kind === 'leads' ? [target] : [target.evidence],
+      nextCursor: null
+    }))
+
+    renderView()
+
+    fireEvent.click(await screen.findByRole('button', { name: '查看结果' }))
+    fireEvent.click(screen.getByRole('button', { name: '需求线索 1' }))
+    fireEvent.click(await screen.findByRole('button', { name: '指定私信' }))
+    fireEvent.change(screen.getByLabelText('要发送的私信原文'), {
+      target: { value: '你好，可以按你的预算介绍几个方案。' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: '确认批准并启动 Agent' }))
+
+    expect(await screen.findByText(/尚未创建私信审批/)).toBeTruthy()
+    expect(prepareCommentDirectMessageAction).not.toHaveBeenCalled()
+    expect(approveDirectMessageAction).not.toHaveBeenCalled()
+    expect(onLaunchAgent).not.toHaveBeenCalled()
   })
 
   it('lets the operator explicitly dismiss an AI-scored comment', async () => {

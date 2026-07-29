@@ -81,6 +81,50 @@ def test_enabled_rule_qualifies_once_and_enqueues_one_lookup(
         assert conn.execute("SELECT COUNT(*) FROM audit_events").fetchone()[0] == 1
 
 
+def test_qualified_live_comment_preserves_collected_public_profile_link(
+    tmp_path: Path,
+) -> None:
+    database = _database(tmp_path)
+    MessageRuleService(database).create(
+        workspace_id="local-default",
+        name="报价",
+        keywords=["报价"],
+        reply_template="您好。",
+    )
+    events = LiveEventRepository(database)
+    session = events.create_session(
+        workspace_id="local-default",
+        room_url="https://live.douyin.com/123",
+        browser_partition="persist:hermes-browser-douyin-operator",
+    )
+    event, _ = events.append(
+        workspace_id="local-default",
+        live_session_id=session.id,
+        event_type="comment",
+        event_key="room:123:event:profile-link",
+        payload={
+            "author_label": "公开主页用户",
+            "author_profile_url": "https://www.douyin.com/user/MS4wLjABAAAA_profile-link?from=chat",
+            "text": "请问报价",
+        },
+    )
+
+    result = LiveLeadQualificationService(database).qualify(
+        workspace_id="local-default",
+        room_url=session.room_url,
+        event=event,
+    )
+
+    assert result is not None
+    assert result.lookup is not None
+    assert result.lookup.status == "queued"
+    assert result.lookup.source == "live-comment-profile-link"
+    assert (
+        result.lookup.profile_url
+        == "https://www.douyin.com/user/MS4wLjABAAAA_profile-link"
+    )
+
+
 def test_disabled_rule_does_not_qualify(tmp_path: Path) -> None:
     database = _database(tmp_path)
     MessageRuleService(database).create(

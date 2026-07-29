@@ -42,6 +42,7 @@ def enqueue_lookup(
     *,
     nickname: str,
     room_url: str,
+    profile_url: str | None = None,
     source: str = "embedded-live-comment",
     lead_id: str | None = None,
     live_event_id: str | None = None,
@@ -53,6 +54,11 @@ def enqueue_lookup(
         nickname=_validate_text(nickname, name="nickname", max_length=240),
         room_url=_validate_room_url(room_url),
         source=_validate_text(source, name="source", max_length=80),
+        profile_url=(
+            _validate_text(profile_url, name="profile_url", max_length=600)
+            if profile_url
+            else None
+        ),
         lead_id=lead_id,
         live_event_id=live_event_id,
     )

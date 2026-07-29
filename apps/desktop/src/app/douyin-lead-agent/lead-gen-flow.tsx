@@ -35,6 +35,7 @@ interface LeadGenFlowProps {
   cwd: string
   onLaunchAgent: (request: {
     cwd: string
+    keepSessionActive?: boolean
     presentation?: 'current' | 'window'
     preserveWorkspace?: boolean
     profileId: string
@@ -114,7 +115,9 @@ export function LeadGenFlow({ className, client, cwd, onLaunchAgent }: LeadGenFl
       prompt: [
         '请调用 skill_view 加载 douyin-native-profile-id-handoff，并处理唯一指定的公开资料核对任务。',
         `lookup_id: ${lead.lookup.id}`,
-        '所有目标信息必须通过插件工具重新读取。只读核对公开主页和可见抖音号，写入结构化结果后停止。'
+        lead.lookup.profileUrl
+          ? '该评论已采集到公开主页链接。必须直接打开插件记录的主页链接进行核对，不得按昵称重新搜索；只读核对可见抖音号后写入结构化结果并停止。'
+          : '所有目标信息必须通过插件工具重新读取。只读核对公开主页和可见抖音号，写入结构化结果后停止。'
       ].join('\n')
     })
 
@@ -151,10 +154,10 @@ export function LeadGenFlow({ className, client, cwd, onLaunchAgent }: LeadGenFl
   const launchDmAction = async (action: DirectMessageAction) => {
     const launched = await onLaunchAgent({
       cwd,
-      presentation: 'window',
+      keepSessionActive: true,
       profileId: PROFILE_ID,
       prompt: [
-        '请调用 skill_view 加载 douyin-dm-lead-recommendation，并处理唯一指定的私信动作。',
+        '请先调用 skill_view 加载 douyin-approved-template-dm，再加载 douyin-dm-lead-recommendation，并处理唯一指定的私信动作。',
         `action_id: ${action.id}`,
         '所有目标、草稿、审批和状态必须通过插件工具重新读取。若动作已越过发送边界，只做回读核验，绝不重发。'
       ].join('\n')

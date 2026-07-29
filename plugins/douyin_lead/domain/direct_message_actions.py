@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import unicodedata
 import uuid
 from dataclasses import dataclass
@@ -14,7 +15,10 @@ from plugins.douyin_lead.domain.live_lead_drafts import (
     LiveLeadDraftError,
     LiveLeadDraftService,
 )
-from plugins.douyin_lead.domain.models import DirectMessageActionRecord
+from plugins.douyin_lead.domain.models import (
+    DirectMessageActionRecord,
+    MessageRuleRecord,
+)
 from plugins.douyin_lead.domain.state_machine import InvalidStateTransition
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
@@ -24,6 +28,7 @@ from plugins.douyin_lead.storage.repositories import (
     DuplicateDirectMessageAction,
     EvidenceRepository,
     LeadRuleMatchRepository,
+    MessageRuleRepository,
     ProfileLookupRepository,
 )
 
@@ -32,6 +37,8 @@ _SHANGHAI = timezone(timedelta(hours=8))
 _RESULT_STATUSES = frozenset(
     {"verified", "verification_failed", "unknown", "blocked"}
 )
+_COMMENT_DM_RULE_NAME = "任务中心目标用户指定私信"
+_COMMENT_DM_RULE_TEMPLATE = "由任务中心操作员逐条指定并确认"
 
 
 class DirectMessageActionError(RuntimeError):
@@ -79,6 +86,11 @@ def _normalize_public_id(value: str) -> str:
     return " ".join(normalized.split()).casefold()
 
 
+def _normalize_message_text(value: str | None) -> str:
+    normalized = str(value or "")
+    return normalized.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
 class DirectMessageActionService:
     def __init__(self, database: DouyinLeadDatabase) -> None:
         self.database = database
@@ -88,6 +100,7 @@ class DirectMessageActionService:
         self.evidence = EvidenceRepository(database)
         self.lookups = ProfileLookupRepository(database)
         self.matches = LeadRuleMatchRepository(database)
+        self.rules = MessageRuleRepository(database)
         self.drafts = LiveLeadDraftService(database)
 
     def automation_status(self, workspace_id: str) -> dict[str, Any]:
@@ -128,19 +141,19 @@ class DirectMessageActionService:
         workspace_id: str,
         lead_id: str,
         local_date: str | None = None,
+        message_text: str | None = None,
     ) -> DirectMessageActionRecord:
         self.database.initialize()
         try:
             lead = self.evidence.get_lead(workspace_id, lead_id)
-            match = self.matches.get_for_lead(workspace_id, lead_id)
         except KeyError as exc:
             raise DirectMessageActionError(
-                "NOT_FOUND", "直播高价值用户或消息规则不存在。", status=404
+                "NOT_FOUND", "目标用户不存在。", status=404
             ) from exc
-        if lead.source_kind != "live_event" or lead.status != "qualified":
+        if lead.source_kind not in {"comment", "live_event"} or lead.status != "qualified":
             raise DirectMessageActionError(
                 "INVALID_STATE_TRANSITION",
-                "只有已确认的直播高价值用户可以创建私信审批。",
+                "只有 AI 或人工确认的目标用户可以创建私信审批。",
                 status=409,
             )
         lookup = self.lookups.get_for_lead(workspace_id, lead_id)
@@ -155,23 +168,37 @@ class DirectMessageActionService:
                 "请先完成公开主页和抖音号核对。",
                 status=409,
             )
-        try:
-            draft = self.drafts.ensure_for_lead(
-                workspace_id=workspace_id,
-                lead_id=lead_id,
-            )
-        except LiveLeadDraftError as exc:
-            raise DirectMessageActionError(
-                exc.code,
-                str(exc),
-                status=exc.status,
-            ) from exc
+
+        if lead.source_kind == "live_event":
+            try:
+                match = self.matches.get_for_lead(workspace_id, lead_id)
+            except KeyError as exc:
+                raise DirectMessageActionError(
+                    "NOT_FOUND", "直播目标用户绑定的消息规则不存在。", status=404
+                ) from exc
+            message_rule_id = match.message_rule_id
+            message_rule_version = match.message_rule_version
+            normalized_message = None
+        else:
+            normalized_message = _normalize_message_text(message_text)
+            if not normalized_message:
+                raise DirectMessageActionError(
+                    "INVALID_REQUEST", "请输入要发送的私信内容。", status=422
+                )
+            if len(normalized_message) > 500:
+                raise DirectMessageActionError(
+                    "INVALID_REQUEST", "私信内容不能超过 500 个字符。", status=422
+                )
+            rule = self._comment_message_rule(workspace_id)
+            message_rule_id = rule.id
+            message_rule_version = rule.version
+
         day = local_date or _now().astimezone(_SHANGHAI).date().isoformat()
         normalized_douyin_id = _normalize_public_id(lookup.douyin_id)
         idempotency_key = _hash_payload(
             {
                 "local_date": day,
-                "message_rule_id": match.message_rule_id,
+                "message_rule_id": message_rule_id,
                 "target_douyin_id": normalized_douyin_id,
                 "workspace_id": workspace_id,
             }
@@ -187,15 +214,52 @@ class DirectMessageActionService:
             workspace_id, idempotency_key
         )
         if existing is not None:
+            if normalized_message is not None:
+                requested_sha256 = hashlib.sha256(
+                    normalized_message.encode("utf-8")
+                ).hexdigest()
+                if requested_sha256 != existing.message_sha256:
+                    raise DirectMessageActionError(
+                        "DIRECT_MESSAGE_ALREADY_EXISTS",
+                        "今天已为该用户创建另一条私信审批，请先查看已有动作，系统不会自动改写或重发。",
+                        status=409,
+                    )
             return existing
+
+        if lead.source_kind == "live_event":
+            try:
+                draft = self.drafts.ensure_for_lead(
+                    workspace_id=workspace_id,
+                    lead_id=lead_id,
+                )
+            except LiveLeadDraftError as exc:
+                raise DirectMessageActionError(
+                    exc.code,
+                    str(exc),
+                    status=exc.status,
+                ) from exc
+        else:
+            assert normalized_message is not None
+            draft = self.evidence.create_reply_draft(
+                workspace_id=workspace_id,
+                lead_id=lead_id,
+                knowledge_refs=[],
+                text=normalized_message,
+                text_sha256=hashlib.sha256(
+                    normalized_message.encode("utf-8")
+                ).hexdigest(),
+                model_ref="operator-specified",
+                policy_findings=["operator_specified_direct_message"],
+            )
+
         try:
             action = self.actions.create(
                 workspace_id=workspace_id,
                 lead_id=lead_id,
                 lookup_id=lookup.id,
                 draft_id=draft.id,
-                message_rule_id=match.message_rule_id,
-                message_rule_version=match.message_rule_version,
+                message_rule_id=message_rule_id,
+                message_rule_version=message_rule_version,
                 local_date=day,
                 idempotency_key=idempotency_key,
                 target_profile_url=lookup.profile_url,
@@ -221,12 +285,34 @@ class DirectMessageActionService:
                 "draft_id": draft.id,
                 "lead_id": lead_id,
                 "lookup_id": lookup.id,
-                "message_rule_id": match.message_rule_id,
+                "message_rule_id": message_rule_id,
                 "message_sha256": draft.text_sha256,
+                "source_kind": lead.source_kind,
                 "target_fingerprint": target_fingerprint,
             },
         )
         return action
+
+    def _comment_message_rule(self, workspace_id: str) -> MessageRuleRecord:
+        rule = self.rules.get_by_name(workspace_id, _COMMENT_DM_RULE_NAME)
+        if rule is not None:
+            return rule
+        try:
+            return self.rules.create(
+                workspace_id=workspace_id,
+                name=_COMMENT_DM_RULE_NAME,
+                keywords=[],
+                normalized_keywords=[],
+                reply_template=_COMMENT_DM_RULE_TEMPLATE,
+                enabled=False,
+            )
+        except sqlite3.IntegrityError:
+            concurrent = self.rules.get_by_name(
+                workspace_id, _COMMENT_DM_RULE_NAME
+            )
+            if concurrent is None:
+                raise
+            return concurrent
 
     def request_approval(
         self,
@@ -250,7 +336,8 @@ class DirectMessageActionService:
             ) from exc
         if action.status == "approved" and self._approval_is_current(action):
             return action
-        if action.status != "pending_approval":
+        renewing_expired_approval = action.status == "approved"
+        if action.status != "pending_approval" and not renewing_expired_approval:
             raise DirectMessageActionError(
                 "INVALID_STATE_TRANSITION",
                 f"当前私信动作状态不能批准：{action.status}",
@@ -290,24 +377,47 @@ class DirectMessageActionService:
                         "草稿在批准时发生变化，请重新检查。",
                         status=409,
                     )
-            result = conn.execute(
-                """
-                UPDATE direct_message_actions
-                SET status = 'approved', approval_id = ?,
-                    approval_expires_at = ?, updated_at = ?
-                WHERE workspace_id = ? AND id = ?
-                  AND status = 'pending_approval'
-                  AND message_sha256 = ?
-                """,
-                (
-                    approval_id,
-                    expires_at,
-                    now,
-                    workspace_id,
-                    action.id,
-                    draft.text_sha256,
-                ),
-            )
+            if renewing_expired_approval:
+                result = conn.execute(
+                    """
+                    UPDATE direct_message_actions
+                    SET approval_id = ?, approval_expires_at = ?, updated_at = ?
+                    WHERE workspace_id = ? AND id = ?
+                      AND status = 'approved'
+                      AND approval_id = ?
+                      AND approval_expires_at = ?
+                      AND message_sha256 = ?
+                    """,
+                    (
+                        approval_id,
+                        expires_at,
+                        now,
+                        workspace_id,
+                        action.id,
+                        action.approval_id,
+                        action.approval_expires_at,
+                        draft.text_sha256,
+                    ),
+                )
+            else:
+                result = conn.execute(
+                    """
+                    UPDATE direct_message_actions
+                    SET status = 'approved', approval_id = ?,
+                        approval_expires_at = ?, updated_at = ?
+                    WHERE workspace_id = ? AND id = ?
+                      AND status = 'pending_approval'
+                      AND message_sha256 = ?
+                    """,
+                    (
+                        approval_id,
+                        expires_at,
+                        now,
+                        workspace_id,
+                        action.id,
+                        draft.text_sha256,
+                    ),
+                )
             if result.rowcount != 1:
                 raise DirectMessageActionError(
                     "INVALID_STATE_TRANSITION",
