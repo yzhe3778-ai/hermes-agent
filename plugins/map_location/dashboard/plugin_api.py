@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -13,6 +13,7 @@ from plugins.map_location.domain.service import (
     MapLocationService,
     MapLocationServiceError,
 )
+from plugins.map_location.dashboard.baidu_proxy import proxy_baidu_jsapi
 
 
 router = APIRouter()
@@ -48,16 +49,26 @@ class BudgetInput(ApiModel):
 
 
 class CreateScanRequest(ApiModel):
-    address: str = Field(min_length=4, max_length=128)
+    address: str | None = Field(default=None, min_length=4, max_length=128)
     city: str | None = Field(default=None, min_length=2, max_length=40)
     business_type: Literal["tea_drink", "light_meal"]
     budget: BudgetInput | None = None
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
 
     @model_validator(mode="after")
     def normalize_text(self) -> "CreateScanRequest":
-        self.address = self.address.strip()
+        if self.address is not None:
+            self.address = self.address.strip()
         if self.city is not None:
             self.city = self.city.strip()
+        has_address = bool(self.address)
+        has_latitude = self.latitude is not None
+        has_longitude = self.longitude is not None
+        if not has_address and not (has_latitude and has_longitude):
+            raise ValueError("地址或完整经纬度至少提供一种。")
+        if has_latitude != has_longitude:
+            raise ValueError("纬度和经度必须同时提供。")
         return self
 
 
@@ -87,9 +98,18 @@ def create_site_scan(body: CreateScanRequest) -> dict[str, Any] | JSONResponse:
             budget=body.budget.model_dump(by_alias=True)
             if body.budget is not None
             else None,
+            latitude=body.latitude,
+            longitude=body.longitude,
         )
     except MapLocationServiceError as exc:
         return _problem(exc)
+
+
+@router.api_route(
+    "/_BMapService/{path:path}", methods=["GET", "HEAD"], response_model=None
+)
+async def get_baidu_jsapi_resource(request: Request, path: str):
+    return await proxy_baidu_jsapi(request, path)
 
 
 @router.get("/site-scans/{scan_id}", response_model=None)

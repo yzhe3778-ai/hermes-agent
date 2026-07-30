@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hermes 地图选址</title>
+    <style>
+      html, body, #map { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+      body { background: #eef1f5; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .map-status { position: fixed; inset: 16px auto auto 16px; z-index: 20; max-width: 320px;
+        border: 1px solid rgba(20, 27, 45, .12); border-radius: 10px; background: rgba(255,255,255,.94);
+        padding: 10px 12px; color: #354052; font-size: 12px; box-shadow: 0 8px 24px rgba(20,27,45,.12); }
+    </style>
+  </head>
+  <body>
+    <div id="map"></div>
+    <div class="map-status" id="status">正在准备百度地图安全连接…</div>
+    <script type="module" src="/src/map-location-frame.ts"></script>
+  </body>
+</html>

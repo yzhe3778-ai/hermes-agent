@@ -1,5 +1,6 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
+if (process.isMainFrame) {
 contextBridge.exposeInMainWorld('hermesDesktop', {
   getConnection: profile => ipcRenderer.invoke('hermes:connection', profile),
   revalidateConnection: () => ipcRenderer.invoke('hermes:connection:revalidate'),
@@ -58,6 +59,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     status: () => ipcRenderer.invoke('hermes:store-brain:session:status'),
     syncAuthorizedSnapshot: input => ipcRenderer.invoke('hermes:store-brain:adapter:sync', input),
     verify: () => ipcRenderer.invoke('hermes:store-brain:session:verify')
+  },
+  map: {
+    bootstrap: profile => ipcRenderer.invoke('hermes:map:bootstrap', profile)
   },
   api: request => ipcRenderer.invoke('hermes:api', request),
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
@@ -260,3 +264,4 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     }
   }
 })
+}

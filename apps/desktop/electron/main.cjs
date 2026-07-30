@@ -57,6 +57,10 @@ const {
 const { readWindowsUserEnvVar } = require('./windows-user-env.cjs')
 const { readWslWindowsClipboardImage } = require('./wsl-clipboard-image.cjs')
 const { nativeOverlayWidth: computeNativeOverlayWidth } = require('./titlebar-overlay-width.cjs')
+const {
+  installMapProxyAuth,
+  localMapProxyDescriptor
+} = require('./map-proxy-auth.cjs')
 const { readDirForIpc } = require('./fs-read-dir.cjs')
 const { readLiveUpdateMarker } = require('./update-marker.cjs')
 const {
@@ -89,6 +93,8 @@ const { scanGitRepos } = require('./git-repo-scan.cjs')
 const { PRODUCT_REPO_HTTPS_URL, isProductSshRemote } = require('./update-remote.cjs')
 const { resolveBehindCount, shouldCountCommits } = require('./update-count.cjs')
 const { runRebuildWithRetry } = require('./update-rebuild.cjs')
+
+const mapProxyAuthDescriptors = new Map()
 const {
   buildPosixCleanupScript,
   buildWindowsCleanupScript,
@@ -6202,6 +6208,25 @@ function createWindow() {
 }
 
 ipcMain.handle('hermes:connection', async (_event, profile) => ensureBackend(profile))
+ipcMain.handle('hermes:map:bootstrap', async (_event, profile) => {
+  const connection = await ensureBackend(profile)
+  const descriptor = localMapProxyDescriptor(connection)
+  mapProxyAuthDescriptors.clear()
+  if (!descriptor) {
+    return {
+      available: false,
+      message: '交互地图第一版仅支持本地 Hermes Desktop。',
+      version: '4.0'
+    }
+  }
+  mapProxyAuthDescriptors.set(descriptor.prefix, descriptor)
+  return {
+    available: true,
+    message: '百度 JSAPI 4.0 安全代理已就绪。',
+    serviceHost: descriptor.serviceHost,
+    version: '4.0'
+  }
+})
 // Reconnect-after-wake recovery. A REMOTE primary backend has no child process,
 // so the 'exit'/'error' handlers that would clear a dead connectionPromise never
 // fire — once the remote becomes unreachable across a sleep/wake the renderer
@@ -8076,6 +8101,7 @@ app.on('open-url', (event, url) => {
 })
 
 app.whenReady().then(() => {
+  installMapProxyAuth(session.defaultSession.webRequest, mapProxyAuthDescriptors)
   if (IS_MAC) {
     Menu.setApplicationMenu(buildApplicationMenu())
   } else {

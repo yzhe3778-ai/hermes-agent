@@ -113,6 +113,7 @@ def score_scan(
     successful_categories: int,
     total_categories: int,
     budget: dict[str, Any] | None,
+    user_confirmed: bool = False,
 ) -> dict[str, Any]:
     demand = _clamp(
         category_counts.get("residential", 0) * 6
@@ -148,7 +149,9 @@ def score_scan(
     if capital is not None:
         capital_score = _clamp(30 + min(capital["cashBufferMonths"], 6) * 12)
 
-    location_gate = precise and geocode_confidence >= 70 and geocode_comprehension >= 70
+    location_gate = user_confirmed or (
+        precise and geocode_confidence >= 70 and geocode_comprehension >= 70
+    )
     capital_gate = capital is not None
     cash_gate = capital is not None and capital["cashBufferMonths"] >= 3
     hard_gates = [
@@ -157,7 +160,9 @@ def score_scan(
             "label": "候选地址定位可信",
             "passed": location_gate,
             "detail": (
-                "地址解析精度满足自动分析要求。"
+                "用户已在地图上确认该坐标。"
+                if user_confirmed
+                else "地址解析精度满足自动分析要求。"
                 if location_gate
                 else "地址需要人工确认后才能形成投资建议。"
             ),
@@ -200,7 +205,7 @@ def score_scan(
         sum(available[key] * WEIGHTS[key] for key in available) / available_weight
     )
     confidence = _clamp(
-        (geocode_confidence + geocode_comprehension) / 4
+        (50 if user_confirmed else (geocode_confidence + geocode_comprehension) / 4)
         + (successful_categories / max(1, total_categories)) * 40
         + (10 if capital_gate else 0)
     )

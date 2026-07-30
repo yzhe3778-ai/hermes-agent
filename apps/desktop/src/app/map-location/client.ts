@@ -5,6 +5,8 @@ import type {
   MapLocationScan
 } from '@hermes/shared'
 
+import { $activeGatewayProfile } from '@/store/profile'
+
 const API_PREFIX = '/api/plugins/map-location'
 
 function resourceId(value: string): string {
@@ -42,7 +44,8 @@ export class DesktopMapLocationClient implements MapLocationClient {
       return await bridge.api<T>({
         ...(body === undefined ? {} : { body }),
         ...(method ? { method } : {}),
-        path: `${API_PREFIX}${path}`
+        path: `${API_PREFIX}${path}`,
+        profile: $activeGatewayProfile.get()
       })
     } catch (error) {
       throw safeError(error)

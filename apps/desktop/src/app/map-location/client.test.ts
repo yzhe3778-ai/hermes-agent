@@ -16,7 +16,10 @@ describe('DesktopMapLocationClient', () => {
       capabilities: {
         actualFootfall: false,
         geocoding: true,
+        interactiveMap: false,
         nearbyPlaces: true,
+        panorama: false,
+        reachability: false,
         traffic: false,
         weather: false
       },
@@ -29,7 +32,8 @@ describe('DesktopMapLocationClient', () => {
 
     expect(health.configured).toBe(true)
     expect(api).toHaveBeenCalledWith({
-      path: '/api/plugins/map-location/health'
+      path: '/api/plugins/map-location/health',
+      profile: 'default'
     })
   })
 
@@ -50,7 +54,8 @@ describe('DesktopMapLocationClient', () => {
         city: '北京'
       },
       method: 'POST',
-      path: '/api/plugins/map-location/site-scans'
+      path: '/api/plugins/map-location/site-scans',
+      profile: 'default'
     })
   })
 })

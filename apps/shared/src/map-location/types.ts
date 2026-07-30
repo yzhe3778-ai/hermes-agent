@@ -6,7 +6,10 @@ export interface MapLocationHealth {
   capabilities: {
     actualFootfall: boolean
     geocoding: boolean
+    interactiveMap: boolean
     nearbyPlaces: boolean
+    panorama: boolean
+    reachability: boolean
     traffic: boolean
     weather: boolean
   }
@@ -34,15 +37,20 @@ export interface MapLocationBudgetInput {
 }
 
 export interface CreateMapLocationScanInput {
-  address: string
+  address?: string
   budget?: MapLocationBudgetInput
   businessType: MapLocationBusinessType
   city?: string
+  latitude?: number
+  longitude?: number
 }
 
 export interface MapLocationPoi {
   address: string
+  categoryId: string
   distanceMeters: null | number
+  latitude: null | number
+  longitude: null | number
   name: string
   uid: string
 }
@@ -72,6 +80,61 @@ export interface MapLocationDimension {
   label: string
   score: null | number
   weight: number
+}
+
+export interface MapLocationCapabilityResult {
+  capturedAt: string | null
+  message?: string
+  status: MapEvidenceStatus
+}
+
+export interface MapLocationTraffic extends MapLocationCapabilityResult {
+  description?: string
+  evaluation?: {
+    description: string
+    status: number | null
+  }
+  roads?: Array<{
+    congestionDistanceMeters: null | number
+    name: string
+    speedKph: null | number
+    status: null | number
+  }>
+  trend?: 'congested' | 'smooth' | 'unknown'
+}
+
+export interface MapLocationWeather extends MapLocationCapabilityResult {
+  current?: {
+    humidity: null | number
+    temperatureCelsius: null | number
+    text: string
+    windClass: string
+    windDirection: string
+  }
+  forecasts?: Array<{
+    date: string
+    highCelsius: null | number
+    lowCelsius: null | number
+    textDay: string
+    textNight: string
+  }>
+  locationName?: string
+}
+
+export interface MapLocationReachabilityItem {
+  distanceMeters: null | number
+  durationMinutes: null | number
+  latitude: null | number
+  longitude: null | number
+  name: string
+  poiUid: string
+}
+
+export interface MapLocationReachability extends MapLocationCapabilityResult {
+  bus?: MapLocationReachabilityItem
+  parking?: MapLocationReachabilityItem
+  subway?: MapLocationReachabilityItem
+  transit?: MapLocationReachabilityItem
 }
 
 export interface MapLocationHardGate {
@@ -123,6 +186,8 @@ export interface MapLocationScan {
     level: string
     longitude: number
     precise: boolean
+    source: 'address' | 'map_click'
+    userConfirmed: boolean
   }
   locationProfile: {
     basis: string
@@ -130,6 +195,22 @@ export interface MapLocationScan {
     label: string
   }
   onsiteChecklist: string[]
+  reachability?: MapLocationReachability
   scorecard: MapLocationScorecard
   status: 'failed' | 'partial' | 'ready'
+  traffic?: MapLocationTraffic
+  weather?: MapLocationWeather
+}
+
+export interface MapLocationCandidate {
+  id: string
+  label: 'A' | 'B' | 'C'
+  scan: MapLocationScan
+}
+
+export interface MapLocationMapBootstrap {
+  available: boolean
+  message: string
+  serviceHost?: string
+  version: '4.0'
 }

@@ -1,5 +1,6 @@
 import type {
   CookieImportPreview,
+  MapLocationMapBootstrap,
   StoreBrainConnectionStatus,
   StoreBrainSessionBridge
 } from '@hermes/shared'
@@ -85,6 +86,9 @@ declare global {
         status: () => Promise<StoreBrainConnectionStatus>
         syncAuthorizedSnapshot: StoreBrainSessionBridge['syncAuthorizedSnapshot']
         verify: () => Promise<StoreBrainConnectionStatus>
+      }
+      map: {
+        bootstrap: (profile?: string | null) => Promise<MapLocationMapBootstrap>
       }
       api: <T>(request: HermesApiRequest) => Promise<T>
       notify: (payload: HermesNotification) => Promise<boolean>
