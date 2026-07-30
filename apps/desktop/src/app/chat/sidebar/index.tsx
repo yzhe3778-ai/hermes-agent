@@ -102,6 +102,7 @@ import {
   ARTIFACTS_ROUTE,
   DOUYIN_LEAD_AGENT_ROUTE,
   LEAD_AGENT_ROUTE,
+  MAP_LOCATION_ROUTE,
   MESSAGING_ROUTE,
   SKILLS_ROUTE,
   VIDEO_STUDIO_ROUTE
@@ -166,6 +167,12 @@ export const SIDEBAR_NAV: SidebarNavItem[] = [
     label: '企业获客',
     icon: props => <Codicon name="target" {...props} />,
     route: LEAD_AGENT_ROUTE
+  },
+  {
+    id: 'map-location',
+    label: '地图选址',
+    icon: props => <Codicon name="location" {...props} />,
+    route: MAP_LOCATION_ROUTE
   },
   {
     id: 'douyin-lead-agent',

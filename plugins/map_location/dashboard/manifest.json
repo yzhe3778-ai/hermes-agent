@@ -1,0 +1,9 @@
+{
+  "name": "map-location",
+  "label": "Map Location API",
+  "description": "Authenticated API for the Hermes Desktop map location workspace.",
+  "icon": "MapPinned",
+  "version": "0.1.0",
+  "tab": { "hidden": true },
+  "api": "plugin_api.py"
+}

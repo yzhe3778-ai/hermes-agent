@@ -145,6 +145,7 @@ const SettingsView = lazy(async () => ({ default: (await import('./settings')).S
 const SkillsView = lazy(async () => ({ default: (await import('./skills')).SkillsView }))
 const VideoStudioView = lazy(async () => ({ default: (await import('./video-studio')).VideoStudioView }))
 const LeadAgentView = lazy(async () => ({ default: (await import('./lead-agent')).LeadAgentView }))
+const MapLocationView = lazy(async () => ({ default: (await import('./map-location')).MapLocationView }))
 
 const DouyinLeadAgentView = lazy(async () => ({
   default: (await import('./douyin-lead-agent')).DouyinLeadAgentView
@@ -1327,6 +1328,14 @@ export function DesktopController() {
               </Suspense>
             }
             path="lead-agent"
+          />
+          <Route
+            element={
+              <Suspense fallback={null}>
+                <MapLocationView cwd={currentCwd} onLaunchAgent={launchLeadAgent} />
+              </Suspense>
+            }
+            path="map-location"
           />
           <Route
             element={

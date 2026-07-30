@@ -10,6 +10,7 @@ export const VIDEO_STUDIO_ROUTE = '/video-studio'
 export const LEAD_AGENT_ROUTE = '/lead-agent'
 export const DOUYIN_LEAD_AGENT_ROUTE = '/douyin-lead-agent'
 export const AI_STORE_BRAIN_ROUTE = '/ai-store-brain'
+export const MAP_LOCATION_ROUTE = '/map-location'
 export const CRON_ROUTE = '/cron'
 export const PROFILES_ROUTE = '/profiles'
 export const AGENTS_ROUTE = '/agents'
@@ -26,6 +27,7 @@ export type AppView =
   | 'douyin-lead-agent'
   | 'messaging'
   | 'lead-agent'
+  | 'map-location'
   | 'profiles'
   | 'settings'
   | 'skills'
@@ -42,6 +44,7 @@ export type AppRouteId =
   | 'douyin-lead-agent'
   | 'messaging'
   | 'lead-agent'
+  | 'map-location'
   | 'new'
   | 'profiles'
   | 'settings'
@@ -67,6 +70,7 @@ export const APP_ROUTES = [
   { id: 'lead-agent', path: LEAD_AGENT_ROUTE, view: 'lead-agent' },
   { id: 'douyin-lead-agent', path: DOUYIN_LEAD_AGENT_ROUTE, view: 'douyin-lead-agent' },
   { id: 'ai-store-brain', path: AI_STORE_BRAIN_ROUTE, view: 'ai-store-brain' },
+  { id: 'map-location', path: MAP_LOCATION_ROUTE, view: 'map-location' },
   { id: 'cron', path: CRON_ROUTE, view: 'cron' },
   { id: 'profiles', path: PROFILES_ROUTE, view: 'profiles' },
   { id: 'agents', path: AGENTS_ROUTE, view: 'agents' },

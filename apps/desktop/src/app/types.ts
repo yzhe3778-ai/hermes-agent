@@ -128,6 +128,7 @@ export type SidebarNavId =
   | 'artifacts'
   | 'douyin-lead-agent'
   | 'lead-agent'
+  | 'map-location'
   | 'command-center'
   | 'messaging'
   | 'new-session'

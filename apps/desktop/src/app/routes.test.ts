@@ -5,6 +5,7 @@ import {
   appViewForPath,
   DOUYIN_LEAD_AGENT_ROUTE,
   LEAD_AGENT_ROUTE,
+  MAP_LOCATION_ROUTE,
   routeSessionId
 } from './routes'
 
@@ -24,5 +25,11 @@ describe('desktop routes', () => {
     expect(AI_STORE_BRAIN_ROUTE).toBe('/ai-store-brain')
     expect(appViewForPath(AI_STORE_BRAIN_ROUTE)).toBe('ai-store-brain')
     expect(routeSessionId(AI_STORE_BRAIN_ROUTE)).toBeNull()
+  })
+
+  it('reserves map location as its own top-level workspace', () => {
+    expect(MAP_LOCATION_ROUTE).toBe('/map-location')
+    expect(appViewForPath(MAP_LOCATION_ROUTE)).toBe('map-location')
+    expect(routeSessionId(MAP_LOCATION_ROUTE)).toBeNull()
   })
 })

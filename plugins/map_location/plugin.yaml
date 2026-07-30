@@ -1,0 +1,10 @@
+name: map-location
+version: 0.1.0
+description: "Evidence-backed food-and-beverage site screening with Baidu Maps data and human verification gates."
+author: Hermes
+kind: standalone
+platforms:
+  - linux
+  - macos
+  - windows
+provides_tools: []
