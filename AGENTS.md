@@ -212,6 +212,19 @@ the competing PRs into plugins against that interface.
 
 ## Development Environment
 
+### Desktop Development Version
+
+For the shared frontend Hermes development version, always use this checkout
+and launcher:
+
+```bash
+cd /Users/ruoyu/Documents/diannao/hermes-agent
+./scripts/hermes-desktop-dev start
+```
+
+Treat this as the default development Desktop entry point. Do not start a
+different Hermes frontend checkout unless the user explicitly requests it.
+
 ```bash
 # Prefer .venv; fall back to venv if that's what your checkout has.
 source .venv/bin/activate   # or: source venv/bin/activate
