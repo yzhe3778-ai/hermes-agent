@@ -34,10 +34,28 @@ def validate_proxy_path(path: str) -> bool:
     return all(segment not in {".", ".."} for segment in path.split("/"))
 
 
+def normalize_proxy_path(path: str) -> str | None:
+    """Normalize the one extra leading slash emitted by Baidu JSAPI assets."""
+    normalized = path[1:] if path.startswith("/") else path
+    if (
+        not normalized
+        or normalized.startswith("/")
+        or not validate_proxy_path(normalized)
+    ):
+        return None
+    return normalized
+
+
+def build_baidu_proxy_service_host(base_url: str) -> str:
+    """Return the header value Baidu extends with `/getscript` and asset paths."""
+    return f"{base_url.rstrip('/')}/api/plugins/map-location/_BMapService"
+
+
 async def proxy_baidu_jsapi(request: Request, path: str) -> Response:
+    normalized_path = normalize_proxy_path(path)
     if (
         request.method not in {"GET", "HEAD"}
-        or not validate_proxy_path(path)
+        or normalized_path is None
         or len(str(request.url)) > 4096
         or len(request.query_params.multi_items()) > 64
     ):
@@ -61,12 +79,9 @@ async def proxy_baidu_jsapi(request: Request, path: str) -> Response:
         for key, value in request.query_params.multi_items()
         if key.lower() != "ak"
     ]
-    service_host = (
-        f"{str(request.base_url).rstrip('/')}"
-        "/api/plugins/map-location/_BMapService/"
-    )
+    service_host = build_baidu_proxy_service_host(str(request.base_url))
     query.append(("ak", api_key))
-    url = f"{BAIDU_JSAPI_ORIGIN}/{path}?{urlencode(query)}"
+    url = f"{BAIDU_JSAPI_ORIGIN}/{normalized_path}?{urlencode(query)}"
 
     try:
         async with httpx.AsyncClient(
@@ -87,12 +102,15 @@ async def proxy_baidu_jsapi(request: Request, path: str) -> Response:
                             "message": "百度地图资源暂时不可用。",
                         },
                     )
-                content_type = upstream.headers.get(
-                    "content-type", "application/octet-stream"
-                ).split(";", 1)[0].strip().lower()
+                content_type = (
+                    upstream.headers
+                    .get("content-type", "application/octet-stream")
+                    .split(";", 1)[0]
+                    .strip()
+                    .lower()
+                )
                 if not any(
-                    content_type.startswith(allowed)
-                    for allowed in _SAFE_CONTENT_TYPES
+                    content_type.startswith(allowed) for allowed in _SAFE_CONTENT_TYPES
                 ):
                     return JSONResponse(
                         status_code=502,
@@ -114,9 +132,7 @@ async def proxy_baidu_jsapi(request: Request, path: str) -> Response:
                                 },
                             )
                 headers = {
-                    "Content-Type": upstream.headers.get(
-                        "content-type", content_type
-                    ),
+                    "Content-Type": upstream.headers.get("content-type", content_type),
                     "Cache-Control": upstream.headers.get(
                         "cache-control", "private, max-age=300"
                     ),

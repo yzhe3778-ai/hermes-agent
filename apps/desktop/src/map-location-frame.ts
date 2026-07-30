@@ -158,9 +158,15 @@ async function initialize(serviceHost: string, state: FrameState) {
     if (statusNode) {statusNode.remove()}
     render(state)
     emit('ready')
-  } catch {
-    if (statusNode) {statusNode.textContent = '地图加载失败，请检查浏览器端 AK、Referer 白名单和网络。'}
-    emit('error', { message: '地图加载失败，请检查浏览器端 AK 与白名单。' })
+  } catch (error) {
+    const detail = error instanceof Error
+      ? error.message.replace(/https?:\/\/\S+/g, '[local map proxy]')
+      : '未知加载错误'
+
+    console.error(`[hermes-map] ${detail}`)
+
+    if (statusNode) {statusNode.textContent = `地图加载失败：${detail}`}
+    emit('error', { message: `地图加载失败：${detail}` })
   }
 }
 

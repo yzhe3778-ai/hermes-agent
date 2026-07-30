@@ -33,6 +33,10 @@ const CATEGORY_COLORS: Record<string, string> = {
   transit: '公交地铁'
 }
 
+const MAP_FRAME_SANDBOX = import.meta.env.DEV ? 'allow-scripts allow-same-origin' : 'allow-scripts'
+
+const MAP_FRAME_SOURCE = import.meta.env.DEV ? 'http://localhost:5174/map-frame.html' : './map-frame.html'
+
 export function InteractiveMap({
   candidates,
   health,
@@ -184,9 +188,10 @@ export function InteractiveMap({
       {bootstrap?.available ? (
         <iframe
           className="h-[32rem] w-full border-0"
+          onLoad={() => setFrameReady(true)}
           ref={iframeRef}
-          sandbox="allow-scripts"
-          src="./map-frame.html"
+          sandbox={MAP_FRAME_SANDBOX}
+          src={MAP_FRAME_SOURCE}
           title="百度地图选址画布"
         />
       ) : (
