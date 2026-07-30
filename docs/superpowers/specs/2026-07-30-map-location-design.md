@@ -4,17 +4,18 @@
 
 ## Objective
 
-Add a Desktop workspace that helps a human compare candidate retail locations
-before committing to a lease. The workspace must use map evidence, transparent
-calculations, and AI explanation to surface advantages, drawbacks, investment
-pressure, and the next observations a person needs to verify onsite.
+Add a Desktop workspace that helps a human compare candidate food-and-beverage
+locations before committing to a lease. The workspace must use map evidence,
+transparent calculations, and AI explanation to surface advantages, drawbacks,
+investment pressure, and the next observations a person needs to verify onsite.
 
 It is a decision-support tool. It does not promise sales, invent actual footfall,
 or give financial advice.
 
 ## Product outcome
 
-For a selected business profile and one or more candidate addresses, a user can:
+For a selected tea-drink or light-meal profile and one or more candidate
+addresses, a user can:
 
 1. Collect fresh location evidence from the configured map provider.
 2. Compare candidates on demand, accessibility, competition, operating cost,
@@ -37,25 +38,29 @@ explicitly missing; the UI never silently fills it with demonstration data.
 | Capital plan | monthly rent, deposit/prepaid-rent months, fit-out cost, equipment cost, opening marketing, working-capital months | transfer fee, licence and service fees, inventory |
 | Operating model | target gross margin, monthly staff cost, other monthly fixed costs | target conversion rate, target daily orders |
 
-The first templates are food and beverage, community retail, and office-service
-retail. They alter score weights and questions but do not change the common data
-model.
+The first release supports only tea drink and light meal. Community retail and
+office-service retail remain later templates because their demand, operating
+hours, and access assumptions need separate validation.
 
 ### Map evidence
 
-The Baidu Maps MCP adapter is the first provider. It must retrieve, timestamp,
-and store an evidence record for each successful request:
+The first provider is a server-side Baidu Web API adapter. It must retrieve,
+timestamp, and store an evidence record for each successful request. The
+configured Baidu Maps MCP remains available to Hermes Agent conversations for
+ad-hoc follow-up questions; it is not the Desktop workspace's primary data
+transport.
 
 | Evidence | First source | Output use |
 | --- | --- | --- |
-| Candidate coordinates | `map_geocode` | map pin and radius centre |
-| Nearby places | `map_search_places` / place details | competitors, complementary businesses, anchors and land-use proxy |
-| Travel reachability | directions and directions matrix | walking, public transport and driving time to transport nodes and anchors |
-| Road conditions | road traffic tool when available | congestion risk, not a pedestrian count |
-| Weather | weather tool | present weather alert and operating-resilience note |
+| Candidate coordinates | Baidu Geocoding v3 | map pin and radius centre |
+| Nearby places | Baidu Place API circular search / detail | competitors, complementary businesses, anchors and land-use proxy |
+| Travel reachability | available server-side routing adapter | walking, public transport and driving time to transport nodes and anchors |
+| Road conditions | available server-side traffic adapter | congestion risk, not a pedestrian count |
+| Weather | available server-side weather adapter | current-weather alert only |
 
 The provider protocol remains provider-neutral so an AMap adapter can be added
-without rewriting the score model or UI.
+without rewriting the score model or UI. Historical climate, licensed footfall,
+and rent comparables are not inferred from the first provider.
 
 ### Evidence classifications
 
@@ -75,7 +80,13 @@ requires a licensed mobility/footfall provider or an approved manual count.
 ### Scoring model
 
 The score is a weighted index from 0 to 100 plus a separate confidence from 0
-to 100. It is not a sales forecast.
+to 100. It is not a sales forecast. A candidate must pass hard gates before it
+can be ranked or receive an investment-priority percentage.
+
+Hard gates are: confirmed location, complete minimum capital assumptions,
+non-negative cash buffer under the selected downside scenario, and no unresolved
+business-critical onsite restriction. A strong map score cannot override a hard
+gate failure.
 
 Default weights for food and beverage are:
 
@@ -117,8 +128,9 @@ scenario calculation, not a prediction.
 
 The product shows two separate percentage outputs:
 
-1. **Candidate investment priority:** normalized allocation across the selected
-   candidates, only when each candidate has adequate confidence.
+1. **Candidate investment priority:** normalized allocation across only the
+   candidates that pass hard gates and have adequate confidence. If none pass,
+   the product returns no investment allocation.
 2. **Capital composition:** each opening-capital component as a share of total
    opening capital, with an explicit working-capital buffer.
 
@@ -145,8 +157,8 @@ an absolute count.
 
 The workspace uses a three-stage flow:
 
-1. **Create assessment:** select industry template, enter business assumptions,
-   and add one to five candidate addresses.
+1. **Create assessment:** select the tea-drink or light-meal template, enter
+   business assumptions, and add one to three candidate addresses.
 2. **Compare candidates:** map pins plus a sortable table of score, confidence,
    capital pressure, competition, reachability, area composition and blockers.
 3. **Review one location:** evidence ledger, score breakdown, cost scenario,
@@ -162,16 +174,33 @@ The feature stays outside Hermes' core model-tool surface.
 ```text
 Desktop workspace
   -> typed map-location client
-  -> map-location service/plugin boundary
-  -> configured map MCP provider
+  -> built-in dashboard plugin REST API
+  -> server-side Baidu Web API adapter
   -> normalized evidence + deterministic scoring
   -> optional AI report prompt using the structured assessment payload
 ```
 
-Shared TypeScript types define request, evidence, score, confidence and report
-shapes. Provider code owns request mapping and response normalization. The
-scoring module is pure and testable. The desktop UI only reads typed assessment
-data and initiates explicit user actions; it never receives a map API key.
+The plugin owns `plugins/map_location/dashboard/plugin_api.py` and exposes a
+small API at `/api/plugins/map-location/*`. Shared TypeScript types define
+request, evidence, score, confidence and report shapes. The Desktop client uses
+the authenticated `window.hermesDesktop.api` bridge; it never calls Baidu or an
+MCP endpoint directly. Provider code owns request mapping and response
+normalization. The scoring module is pure and testable. The map API key is read
+only from the active Hermes environment by the server-side adapter.
+
+The first API surface is deliberately narrow:
+
+```text
+GET  /api/plugins/map-location/health
+POST /api/plugins/map-location/site-scans
+POST /api/plugins/map-location/site-scans/{scan_id}/evaluate
+GET  /api/plugins/map-location/site-scans/{scan_id}
+```
+
+`health` returns configuration state and capabilities, never a key. A scan
+returns normalized evidence and completeness. Evaluation accepts only bounded
+manual assumptions and returns deterministic gates, scorecard, confidence, and
+onsite-verification items. AI narrative generation is a later, separate action.
 
 The service returns partial results when a provider can answer only part of a
 request. It carries per-query errors forward to the UI rather than replacing
@@ -180,10 +209,16 @@ them with mock data.
 ## Error handling and safety
 
 - No configured provider: show setup guidance and do not enable analysis.
+- A missing provider key returns a bounded `MAP_PROVIDER_NOT_CONFIGURED` error;
+  it never exposes environment values.
 - Provider request failure: retain inputs, show the failed evidence row and
   allow retry.
+- Provider quota, concurrency, timeout, permission, and IP-whitelist failures
+  map to bounded application errors and safe retry guidance, not raw upstream
+  bodies or URLs.
 - Partial provider results: calculate only supported dimensions and lower
   confidence.
+- Empty POI responses are incomplete evidence, not proof of no competition.
 - Missing business assumptions: calculate no capital-health score and state
   the missing field.
 - API keys remain server-side in Hermes configuration; never serialize them to
@@ -195,14 +230,14 @@ them with mock data.
 
 1. Provider contract tests normalize Baidu geocode, POI, directions, traffic,
    weather, empty result and error responses.
-2. Score tests prove weight totals, deterministic rounding, low-confidence
-   handling, missing capital inputs, and the prohibition on absolute footfall
-   claims.
+2. Score tests prove hard-gate behavior, weight totals, deterministic rounding,
+   low-confidence handling, missing capital inputs, and the prohibition on
+   absolute footfall claims.
 3. Desktop component tests cover empty, loading, partial, error, and completed
    assessment states.
-4. A manual end-to-end run uses the configured Baidu MCP against a real address
-   and confirms that source timestamps, POI evidence, score inputs, and AI
-   report citations remain visible.
+4. A manual end-to-end run uses the configured Baidu Web API against a real
+   address and confirms that source timestamps, POI evidence, score inputs,
+   error degradation, and field-verification requirements remain visible.
 
 ## Deferred work
 
@@ -216,6 +251,7 @@ them with mock data.
 ## Success criteria
 
 - A user can compare at least two real addresses without exposing an API key.
+- A hard-gate failure prevents ranking and investment-priority allocation.
 - Each score contains inspectable inputs and a confidence level.
 - The report distinguishes observed evidence, proxies, manual values and
   missing data.
