@@ -680,6 +680,76 @@ CREATE INDEX comments_workspace_visible_author_idx
 """
 
 
+MIGRATION_14 = """
+ALTER TABLE direct_message_actions
+    ADD COLUMN authorization_kind TEXT NOT NULL DEFAULT 'manual'
+    CHECK (authorization_kind IN ('manual', 'automatic'));
+CREATE INDEX direct_message_actions_workspace_automation_idx
+    ON direct_message_actions(workspace_id, authorization_kind, local_date, status);
+"""
+
+
+MIGRATION_15 = """
+ALTER TABLE benchmark_item_snapshots ADD COLUMN play_count INTEGER;
+ALTER TABLE benchmark_item_snapshots ADD COLUMN download_url TEXT;
+ALTER TABLE benchmark_item_snapshots ADD COLUMN is_viral INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE benchmark_item_snapshots ADD COLUMN viral_reason TEXT;
+ALTER TABLE benchmark_item_snapshots ADD COLUMN source TEXT;
+ALTER TABLE benchmark_item_snapshots ADD COLUMN data_as_of TEXT;
+"""
+
+
+MIGRATION_16 = """
+ALTER TABLE benchmark_accounts ADD COLUMN archived_at TEXT;
+CREATE INDEX benchmark_accounts_workspace_archived_updated_idx
+    ON benchmark_accounts(workspace_id, archived_at, updated_at DESC);
+"""
+
+
+MIGRATION_17 = """
+ALTER TABLE benchmark_item_snapshots ADD COLUMN cover_url TEXT;
+"""
+
+
+MIGRATION_18 = """
+CREATE TABLE research_projects (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    industry TEXT NOT NULL DEFAULT '',
+    target_audience TEXT NOT NULL DEFAULT '',
+    keywords_json TEXT NOT NULL,
+    excluded_keywords_json TEXT NOT NULL,
+    source_kinds_json TEXT NOT NULL,
+    works_limit INTEGER NOT NULL CHECK (works_limit BETWEEN 1 AND 100),
+    comments_per_work INTEGER NOT NULL CHECK (comments_per_work BETWEEN 1 AND 1000),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    archived_at TEXT,
+    UNIQUE(workspace_id, name)
+);
+CREATE INDEX research_projects_workspace_updated_idx
+    ON research_projects(workspace_id, archived_at, updated_at DESC);
+
+CREATE TABLE demand_ai_briefs (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    analysis_run_id TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE RESTRICT,
+    status TEXT NOT NULL CHECK (status IN ('generated', 'unavailable', 'failed')),
+    model_ref TEXT,
+    prompt_version TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    error_message TEXT,
+    stale INTEGER NOT NULL DEFAULT 0 CHECK (stale IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, analysis_run_id)
+);
+CREATE INDEX demand_ai_briefs_workspace_run_idx
+    ON demand_ai_briefs(workspace_id, analysis_run_id, updated_at DESC);
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -694,6 +764,11 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (11, MIGRATION_11),
     (12, MIGRATION_12),
     (13, MIGRATION_13),
+    (14, MIGRATION_14),
+    (15, MIGRATION_15),
+    (16, MIGRATION_16),
+    (17, MIGRATION_17),
+    (18, MIGRATION_18),
 )
 
 
@@ -710,6 +785,76 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
     applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
     for version, sql in MIGRATIONS:
         if version in applied:
+            continue
+        if version == 15:
+            # Desktop can start several profile-specific backends together. Read
+            # the migration state after taking SQLite's write lock so two
+            # processes cannot both try to add the same columns.
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                already_applied = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = ?", (version,)
+                ).fetchone()
+                if already_applied is None:
+                    table_exists = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'benchmark_item_snapshots'"
+                    ).fetchone()
+                    if table_exists is not None:
+                        columns = {
+                            row[1] for row in conn.execute("PRAGMA table_info(benchmark_item_snapshots)")
+                        }
+                        for statement, column in (
+                            ("ALTER TABLE benchmark_item_snapshots ADD COLUMN play_count INTEGER", "play_count"),
+                            ("ALTER TABLE benchmark_item_snapshots ADD COLUMN download_url TEXT", "download_url"),
+                            ("ALTER TABLE benchmark_item_snapshots ADD COLUMN is_viral INTEGER NOT NULL DEFAULT 0", "is_viral"),
+                            ("ALTER TABLE benchmark_item_snapshots ADD COLUMN viral_reason TEXT", "viral_reason"),
+                            ("ALTER TABLE benchmark_item_snapshots ADD COLUMN source TEXT", "source"),
+                            ("ALTER TABLE benchmark_item_snapshots ADD COLUMN data_as_of TEXT", "data_as_of"),
+                        ):
+                            if column not in columns:
+                                conn.execute(statement)
+                    conn.execute(
+                        "INSERT INTO schema_migrations(version, applied_at) VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                        (version,),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            continue
+        if version in {16, 17}:
+            table = "benchmark_accounts" if version == 16 else "benchmark_item_snapshots"
+            column = "archived_at" if version == 16 else "cover_url"
+            statement = (
+                "ALTER TABLE benchmark_accounts ADD COLUMN archived_at TEXT"
+                if version == 16
+                else "ALTER TABLE benchmark_item_snapshots ADD COLUMN cover_url TEXT"
+            )
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                already_applied = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = ?", (version,)
+                ).fetchone()
+                if already_applied is None:
+                    table_exists = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+                    ).fetchone()
+                    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")} if table_exists else set()
+                    if table_exists and column not in columns:
+                        conn.execute(statement)
+                    if version == 16 and table_exists:
+                        conn.execute(
+                            "CREATE INDEX IF NOT EXISTS benchmark_accounts_workspace_archived_updated_idx "
+                            "ON benchmark_accounts(workspace_id, archived_at, updated_at DESC)"
+                        )
+                    conn.execute(
+                        "INSERT INTO schema_migrations(version, applied_at) VALUES (?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                        (version,),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
             continue
         try:
             conn.executescript(

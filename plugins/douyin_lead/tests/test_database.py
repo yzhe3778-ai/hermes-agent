@@ -21,6 +21,7 @@ EXPECTED_TABLES = {
     "content_items",
     "demand_cluster_members",
     "demand_clusters",
+    "demand_ai_briefs",
     "insight_reviews",
     "leads",
     "lead_rule_matches",
@@ -32,6 +33,7 @@ EXPECTED_TABLES = {
     "direct_message_automation_policies",
     "reply_actions",
     "reply_drafts",
+    "research_projects",
     "report_export_templates",
     "report_exports",
     "schema_migrations",
@@ -92,7 +94,7 @@ def test_fresh_database_enables_safety_pragmas_and_schema(tmp_path: Path) -> Non
     assert journal_mode.lower() == "wal"
     assert foreign_keys == 1
     assert tables == EXPECTED_TABLES
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     assert "author_label" in content_columns
     assert "author_label" in comment_columns
     assert {
@@ -132,7 +134,25 @@ def test_database_initialization_is_idempotent(tmp_path: Path) -> None:
             "SELECT COUNT(*) FROM schema_migrations"
         ).fetchone()[0]
 
-    assert migration_count == 13
+    assert migration_count == 18
+
+
+def test_migration_15_records_preexisting_benchmark_columns(tmp_path: Path) -> None:
+    database = DouyinLeadDatabase(tmp_path / "douyin_lead.db")
+    database.initialize()
+
+    with database.connection() as conn:
+        conn.execute("DELETE FROM schema_migrations WHERE version = 15")
+        conn.commit()
+
+    database.initialize()
+
+    with database.connection() as conn:
+        applied = conn.execute(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 15"
+        ).fetchone()[0]
+
+    assert applied == 1
 
 
 def test_existing_version_one_database_is_upgraded_without_data_loss(
@@ -210,7 +230,7 @@ def test_existing_version_one_database_is_upgraded_without_data_loss(
     assert existing == "job_existing"
     assert content_links == 1
     assert comment_links == 1
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
 
 
 def test_collection_jobs_accept_video_comment_kind(tmp_path: Path) -> None:
@@ -302,7 +322,7 @@ def test_existing_version_six_database_expands_collection_job_kind_check(
 
     assert existing == "keyword_search"
     assert created.kind == "video_comments"
-    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    assert versions == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
 
 
 def test_version_twelve_migrates_existing_profile_lookups_without_data_loss(

@@ -25,6 +25,10 @@ export type ReplyReviewClient = Pick<
   | 'verifyReplyAction'
 >
 
+// Public research comments cannot be proven to belong to the operator's own account.
+// Keep external reply actions disabled until an account-bound comment source exists.
+const SELF_ACCOUNT_COMMENT_HANDOFF_ENABLED = false
+
 export function ReplyReviewPage({ className, client }: { className?: string; client: ReplyReviewClient }) {
   const queryClient = useQueryClient()
   const [busyDraftId, setBusyDraftId] = useState<string | null>(null)
@@ -32,6 +36,7 @@ export function ReplyReviewPage({ className, client }: { className?: string; cli
   const [actionError, setActionError] = useState<string | null>(null)
 
   const leadsQuery = useQuery({
+    enabled: SELF_ACCOUNT_COMMENT_HANDOFF_ENABLED,
     queryFn: async () => {
       const page = await client.listLeads({ limit: 100 })
 
@@ -41,6 +46,7 @@ export function ReplyReviewPage({ className, client }: { className?: string; cli
   })
 
   const actionsQuery = useQuery({
+    enabled: SELF_ACCOUNT_COMMENT_HANDOFF_ENABLED,
     queryFn: async () => {
       const page = await client.listReplyActions({ limit: 100 })
 
@@ -50,6 +56,7 @@ export function ReplyReviewPage({ className, client }: { className?: string; cli
   })
 
   const healthQuery = useQuery({
+    enabled: SELF_ACCOUNT_COMMENT_HANDOFF_ENABLED,
     queryFn: () => client.getHealth(),
     queryKey: ['douyin-lead', 'reply-review', 'health'],
     refetchInterval: 10_000
@@ -106,11 +113,21 @@ export function ReplyReviewPage({ className, client }: { className?: string; cli
     <main className={cn('min-h-0 flex-1 overflow-y-auto', className)}>
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-5 sm:px-6 sm:py-6">
         <div>
-          <h2 className="text-lg font-semibold">回复审核</h2>
+          <h2 className="text-lg font-semibold">评论线索承接</h2>
           <p className="mt-1 text-sm text-(--ui-text-secondary)">
-            左侧选择审核项，右侧依次核对公开证据、知识依据、草稿版本、内容审批、外部动作和审计。页面打开只读。
+            对自有账号下的已核验评论进行人工承接；不用于对标账号或关键词研究样本。
           </p>
         </div>
+
+        {!SELF_ACCOUNT_COMMENT_HANDOFF_ENABLED ? (
+          <Alert>
+            <Codicon name="info" />
+            <AlertTitle>尚未启用评论线索承接</AlertTitle>
+            <AlertDescription>
+              当前仅接入公开研究数据，无法确认评论是否属于你的自有账号，因此不会加载队列、生成发送动作或执行回复。启用前需要接入自有账号作品归属、可引用知识库和人工发送流程。
+            </AlertDescription>
+          </Alert>
+        ) : null}
 
         {visibleError ? (
           <Alert variant="destructive">
@@ -120,7 +137,7 @@ export function ReplyReviewPage({ className, client }: { className?: string; cli
           </Alert>
         ) : null}
 
-        <ReplyReview
+        {SELF_ACCOUNT_COMMENT_HANDOFF_ENABLED ? <ReplyReview
           actions={(actionsQuery.data || []) as ReplyActionResult[]}
           busyActionKey={busyActionKey}
           busyDraftId={busyDraftId}
@@ -134,7 +151,7 @@ export function ReplyReviewPage({ className, client }: { className?: string; cli
           onRevise={(draftId, text) => draftMutation.mutate({ draftId, kind: 'revise', text })}
           onVerifyAction={actionId => actionMutation.mutate({ id: actionId, kind: 'verify' })}
           operatorBrowserReady={operatorBrowserReady}
-        />
+        /> : null}
       </div>
     </main>
   )

@@ -55,10 +55,12 @@ from plugins.douyin_lead.domain.service import (
     DouyinLeadServiceError,
     analysis_run_to_dict,
     collection_job_to_dict,
+    demand_ai_brief_to_dict,
     lead_to_dict,
     profile_lookup_to_dict,
     reply_draft_to_dict,
     report_export_to_dict,
+    research_project_to_dict,
 )
 from plugins.douyin_lead.domain.state_machine import InvalidStateTransition
 from plugins.douyin_lead.domain.sidecar_runtime import (
@@ -94,6 +96,7 @@ class KeywordCollectionQuery(ApiModel):
     reply_tone: str = Field(default="helpful", min_length=1, max_length=80)
     poc: bool = False
     research_mode: Literal["collect_and_analyze", "collect_only"] = "collect_and_analyze"
+    research_project_id: str | None = Field(default=None, min_length=1, max_length=160)
 
     @field_validator("keywords", "excluded_keywords")
     @classmethod
@@ -146,6 +149,7 @@ class VideoCommentCollectionQuery(ApiModel):
     reply_tone: str = Field(default="helpful", min_length=1, max_length=80)
     poc: bool = False
     research_mode: Literal["collect_and_analyze", "collect_only"] = "collect_and_analyze"
+    research_project_id: str | None = Field(default=None, min_length=1, max_length=160)
 
     @field_validator("video_url")
     @classmethod
@@ -167,6 +171,17 @@ class CreateJobRequest(ApiModel):
         if not isinstance(self.query, expected):
             raise ValueError("query does not match collection job kind")
         return self
+
+
+class ResearchProjectRequest(ApiModel):
+    name: str = Field(min_length=1, max_length=120)
+    industry: str = Field(default="", max_length=120)
+    target_audience: str = Field(default="", max_length=500)
+    keywords: list[str] = Field(min_length=1, max_length=10)
+    excluded_keywords: list[str] = Field(default_factory=list, max_length=50)
+    source_kinds: list[Literal["keyword_search", "benchmark"]] = Field(default_factory=lambda: ["keyword_search"], max_length=2)
+    works_limit: int = Field(ge=1, le=100)
+    comments_per_work: int = Field(ge=1, le=1_000)
 
 
 class UpdateConfigRequest(ApiModel):
@@ -247,6 +262,14 @@ class CreateLiveSessionRequest(ApiModel):
 
 class RequestReplyApprovalRequest(ApiModel):
     expires_in_seconds: int = Field(ge=30, le=900)
+
+
+class UpdateDirectMessageAutomationPolicyRequest(ApiModel):
+    mode: Literal["manual", "automatic"]
+
+
+class AutomationCircuitRequest(ApiModel):
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class PrepareCommentDirectMessageRequest(ApiModel):
@@ -663,6 +686,30 @@ def list_jobs(
     return {"items": [service.job_to_dict(job) for job in jobs], "nextCursor": None}
 
 
+@router.post("/research-projects", status_code=201, response_model=None)
+def create_research_project(
+    body: ResearchProjectRequest, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        project = _service().create_research_project(
+            _workspace_id(request), payload=body.model_dump()
+        )
+        return research_project_to_dict(project) or {}
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+
+
+@router.get("/research-projects")
+def list_research_projects(
+    request: Request,
+    include_archived: bool = Query(default=False, alias="includeArchived"),
+) -> dict[str, Any]:
+    items = _service().list_research_projects(
+        _workspace_id(request), include_archived=include_archived
+    )
+    return {"items": [research_project_to_dict(item) for item in items], "nextCursor": None}
+
+
 @router.get("/jobs/{job_id}", response_model=None)
 def get_job(job_id: str, request: Request) -> dict[str, Any] | JSONResponse:
     try:
@@ -863,6 +910,9 @@ def get_demand_radar(
     comparison_key: str | None = Query(
         default=None, alias="comparisonKey", max_length=128
     ),
+    research_project_id: str | None = Query(
+        default=None, alias="researchProjectId", max_length=160
+    ),
     include_partial: bool = Query(default=False, alias="includePartial"),
     limit: int = Query(default=8, ge=2, le=24),
 ) -> dict[str, Any] | JSONResponse:
@@ -870,9 +920,21 @@ def get_demand_radar(
         return _service().get_demand_radar(
             _workspace_id(request),
             comparison_key=comparison_key,
+            research_project_id=research_project_id,
             include_partial=include_partial,
             limit=limit,
         )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+
+
+@router.post("/demand-radar/briefs/{analysis_run_id}", response_model=None)
+def regenerate_demand_brief(
+    analysis_run_id: str, request: Request
+) -> dict[str, Any] | JSONResponse:
+    try:
+        brief = _service().generate_demand_brief(_workspace_id(request), analysis_run_id)
+        return brief
     except DouyinLeadServiceError as exc:
         return _problem(exc)
 
@@ -917,9 +979,12 @@ def batch_review_comment_insights(
 def list_benchmark_accounts(
     request: Request,
     limit: int = Query(default=50, ge=1, le=200),
+    include_archived: bool = Query(default=False, alias="includeArchived"),
 ) -> dict[str, Any] | JSONResponse:
     try:
-        items = _service().list_benchmark_accounts(_workspace_id(request), limit=limit)
+        items = _service().list_benchmark_accounts(
+            _workspace_id(request), include_archived=include_archived, limit=limit
+        )
     except DouyinLeadServiceError as exc:
         return _problem(exc)
     return {"items": items, "nextCursor": None}
@@ -947,6 +1012,27 @@ def get_benchmark_account(
         return _service().get_benchmark_account_detail(
             _workspace_id(request), account_id
         )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+
+
+@router.post("/benchmark-accounts/{account_id}/archive", response_model=None)
+def archive_benchmark_account(
+    account_id: str, request: Request, archived: bool = Query(default=True)
+) -> dict[str, Any] | JSONResponse:
+    try:
+        return _service().set_benchmark_account_archived(
+            _workspace_id(request), account_id, archived=archived
+        )
+    except DouyinLeadServiceError as exc:
+        return _problem(exc)
+
+
+@router.delete("/benchmark-accounts/{account_id}", status_code=204, response_model=None)
+def delete_benchmark_account(account_id: str, request: Request) -> None | JSONResponse:
+    try:
+        _service().delete_benchmark_account(_workspace_id(request), account_id)
+        return None
     except DouyinLeadServiceError as exc:
         return _problem(exc)
 
@@ -1622,6 +1708,48 @@ def get_direct_message_automation_policy(
     request: Request,
 ) -> dict[str, Any]:
     return _direct_message_service().automation_status(_workspace_id(request))
+
+
+@router.patch("/direct-message-automation-policy", response_model=None)
+def update_direct_message_automation_policy(
+    body: UpdateDirectMessageAutomationPolicyRequest,
+    request: Request,
+) -> dict[str, Any] | JSONResponse:
+    service = _direct_message_service()
+    try:
+        return service.update_automation_policy(
+            workspace_id=_workspace_id(request), mode=body.mode
+        )
+    except DirectMessageActionError as exc:
+        return JSONResponse(
+            status_code=exc.status,
+            content={
+                "code": exc.code,
+                "message": str(exc),
+                "retryable": exc.retryable,
+            },
+        )
+
+
+@router.post("/direct-message-automation-policy/next-task", response_model=None)
+def claim_next_direct_message_automation_task(
+    request: Request,
+) -> dict[str, Any]:
+    return _direct_message_service().claim_next_automatic_task(
+        workspace_id=_workspace_id(request)
+    )
+
+
+@router.post("/direct-message-automation-policy/circuit-break", response_model=None)
+def open_direct_message_automation_circuit(
+    body: AutomationCircuitRequest,
+    request: Request,
+) -> dict[str, Any]:
+    return _direct_message_service().trip_automation_circuit(
+        workspace_id=_workspace_id(request),
+        reason=body.reason,
+        actor="automation-runner",
+    )
 
 
 @router.get("/direct-message-actions/{action_id}", response_model=None)

@@ -1,6 +1,6 @@
 import type { BenchmarkAccountDetail } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { BrowserRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -8,6 +8,7 @@ import { BenchmarkAccountsPage, type BenchmarkAccountsClient } from '.'
 
 const detail: BenchmarkAccountDetail = {
   account: {
+    archivedAt: null,
     createdAt: '2026-07-25T02:50:00Z',
     displayName: '公开 creator 验收样本',
     id: 'benchmark-1',
@@ -25,18 +26,26 @@ const detail: BenchmarkAccountDetail = {
     message: '采集器支持公开创作者研究。',
     supported: true
   },
+  comments: [{ authorLabel: '用户 A', platformItemId: 'work-1', publishedAt: '2026-07-25T02:00:00Z', text: '想了解环保等级' }],
   items: [
     {
       benchmarkSnapshotId: 'snapshot-1',
       collectCount: 9,
+      coverUrl: 'https://cover.example/preview.jpeg',
       commentCount: 20,
       contentItemId: null,
       createdAt: '2026-07-25T02:56:19Z',
       diggCount: 101,
+      downloadUrl: 'https://download.example/video.mp4',
       id: 'item-1',
       platformItemId: 'work-1',
+      playCount: 12000,
       publishedAt: '2026-07-24T08:00:00Z',
       shareCount: 5,
+      isViral: true,
+      viralReason: '账号相对爆款：播放量前 10% 或中位数 3 倍',
+      source: 'tikhub',
+      dataAsOf: '2026-07-25T02:56:19Z',
       title: '木门怎么选',
       url: 'https://www.douyin.com/video/work-1',
       workspaceId: 'local-default'
@@ -81,11 +90,13 @@ const detail: BenchmarkAccountDetail = {
 function renderPage() {
   const client: BenchmarkAccountsClient = {
     createBenchmarkAccount: vi.fn(),
+    deleteBenchmarkAccount: vi.fn(),
     getBenchmarkAccount: vi.fn().mockResolvedValue(detail),
     listBenchmarkAccounts: vi.fn().mockResolvedValue({
       items: [detail.account],
       nextCursor: null
     }),
+    setBenchmarkAccountArchived: vi.fn(),
     startBenchmarkResearch: vi.fn()
   }
   const queryClient = new QueryClient({
@@ -104,14 +115,28 @@ function renderPage() {
 afterEach(cleanup)
 
 describe('BenchmarkAccountsPage', () => {
-  it('shows bounded coverage and incomplete data honestly', async () => {
+  it('shows the benchmark work library with public metrics and explicit partial data', async () => {
     renderPage()
 
-    expect(await screen.findByText('3 / 上限 3')).toBeTruthy()
-    expect(screen.getByText('58 / 上限 60')).toBeTruthy()
-    expect(screen.getByText('75% · 缺 4 项')).toBeTruthy()
+    expect((await screen.findAllByText('木门怎么选')).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('公开 creator 验收样本').length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByText('部分数据').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText(/点赞 101 · 评论 20 · 分享 5 · 收藏 9/)).toBeTruthy()
+    expect(screen.getByText('作品库')).toBeTruthy()
+    expect(screen.getByText('评论洞察')).toBeTruthy()
+    expect(screen.getByText('账号打法')).toBeTruthy()
+    expect(screen.getByText('总播放量')).toBeTruthy()
+    expect(screen.getAllByText('1.2万').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('木门怎么选').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('爆款').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByAltText('视频封面')[0].getAttribute('src')).toBe('https://cover.example/preview.jpeg')
     expect(screen.queryByText('2026-07-25T02:56:19.944019+00:00')).toBeNull()
+
+    fireEvent.click(screen.getAllByText('木门怎么选')[0])
+    expect(screen.getByText('可下载')).toBeTruthy()
+    expect(screen.getByText('热门评论')).toBeTruthy()
+    expect(screen.getByText(/用户 A ·/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '收起账号列表' }))
+    expect(screen.getByRole('button', { name: '展开账号列表' })).toBeTruthy()
   })
 })

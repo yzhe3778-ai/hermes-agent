@@ -21,6 +21,7 @@ from plugins.douyin_lead.domain.models import (
     ContentItemRecord,
     DemandClusterMemberRecord,
     DemandClusterRecord,
+    DemandAiBriefRecord,
     DirectMessageActionRecord,
     DirectMessageAutomationPolicyRecord,
     InsightReviewRecord,
@@ -32,6 +33,7 @@ from plugins.douyin_lead.domain.models import (
     PublicProfileLookupRecord,
     ReplyActionRecord,
     ReplyDraftRecord,
+    ResearchProjectRecord,
     ReportExportRecord,
     ReportExportTemplateRecord,
 )
@@ -298,6 +300,7 @@ def _direct_message_action(row: sqlite3.Row) -> DirectMessageActionRecord:
         target_nickname=row["target_nickname"],
         target_fingerprint=row["target_fingerprint"],
         message_sha256=row["message_sha256"],
+        authorization_kind=row["authorization_kind"],
         status=row["status"],
         approval_id=row["approval_id"],
         approval_expires_at=row["approval_expires_at"],
@@ -369,6 +372,7 @@ def _benchmark_account(row: sqlite3.Row) -> BenchmarkAccountRecord:
         research_status=row["research_status"],
         last_error_code=row["last_error_code"],
         last_error_message=row["last_error_message"],
+        archived_at=row["archived_at"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -413,6 +417,13 @@ def _benchmark_item_snapshot(row: sqlite3.Row) -> BenchmarkItemSnapshotRecord:
         comment_count=row["comment_count"],
         share_count=row["share_count"],
         collect_count=row["collect_count"],
+        play_count=row["play_count"],
+        cover_url=row["cover_url"],
+        download_url=row["download_url"],
+        is_viral=bool(row["is_viral"]),
+        viral_reason=row["viral_reason"],
+        source=row["source"],
+        data_as_of=row["data_as_of"],
         published_at=row["published_at"],
         raw_ref=row["raw_ref"],
         created_at=row["created_at"],
@@ -496,6 +507,40 @@ def _comment_insight(row: sqlite3.Row) -> CommentInsightRecord:
         risk_labels=json.loads(row["risk_labels_json"]),
         model_ref=row["model_ref"],
         created_at=row["created_at"],
+    )
+
+
+def _research_project(row: sqlite3.Row) -> ResearchProjectRecord:
+    return ResearchProjectRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        name=row["name"],
+        industry=row["industry"],
+        target_audience=row["target_audience"],
+        keywords=json.loads(row["keywords_json"]),
+        excluded_keywords=json.loads(row["excluded_keywords_json"]),
+        source_kinds=json.loads(row["source_kinds_json"]),
+        works_limit=int(row["works_limit"]),
+        comments_per_work=int(row["comments_per_work"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        archived_at=row["archived_at"],
+    )
+
+
+def _demand_ai_brief(row: sqlite3.Row) -> DemandAiBriefRecord:
+    return DemandAiBriefRecord(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        analysis_run_id=row["analysis_run_id"],
+        status=row["status"],
+        model_ref=row["model_ref"],
+        prompt_version=row["prompt_version"],
+        payload=json.loads(row["payload_json"]),
+        error_message=row["error_message"],
+        stale=bool(row["stale"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
     )
 
 
@@ -2686,6 +2731,142 @@ class DemandClusterRepository:
         return result
 
 
+class ResearchProjectRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def create(
+        self,
+        *,
+        workspace_id: str,
+        name: str,
+        industry: str,
+        target_audience: str,
+        keywords: list[str],
+        excluded_keywords: list[str],
+        source_kinds: list[str],
+        works_limit: int,
+        comments_per_work: int,
+    ) -> ResearchProjectRecord:
+        record_id = _id("research_project")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO research_projects(
+                    id, workspace_id, name, industry, target_audience,
+                    keywords_json, excluded_keywords_json, source_kinds_json,
+                    works_limit, comments_per_work, created_at, updated_at, archived_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                """,
+                (
+                    record_id, workspace_id, name, industry, target_audience,
+                    _json(keywords), _json(excluded_keywords), _json(source_kinds),
+                    works_limit, comments_per_work, now, now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM research_projects WHERE id = ?", (record_id,)
+            ).fetchone()
+        return _research_project(row)
+
+    def get(self, workspace_id: str, project_id: str) -> ResearchProjectRecord:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM research_projects WHERE workspace_id = ? AND id = ?",
+                (workspace_id, project_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(project_id)
+        return _research_project(row)
+
+    def list(
+        self, workspace_id: str, *, include_archived: bool = False, limit: int = 100
+    ) -> list[ResearchProjectRecord]:
+        clauses = ["workspace_id = ?"]
+        params: list[Any] = [workspace_id]
+        if not include_archived:
+            clauses.append("archived_at IS NULL")
+        params.append(limit)
+        with self.database.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM research_projects
+                WHERE {' AND '.join(clauses)}
+                ORDER BY updated_at DESC, id DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [_research_project(row) for row in rows]
+
+
+class DemandAiBriefRepository:
+    def __init__(self, database: DouyinLeadDatabase) -> None:
+        self.database = database
+
+    def upsert(
+        self,
+        *,
+        workspace_id: str,
+        analysis_run_id: str,
+        status: str,
+        model_ref: str | None,
+        prompt_version: str,
+        payload: dict[str, Any],
+        error_message: str | None = None,
+        stale: bool = False,
+    ) -> DemandAiBriefRecord:
+        record_id = _id("demand_brief")
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO demand_ai_briefs(
+                    id, workspace_id, analysis_run_id, status, model_ref,
+                    prompt_version, payload_json, error_message, stale, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(workspace_id, analysis_run_id) DO UPDATE SET
+                    status = excluded.status,
+                    model_ref = excluded.model_ref,
+                    prompt_version = excluded.prompt_version,
+                    payload_json = excluded.payload_json,
+                    error_message = excluded.error_message,
+                    stale = excluded.stale,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    record_id, workspace_id, analysis_run_id, status, model_ref,
+                    prompt_version, _json(payload), error_message, 1 if stale else 0, now, now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM demand_ai_briefs WHERE workspace_id = ? AND analysis_run_id = ?",
+                (workspace_id, analysis_run_id),
+            ).fetchone()
+        return _demand_ai_brief(row)
+
+    def get_for_run(
+        self, workspace_id: str, analysis_run_id: str
+    ) -> DemandAiBriefRecord | None:
+        with self.database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM demand_ai_briefs WHERE workspace_id = ? AND analysis_run_id = ?",
+                (workspace_id, analysis_run_id),
+            ).fetchone()
+        return _demand_ai_brief(row) if row is not None else None
+
+    def mark_stale(self, workspace_id: str, analysis_run_id: str) -> None:
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE demand_ai_briefs SET stale = 1, updated_at = ?
+                WHERE workspace_id = ? AND analysis_run_id = ?
+                """,
+                (_now(), workspace_id, analysis_run_id),
+            )
+
+
 class InsightReviewRepository:
     def __init__(self, database: DouyinLeadDatabase) -> None:
         self.database = database
@@ -2935,8 +3116,8 @@ class BenchmarkRepository:
                 INSERT INTO benchmark_accounts(
                     id, workspace_id, platform, platform_account_id, profile_url,
                     display_name, research_status, last_error_code, last_error_message,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+                    archived_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)
                 """,
                 (
                     record_id,
@@ -2979,19 +3160,65 @@ class BenchmarkRepository:
         return _benchmark_account(row) if row is not None else None
 
     def list_accounts(
-        self, workspace_id: str, *, limit: int = 50
+        self, workspace_id: str, *, include_archived: bool = False, limit: int = 50
     ) -> list[BenchmarkAccountRecord]:
         with self.database.connection() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM benchmark_accounts
                 WHERE workspace_id = ?
+                  AND (? = 1 OR archived_at IS NULL)
                 ORDER BY updated_at DESC, id DESC
                 LIMIT ?
                 """,
-                (workspace_id, limit),
+                (workspace_id, int(include_archived), limit),
             ).fetchall()
         return [_benchmark_account(row) for row in rows]
+
+    def set_account_archived(
+        self, workspace_id: str, account_id: str, *, archived: bool
+    ) -> BenchmarkAccountRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE benchmark_accounts
+                SET archived_at = ?, updated_at = ?
+                WHERE workspace_id = ? AND id = ?
+                """,
+                (now if archived else None, now, workspace_id, account_id),
+            )
+            if result.rowcount != 1:
+                raise KeyError(account_id)
+            row = conn.execute("SELECT * FROM benchmark_accounts WHERE id = ?", (account_id,)).fetchone()
+        return _benchmark_account(row)
+
+    def delete_account(self, workspace_id: str, account_id: str) -> None:
+        with self.database.transaction() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM benchmark_accounts WHERE workspace_id = ? AND id = ?",
+                (workspace_id, account_id),
+            ).fetchone()
+            if exists is None:
+                raise KeyError(account_id)
+            conn.execute(
+                """
+                DELETE FROM benchmark_item_snapshots
+                WHERE workspace_id = ? AND benchmark_snapshot_id IN (
+                    SELECT id FROM benchmark_snapshots
+                    WHERE workspace_id = ? AND benchmark_account_id = ?
+                )
+                """,
+                (workspace_id, workspace_id, account_id),
+            )
+            conn.execute(
+                "DELETE FROM benchmark_snapshots WHERE workspace_id = ? AND benchmark_account_id = ?",
+                (workspace_id, account_id),
+            )
+            conn.execute(
+                "DELETE FROM benchmark_accounts WHERE workspace_id = ? AND id = ?",
+                (workspace_id, account_id),
+            )
 
     def update_account_status(
         self,
@@ -3084,6 +3311,7 @@ class BenchmarkRepository:
         snapshot_id: str,
         *,
         status: str,
+        source: str | None = None,
         follower_count: int | None = None,
         following_count: int | None = None,
         total_favorited: int | None = None,
@@ -3103,6 +3331,7 @@ class BenchmarkRepository:
                 """
                 UPDATE benchmark_snapshots
                 SET status = ?,
+                    source = COALESCE(?, source),
                     capability_code = COALESCE(?, capability_code),
                     follower_count = ?,
                     following_count = ?,
@@ -3121,6 +3350,7 @@ class BenchmarkRepository:
                 """,
                 (
                     status,
+                    source,
                     capability_code,
                     follower_count,
                     following_count,
@@ -3188,6 +3418,13 @@ class BenchmarkRepository:
         comment_count: int | None = None,
         share_count: int | None = None,
         collect_count: int | None = None,
+        play_count: int | None = None,
+        cover_url: str | None = None,
+        download_url: str | None = None,
+        is_viral: bool = False,
+        viral_reason: str | None = None,
+        source: str | None = None,
+        data_as_of: str | None = None,
         published_at: str | None = None,
         raw_ref: str | None = None,
     ) -> BenchmarkItemSnapshotRecord:
@@ -3199,8 +3436,9 @@ class BenchmarkRepository:
                 INSERT INTO benchmark_item_snapshots(
                     id, workspace_id, benchmark_snapshot_id, content_item_id,
                     platform_item_id, title, url, digg_count, comment_count,
-                    share_count, collect_count, published_at, raw_ref, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    share_count, collect_count, play_count, cover_url, download_url, is_viral,
+                    viral_reason, source, data_as_of, published_at, raw_ref, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record_id,
@@ -3214,6 +3452,13 @@ class BenchmarkRepository:
                     comment_count,
                     share_count,
                     collect_count,
+                    play_count,
+                    cover_url,
+                    download_url,
+                    1 if is_viral else 0,
+                    viral_reason,
+                    source,
+                    data_as_of,
                     published_at,
                     raw_ref,
                     now,
@@ -3744,6 +3989,42 @@ class DirectMessageActionRepository:
             raise DuplicateDirectMessageAction(idempotency_key) from exc
         return _direct_message_action(row)
 
+    def mark_automatic_authorization(
+        self,
+        *,
+        workspace_id: str,
+        action_id: str,
+    ) -> DirectMessageActionRecord:
+        """Bind an already-approved action to the persisted automation policy."""
+        with self.database.transaction() as conn:
+            result = conn.execute(
+                """
+                UPDATE direct_message_actions
+                SET authorization_kind = 'automatic', updated_at = ?
+                WHERE workspace_id = ? AND id = ? AND status = 'approved'
+                """,
+                (_now(), workspace_id, action_id),
+            )
+            if result.rowcount != 1:
+                self._raise_transition(conn, workspace_id, action_id, "automatic")
+            row = conn.execute(
+                "SELECT * FROM direct_message_actions WHERE id = ?", (action_id,)
+            ).fetchone()
+        return _direct_message_action(row)
+
+    def count_dispatched_for_date(self, workspace_id: str, local_date: str) -> int:
+        with self.database.connection() as conn:
+            return int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) FROM direct_message_actions
+                    WHERE workspace_id = ? AND local_date = ?
+                      AND dispatched_at IS NOT NULL
+                    """,
+                    (workspace_id, local_date),
+                ).fetchone()[0]
+            )
+
     def get(
         self, workspace_id: str, action_id: str
     ) -> DirectMessageActionRecord:
@@ -4015,6 +4296,51 @@ class DirectMessageAutomationPolicyRepository:
                 SELECT * FROM direct_message_automation_policies
                 WHERE workspace_id = ?
                 """,
+                (workspace_id,),
+            ).fetchone()
+        return _direct_message_policy(row)
+
+    def update(
+        self,
+        *,
+        workspace_id: str,
+        mode: str,
+        enabled_rule_ids: list[str],
+        circuit_breaker_open: bool,
+        circuit_breaker_reason: str | None,
+        explicitly_enabled_at: str | None,
+    ) -> DirectMessageAutomationPolicyRecord:
+        now = _now()
+        with self.database.transaction() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO direct_message_automation_policies(
+                    workspace_id, mode, daily_cap, enabled_rule_ids_json,
+                    circuit_breaker_open, updated_at
+                ) VALUES (?, 'manual', 10, '[]', 0, ?)
+                """,
+                (workspace_id, now),
+            )
+            conn.execute(
+                """
+                UPDATE direct_message_automation_policies
+                SET mode = ?, enabled_rule_ids_json = ?,
+                    circuit_breaker_open = ?, circuit_breaker_reason = ?,
+                    explicitly_enabled_at = ?, updated_at = ?
+                WHERE workspace_id = ?
+                """,
+                (
+                    mode,
+                    _json(enabled_rule_ids),
+                    int(circuit_breaker_open),
+                    circuit_breaker_reason,
+                    explicitly_enabled_at,
+                    now,
+                    workspace_id,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM direct_message_automation_policies WHERE workspace_id = ?",
                 (workspace_id,),
             ).fetchone()
         return _direct_message_policy(row)

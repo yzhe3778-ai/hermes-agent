@@ -37,8 +37,9 @@ nickname, public ID, profile URL, rule data, or message text.
    profile, or a hard-coded remote-debugging port.
 2. Navigate to the persisted `targetProfileUrl` and take a fresh snapshot.
 3. Confirm both the visible nickname and `抖音号：<targetDouyinId>`.
-4. If the Desktop browser is unavailable before the dispatch boundary, stop
-   without claiming a permit and do not submit a terminal result. On a login
+4. If the Desktop browser is unavailable before the dispatch boundary, submit
+   `blocked` with code `AUTOMATION_BROWSER_UNAVAILABLE` when the action is
+   automatically authorized; otherwise stop without claiming a permit. On a login
    wall, CAPTCHA, risk prompt, or identity mismatch, call
    `douyin_lead_submit_direct_message_result` with `blocked` and stop.
 5. Call `douyin_lead_confirm_direct_message_target` with the exact observed

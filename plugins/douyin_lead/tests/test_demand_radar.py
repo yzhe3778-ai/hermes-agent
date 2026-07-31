@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from plugins.douyin_lead.domain.service import DouyinLeadService
+from plugins.douyin_lead.domain.service import DouyinLeadService, DouyinLeadServiceError
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import CollectionJobRepository, EvidenceRepository
 
@@ -195,3 +195,50 @@ def test_review_rebuilds_cluster_without_mutating_ai_insight(tmp_path: Path) -> 
 
     assert service.comment_insights.get(WORKSPACE_ID, insight.id).demand_type == "budget_inquiry"
     assert [topic["clusterKey"] for topic in radar["topics"]] == ["comparison"]
+
+
+def test_research_project_locks_sampling_scope(
+    tmp_path: Path,
+) -> None:
+    service = _service(tmp_path)
+    project = service.create_research_project(
+        WORKSPACE_ID,
+        payload={
+            "comments_per_work": 20,
+            "excluded_keywords": ["广告"],
+            "keywords": ["木门 装修"],
+            "name": "木门装修需求",
+            "source_kinds": ["keyword_search"],
+            "works_limit": 3,
+        },
+    )
+    empty_radar = service.get_demand_radar(
+        WORKSPACE_ID, research_project_id=project.id
+    )
+    assert empty_radar["comparisonKey"] == f"project:{project.id}"
+    assert empty_radar["researchProject"]["id"] == project.id
+    assert empty_radar["includedRuns"] == []
+    query = {
+        "comments_per_work": 20,
+        "excluded_keywords": ["广告"],
+        "keywords": ["木门 装修"],
+        "language": "zh-CN",
+        "poc": True,
+        "reply_tone": "helpful",
+        "research_mode": "collect_and_analyze",
+        "research_project_id": project.id,
+        "target_audience": "装修用户",
+        "works_limit": 3,
+    }
+    job = service.create_job(WORKSPACE_ID, kind="keyword_search", query=query)
+
+    assert job.query["research_project_id"] == project.id
+
+    mismatched = dict(query)
+    mismatched["keywords"] = ["室内门"]
+    try:
+        service.create_job(WORKSPACE_ID, kind="keyword_search", query=mismatched)
+    except DouyinLeadServiceError as exc:
+        assert exc.code == "INVALID_REQUEST"
+    else:  # pragma: no cover - protects the project-isolation invariant
+        raise AssertionError("project keyword mismatch should be rejected")

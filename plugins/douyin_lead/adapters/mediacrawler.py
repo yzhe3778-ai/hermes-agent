@@ -416,11 +416,6 @@ class MediaCrawlerAdapter:
                 "COLLECTOR_VERSION_MISMATCH",
                 "MediaCrawler checkout is missing the reviewed public comment identity patch",
             )
-        if spec.mode == "creator" and not verification.public_creator_metrics_supported:
-            raise MediaCrawlerAdapterError(
-                "COLLECTOR_VERSION_MISMATCH",
-                "MediaCrawler checkout is missing the reviewed public creator metrics patch",
-            )
         if self._active_run_id:
             active = self._runs[self._active_run_id]
             if active.state == "running":
@@ -545,6 +540,7 @@ class MediaCrawlerAdapter:
         run = self._run(external_run_id)
         if self.status(run.id).state != "completed":
             raise MediaCrawlerAdapterError("COLLECTOR_UNAVAILABLE", "MediaCrawler run is not complete")
+        self.logs(run.id, None)
         run_work_ids = (
             self._creator_work_ids(run)
             if run.spec.mode == "creator"
@@ -709,10 +705,10 @@ class MediaCrawlerAdapter:
 
     @staticmethod
     def _creator_work_ids(run: _MediaCrawlerRun) -> set[str]:
-        # Creator mode does not have a pre-known set of aweme IDs. Upstream
-        # emits them into the data files; we allow all files matching the
-        # creator_ prefix and rely on the works_limit cap in iter_records.
-        return set()
+        work_ids: set[str] = set()
+        for entry in run.cached_logs.values():
+            work_ids.update(re.findall(r"douyin aweme id:\s*(\d{5,})", entry.message))
+        return work_ids
 
     def _list_data_files(self) -> list[_DataFile]:
         payload = self._request_json(

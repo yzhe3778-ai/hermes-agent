@@ -345,7 +345,7 @@ def test_concurrent_dispatch_claim_has_one_winner(tmp_path: Path) -> None:
     assert sorted(results) == ["lost", "won"]
 
 
-def test_automatic_mode_stays_manual_until_ten_verified_approvals(
+def test_one_verified_manual_send_enables_automatic_mode(
     tmp_path: Path,
 ) -> None:
     database, service, qualified, first = _seed_approved_action(tmp_path)
@@ -354,26 +354,140 @@ def test_automatic_mode_stays_manual_until_ten_verified_approvals(
             "UPDATE direct_message_actions SET status = 'verified' WHERE id = ?",
             (first.id,),
         )
-    for day in range(2, 11):
-        action = service.prepare(
-            workspace_id="local-default",
-            lead_id=qualified.lead.id,
-            local_date=f"2026-07-{day:02d}",
-        )
-        approved = service.request_approval(
-            workspace_id="local-default",
-            action_id=action.id,
-            expires_in_seconds=300,
-        )
-        with database.transaction() as conn:
-            conn.execute(
-                "UPDATE direct_message_actions SET status = 'verified' WHERE id = ?",
-                (approved.id,),
-            )
-
     status = service.automation_status("local-default")
 
-    assert status["verifiedManualSends"] == 10
-    assert status["minimumVerifiedManualSends"] == 10
+    assert status["verifiedManualSends"] == 1
+    assert status["minimumVerifiedManualSends"] == 1
     assert status["eligibleForAutomatic"] is True
     assert status["mode"] == "manual"
+
+    automatic = service.update_automation_policy(
+        workspace_id="local-default", mode="automatic"
+    )
+
+    assert automatic["mode"] == "automatic"
+    assert automatic["enabledRuleIds"]
+
+
+def test_automatic_action_risk_opens_circuit_and_returns_to_manual(
+    tmp_path: Path,
+) -> None:
+    database, service, qualified, first = _seed_approved_action(tmp_path)
+    with database.transaction() as conn:
+        conn.execute(
+            "UPDATE direct_message_actions SET status = 'verified' WHERE id = ?",
+            (first.id,),
+        )
+    service.update_automation_policy(workspace_id="local-default", mode="automatic")
+
+    task = service.claim_next_automatic_task(workspace_id="local-default")
+
+    assert task["kind"] == "direct_message"
+    action = service.get("local-default", task["actionId"])
+    assert action.authorization_kind == "automatic"
+    service.confirm_target(
+        workspace_id="local-default",
+        action_id=action.id,
+        observed_profile_url=action.target_profile_url,
+        observed_douyin_id=action.target_douyin_id,
+        dispatch_owner="automatic-worker",
+    )
+    service.claim_dispatch(
+        workspace_id="local-default",
+        action_id=action.id,
+        dispatch_owner="automatic-worker",
+    )
+    result = service.submit_result(
+        workspace_id="local-default",
+        action_id=action.id,
+        status="unknown",
+        verification={"code": "READ_BACK_TIMEOUT", "read_back": False},
+        actor="automatic-worker",
+    )
+
+    assert result.status == "unknown"
+    status = service.automation_status("local-default")
+    assert status["mode"] == "manual"
+    assert status["circuitBreakerOpen"] is True
+    assert "READ_BACK_TIMEOUT" in (status["circuitBreakerReason"] or "")
+
+
+def test_switching_to_manual_stops_automatic_action_before_dispatch(
+    tmp_path: Path,
+) -> None:
+    database, service, _qualified, first = _seed_approved_action(tmp_path)
+    with database.transaction() as conn:
+        conn.execute(
+            "UPDATE direct_message_actions SET status = 'verified' WHERE id = ?",
+            (first.id,),
+        )
+    service.update_automation_policy(workspace_id="local-default", mode="automatic")
+    task = service.claim_next_automatic_task(workspace_id="local-default")
+    action = service.get("local-default", task["actionId"])
+    service.confirm_target(
+        workspace_id="local-default",
+        action_id=action.id,
+        observed_profile_url=action.target_profile_url,
+        observed_douyin_id=action.target_douyin_id,
+        dispatch_owner="automatic-worker",
+    )
+    service.update_automation_policy(workspace_id="local-default", mode="manual")
+
+    with pytest.raises(DirectMessageActionError) as error:
+        service.claim_dispatch(
+            workspace_id="local-default",
+            action_id=action.id,
+            dispatch_owner="automatic-worker",
+        )
+
+    assert error.value.code == "AUTOMATION_DISABLED"
+
+
+def test_automatic_dispatch_stops_at_daily_cap(tmp_path: Path) -> None:
+    database, service, _qualified, first = _seed_approved_action(tmp_path)
+    with database.transaction() as conn:
+        conn.execute(
+            "UPDATE direct_message_actions SET status = 'verified' WHERE id = ?",
+            (first.id,),
+        )
+    service.update_automation_policy(workspace_id="local-default", mode="automatic")
+    task = service.claim_next_automatic_task(workspace_id="local-default")
+    action = service.get("local-default", task["actionId"])
+    service.confirm_target(
+        workspace_id="local-default",
+        action_id=action.id,
+        observed_profile_url=action.target_profile_url,
+        observed_douyin_id=action.target_douyin_id,
+        dispatch_owner="automatic-worker",
+    )
+
+    with database.transaction() as conn:
+        for index in range(10):
+            conn.execute(
+                """
+                INSERT INTO direct_message_actions(
+                    id, workspace_id, lead_id, lookup_id, draft_id,
+                    message_rule_id, message_rule_version, local_date,
+                    idempotency_key, target_profile_url, target_douyin_id,
+                    target_nickname, target_fingerprint, message_sha256,
+                    authorization_kind, status, dispatched_at, created_at, updated_at
+                )
+                SELECT
+                    ?, workspace_id, lead_id, lookup_id, draft_id,
+                    message_rule_id, message_rule_version, local_date,
+                    ?, target_profile_url, target_douyin_id,
+                    target_nickname, target_fingerprint, message_sha256,
+                    'automatic', 'dispatched', created_at, created_at, updated_at
+                FROM direct_message_actions WHERE id = ?
+                """,
+                (f"cap_{index}", f"cap_key_{index}", action.id),
+            )
+
+    with pytest.raises(DirectMessageActionError) as error:
+        service.claim_dispatch(
+            workspace_id="local-default",
+            action_id=action.id,
+            dispatch_owner="automatic-worker",
+        )
+
+    assert error.value.code == "AUTOMATION_DAILY_CAP_REACHED"

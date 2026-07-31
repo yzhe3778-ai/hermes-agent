@@ -10,6 +10,7 @@ from plugins.douyin_lead.adapters.collector import (
     RawContentItem,
     RawCreator,
 )
+from plugins.douyin_lead.adapters.tikhub import TikHubBenchmarkData
 from plugins.douyin_lead.domain.service import DouyinLeadService
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 
@@ -122,3 +123,63 @@ def test_creator_records_flow_through_service_snapshot_with_honest_completeness(
     else:
         assert snapshot["followerCount"] is None
         assert snapshot["coverage"]["missingFieldCount"] == 4
+
+
+def test_tikhub_benchmark_persists_play_count_download_and_strategy_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class _TikHub:
+        configured = True
+
+        def collect(self, creator_id: str) -> TikHubBenchmarkData:
+            assert creator_id == "MS4wLjABAAAA_tikhub"
+            return TikHubBenchmarkData(
+                account={
+                    "displayName": "公开账号",
+                    "followerCount": 120,
+                    "followingCount": 10,
+                    "totalFavorited": 300,
+                    "awemeCount": 2,
+                },
+                works=[
+                    {
+                        "platformItemId": "work-1", "title": "普通选题", "url": "https://www.douyin.com/video/work-1",
+                        "publishedAt": "2026-07-30T00:00:00+00:00", "diggCount": 10, "commentCount": 2,
+                        "shareCount": 1, "collectCount": 1, "playCount": 100, "downloadUrl": None,
+                    },
+                    {
+                        "platformItemId": "work-2", "title": "爆款选题", "url": "https://www.douyin.com/video/work-2",
+                        "publishedAt": "2026-07-31T00:00:00+00:00", "diggCount": 100, "commentCount": 20,
+                        "shareCount": 10, "collectCount": 9, "playCount": 1000, "downloadUrl": "https://download.example/work-2",
+                    },
+                ],
+                comments=[{"platformItemId": "work-2", "text": "想看更多", "authorLabel": "用户", "publishedAt": "2026-07-31T00:00:00+00:00"}],
+                viral_work_ids=frozenset({"work-2"}),
+            )
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
+    monkeypatch.setattr("plugins.douyin_lead.domain.service.TikHubDouyinClient", _TikHub)
+    service = DouyinLeadService(database=DouyinLeadDatabase(tmp_path / "benchmark.db"))
+    account = service.create_benchmark_account(
+        "local-default", profile_url="https://www.douyin.com/user/MS4wLjABAAAA_tikhub"
+    )
+
+    detail = service.start_benchmark_research("local-default", account["id"])
+
+    assert detail["latestSnapshot"]["source"] == "tikhub"
+    assert detail["latestSnapshot"]["coverage"]["provider"] == "tikhub"
+    assert detail["latestSnapshot"]["coverage"]["viralWorksCollected"] == 1
+    viral = next(item for item in detail["items"] if item["platformItemId"] == "work-2")
+    assert viral["playCount"] == 1000
+    assert viral["isViral"] is True
+    assert viral["downloadUrl"] == "https://download.example/work-2"
+    assert detail["summaryDraft"]["kind"] == "benchmark_strategy_analysis"
+    assert detail["comments"] == [
+        {
+            "platformItemId": "work-2",
+            "text": "想看更多",
+            "authorLabel": "用户",
+            "publishedAt": "2026-07-31T00:00:00+00:00",
+        }
+    ]

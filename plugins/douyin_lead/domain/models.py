@@ -196,6 +196,7 @@ class DirectMessageActionRecord:
     target_nickname: str
     target_fingerprint: str
     message_sha256: str
+    authorization_kind: str
     status: str
     approval_id: str | None
     approval_expires_at: str | None
@@ -357,6 +358,7 @@ class BenchmarkAccountRecord:
     last_error_message: str | None
     created_at: str
     updated_at: str
+    archived_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -397,6 +399,13 @@ class BenchmarkItemSnapshotRecord:
     comment_count: int | None
     share_count: int | None
     collect_count: int | None
+    play_count: int | None
+    cover_url: str | None
+    download_url: str | None
+    is_viral: bool
+    viral_reason: str | None
+    source: str | None
+    data_as_of: str | None
     published_at: str | None
     raw_ref: str | None
     created_at: str
@@ -425,3 +434,35 @@ class DemandClusterMemberRecord:
     comment_insight_id: str
     member_weight: float
     created_at: str
+
+
+@dataclass(frozen=True)
+class ResearchProjectRecord:
+    id: str
+    workspace_id: str
+    name: str
+    industry: str
+    target_audience: str
+    keywords: list[str]
+    excluded_keywords: list[str]
+    source_kinds: list[str]
+    works_limit: int
+    comments_per_work: int
+    created_at: str
+    updated_at: str
+    archived_at: str | None = None
+
+
+@dataclass(frozen=True)
+class DemandAiBriefRecord:
+    id: str
+    workspace_id: str
+    analysis_run_id: str
+    status: str
+    model_ref: str | None
+    prompt_version: str
+    payload: dict[str, Any]
+    error_message: str | None
+    stale: bool
+    created_at: str
+    updated_at: str

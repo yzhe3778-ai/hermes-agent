@@ -12,7 +12,8 @@ from plugins.douyin_lead.domain.benchmarks import (
     canonical_public_douyin_profile_url,
     collector_supports_public_creator_research,
 )
-from plugins.douyin_lead.domain.service import DouyinLeadService
+from plugins.douyin_lead.domain.models import BenchmarkAccountRecord
+from plugins.douyin_lead.domain.service import DouyinLeadService, _creator_collection_id
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 
 
@@ -56,6 +57,50 @@ def test_collector_capability_defaults_to_supported_with_creator_mode() -> None:
     )
     assert supported_off is False
     assert code_off == "BENCHMARK_UNSUPPORTED"
+
+
+def test_shortlink_creator_collection_id_resolves_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Response:
+        headers = {
+            "location": (
+                "https://www.iesdouyin.com/share/user/MS4wLjABAAAA_resolved?"
+                "sec_uid=MS4wLjABAAAA_resolved"
+            )
+        }
+        url = "https://v.douyin.com/E_short/"
+
+    class _Client:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args) -> None:
+            pass
+
+        def get(self, url: str) -> _Response:
+            assert url == "https://v.douyin.com/E_short"
+            return _Response()
+
+    monkeypatch.setattr("plugins.douyin_lead.domain.service.httpx.Client", _Client)
+    account = BenchmarkAccountRecord(
+        id="benchmark-1",
+        workspace_id="local-default",
+        platform="douyin",
+        platform_account_id="E_short",
+        profile_url="https://v.douyin.com/E_short",
+        display_name=None,
+        research_status="ready",
+        last_error_code=None,
+        last_error_message=None,
+        created_at="2026-07-30T00:00:00+00:00",
+        updated_at="2026-07-30T00:00:00+00:00",
+    )
+
+    assert _creator_collection_id(account) == "MS4wLjABAAAA_resolved"
 
 
 def test_benchmark_api_saves_account_and_honestly_marks_unsupported_research(
@@ -120,6 +165,37 @@ def test_benchmark_api_saves_account_and_honestly_marks_unsupported_research(
     assert fetched.status_code == 200
     assert fetched.json()["account"]["id"] == account["id"]
     assert fetched.json()["latestSnapshot"]["errorCode"] == "BENCHMARK_UNSUPPORTED"
+
+
+def test_benchmark_api_archives_restores_and_deletes_accounts(client: TestClient) -> None:
+    created = client.post(
+        "/api/plugins/douyin-lead/benchmark-accounts",
+        json={"profileUrl": "https://www.douyin.com/user/MS4wLjABAAAA_archive"},
+    )
+    assert created.status_code == 201
+    account_id = created.json()["id"]
+
+    archived = client.post(
+        f"/api/plugins/douyin-lead/benchmark-accounts/{account_id}/archive?archived=true"
+    )
+    assert archived.status_code == 200
+    assert archived.json()["archivedAt"] is not None
+    assert client.get("/api/plugins/douyin-lead/benchmark-accounts").json()["items"] == []
+
+    included = client.get(
+        "/api/plugins/douyin-lead/benchmark-accounts?includeArchived=true"
+    )
+    assert [item["id"] for item in included.json()["items"]] == [account_id]
+
+    restored = client.post(
+        f"/api/plugins/douyin-lead/benchmark-accounts/{account_id}/archive?archived=false"
+    )
+    assert restored.status_code == 200
+    assert restored.json()["archivedAt"] is None
+
+    deleted = client.delete(f"/api/plugins/douyin-lead/benchmark-accounts/{account_id}")
+    assert deleted.status_code == 204
+    assert client.get(f"/api/plugins/douyin-lead/benchmark-accounts/{account_id}").status_code == 404
 
 
 def test_missing_metrics_stay_null_in_snapshot_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -9,6 +9,7 @@ import type {
   CreateBenchmarkAccountInput,
   CreateReportExportInput,
   CreateReportPreviewInput,
+  CreateResearchProjectInput,
   CollectionJobResultByKind,
   CollectionJobResultKind,
   CollectorLoginResult,
@@ -22,10 +23,12 @@ import type {
   CursorPagination,
   DouyinLeadConfig,
   DemandRadar,
+  DemandAiBrief,
   DouyinLeadHealth,
   DirectMessageAction,
   DirectMessageActionResult,
   DirectMessageAutomationPolicy,
+  DirectMessageAutomationTask,
   DirectMessageBatchResult,
   EnqueueProfileLookupInput,
   GenerateDraftInput,
@@ -45,6 +48,7 @@ import type {
   LiveSession,
   MessageRule,
   MessageRuleInput,
+  ResearchProject,
   PrepareCommentDirectMessageInput,
   PrepareCommentDirectMessageBatchInput,
   ProfileLookup,
@@ -57,6 +61,7 @@ import type {
   RequestReplyApprovalInput,
   ReviseDraftInput,
   UpdateDouyinLeadConfigInput,
+  UpdateDirectMessageAutomationPolicyInput,
 } from "./types";
 
 export interface DouyinLeadClient {
@@ -64,17 +69,22 @@ export interface DouyinLeadClient {
   createBenchmarkAccount(
     input: CreateBenchmarkAccountInput,
   ): Promise<BenchmarkAccount>;
+  deleteBenchmarkAccount(accountId: string): Promise<void>;
   getBenchmarkAccount(accountId: string): Promise<BenchmarkAccountDetail>;
   listBenchmarkAccounts(input?: {
+    includeArchived?: boolean;
     limit?: number;
   }): Promise<CursorPage<BenchmarkAccount>>;
+  setBenchmarkAccountArchived(accountId: string, archived: boolean): Promise<BenchmarkAccount>;
   startBenchmarkResearch(accountId: string): Promise<BenchmarkAccountDetail>;
   batchReviewCommentInsights(
     input: BatchInsightReviewInput,
   ): Promise<CommentInsightDetail[]>;
   createAnalysisRun(input: CreateAnalysisRunInput): Promise<AnalysisRun>;
+  createResearchProject(input: CreateResearchProjectInput): Promise<ResearchProject>;
   getCommentInsight(insightId: string): Promise<CommentInsightDetail>;
   getDemandRadar(input?: GetDemandRadarInput): Promise<DemandRadar>;
+  regenerateDemandBrief(analysisRunId: string): Promise<DemandAiBrief>;
   listAnalysisRuns(
     input?: ListAnalysisRunsInput,
   ): Promise<CursorPage<AnalysisRun>>;
@@ -96,6 +106,7 @@ export interface DouyinLeadClient {
     input: MessageRuleInput,
   ): Promise<MessageRule>;
   listMessageRules(): Promise<CursorPage<MessageRule>>;
+  listResearchProjects(input?: { includeArchived?: boolean }): Promise<CursorPage<ResearchProject>>;
   listLiveLeads(input?: { limit?: number }): Promise<CursorPage<LiveLead>>;
   getLiveLead(leadId: string): Promise<LiveLead>;
   retryProfileLookup(lookupId: string): Promise<ProfileLookup>;
@@ -118,6 +129,13 @@ export interface DouyinLeadClient {
     limit?: number;
   }): Promise<CursorPage<DirectMessageAction>>;
   getDirectMessageAutomationPolicy(): Promise<DirectMessageAutomationPolicy>;
+  updateDirectMessageAutomationPolicy(
+    input: UpdateDirectMessageAutomationPolicyInput,
+  ): Promise<DirectMessageAutomationPolicy>;
+  claimNextDirectMessageAutomationTask(): Promise<DirectMessageAutomationTask>;
+  tripDirectMessageAutomationCircuit(input: {
+    reason: string;
+  }): Promise<DirectMessageAutomationPolicy>;
   enqueueLeadProfileLookup(leadId: string): Promise<ProfileLookup>;
   enqueueProfileLookup(
     input: EnqueueProfileLookupInput,

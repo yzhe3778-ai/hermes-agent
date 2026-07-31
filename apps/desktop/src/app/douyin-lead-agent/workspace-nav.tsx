@@ -13,7 +13,6 @@ export const DOUYIN_WORKSPACE_PAGES: ReadonlyArray<{
   { id: 'comments', label: '评论洞察' },
   { id: 'benchmarks', label: '对标账号' },
   { id: 'radar', label: '需求雷达' },
-  { id: 'replies', label: '回复审核' },
   { id: 'reports', label: '报告导出' },
   { id: 'lead-gen', label: '获客流程' }
 ]

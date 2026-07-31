@@ -15,10 +15,7 @@ from plugins.douyin_lead.domain.live_lead_drafts import (
     LiveLeadDraftError,
     LiveLeadDraftService,
 )
-from plugins.douyin_lead.domain.models import (
-    DirectMessageActionRecord,
-    MessageRuleRecord,
-)
+from plugins.douyin_lead.domain.models import DirectMessageActionRecord, MessageRuleRecord
 from plugins.douyin_lead.domain.state_machine import InvalidStateTransition
 from plugins.douyin_lead.storage.database import DouyinLeadDatabase
 from plugins.douyin_lead.storage.repositories import (
@@ -39,6 +36,7 @@ _RESULT_STATUSES = frozenset(
 )
 _COMMENT_DM_RULE_NAME = "任务中心目标用户指定私信"
 _COMMENT_DM_RULE_TEMPLATE = "由任务中心操作员逐条指定并确认"
+_AUTOMATION_RISK_STATUSES = frozenset({"blocked", "unknown", "verification_failed"})
 
 
 class DirectMessageActionError(RuntimeError):
@@ -104,7 +102,7 @@ class DirectMessageActionService:
         self.drafts = LiveLeadDraftService(database)
 
     def automation_status(self, workspace_id: str) -> dict[str, Any]:
-        """Return the locked phase-B readiness without enabling automation."""
+        """Return the persisted mode and bounded automatic-work queue state."""
         self.database.initialize()
         policy = self.automation.get_or_create(workspace_id)
         with self.database.connection() as conn:
@@ -113,12 +111,14 @@ class DirectMessageActionService:
                     """
                     SELECT COUNT(*) FROM direct_message_actions
                     WHERE workspace_id = ? AND status = 'verified'
-                      AND approval_id IS NOT NULL
+                      AND authorization_kind = 'manual'
                     """,
                     (workspace_id,),
                 ).fetchone()[0]
             )
-        minimum = 10
+        day = _now().astimezone(_SHANGHAI).date().isoformat()
+        daily_sent = self.actions.count_dispatched_for_date(workspace_id, day)
+        minimum = 1
         eligible = (
             verified_manual_count >= minimum
             and not policy.circuit_breaker_open
@@ -127,6 +127,8 @@ class DirectMessageActionService:
             "circuitBreakerOpen": policy.circuit_breaker_open,
             "circuitBreakerReason": policy.circuit_breaker_reason,
             "dailyCap": policy.daily_cap,
+            "dailySent": daily_sent,
+            "remainingDailyCap": max(0, policy.daily_cap - daily_sent),
             "eligibleForAutomatic": eligible,
             "enabledRuleIds": policy.enabled_rule_ids,
             "minimumVerifiedManualSends": minimum,
@@ -134,6 +136,165 @@ class DirectMessageActionService:
             "updatedAt": policy.updated_at,
             "verifiedManualSends": verified_manual_count,
         }
+
+    def update_automation_policy(
+        self, *, workspace_id: str, mode: str
+    ) -> dict[str, Any]:
+        if mode not in {"manual", "automatic"}:
+            raise DirectMessageActionError(
+                "INVALID_REQUEST", "私信模式无效。", status=422
+            )
+        current = self.automation_status(workspace_id)
+        if mode == "automatic" and not current["eligibleForAutomatic"]:
+            raise DirectMessageActionError(
+                "AUTOMATION_NOT_ELIGIBLE",
+                "需要至少一条人工发送并回读验证成功的记录后才能开启全自动。",
+                status=409,
+            )
+        enabled_rule_ids = [
+            rule.id for rule in self.rules.list(workspace_id) if rule.enabled
+        ]
+        if mode == "automatic" and not enabled_rule_ids:
+            raise DirectMessageActionError(
+                "AUTOMATION_NO_ENABLED_RULES",
+                "请先启用至少一条直播消息规则。",
+                status=409,
+            )
+        policy = self.automation.update(
+            workspace_id=workspace_id,
+            mode=mode,
+            enabled_rule_ids=enabled_rule_ids if mode == "automatic" else [],
+            circuit_breaker_open=False,
+            circuit_breaker_reason=None,
+            explicitly_enabled_at=_iso(_now()) if mode == "automatic" else None,
+        )
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor="current-user",
+            action="direct_message_automation.mode_changed",
+            target=workspace_id,
+            result=policy.mode,
+            payload={"enabled_rule_ids": policy.enabled_rule_ids},
+        )
+        return self.automation_status(workspace_id)
+
+    def trip_automation_circuit(
+        self, *, workspace_id: str, reason: str, actor: str
+    ) -> dict[str, Any]:
+        policy = self.automation.get_or_create(workspace_id)
+        if policy.circuit_breaker_open and policy.mode == "manual":
+            return self.automation_status(workspace_id)
+        updated = self.automation.update(
+            workspace_id=workspace_id,
+            mode="manual",
+            enabled_rule_ids=policy.enabled_rule_ids,
+            circuit_breaker_open=True,
+            circuit_breaker_reason=reason[:500],
+            explicitly_enabled_at=policy.explicitly_enabled_at,
+        )
+        self.audit.append(
+            workspace_id=workspace_id,
+            actor=actor,
+            action="direct_message_automation.circuit_opened",
+            target=workspace_id,
+            result="manual",
+            payload={"reason": updated.circuit_breaker_reason},
+        )
+        return self.automation_status(workspace_id)
+
+    def claim_next_automatic_task(self, *, workspace_id: str) -> dict[str, Any]:
+        """Return one immutable lookup or DM action for the isolated executor.
+
+        This never searches by nickname.  A lookup is returned only when the
+        monitor captured a public profile URL; direct-message actions are
+        created only after the stored lookup is verified.
+        """
+        status = self.automation_status(workspace_id)
+        if status["mode"] != "automatic" or status["circuitBreakerOpen"]:
+            return {"kind": "idle", "reason": "manual_or_circuit_open"}
+        if not status["enabledRuleIds"]:
+            return {"kind": "idle", "reason": "no_enabled_rules"}
+
+        lookup = self._next_automatic_lookup(workspace_id, status["enabledRuleIds"])
+        if lookup is not None:
+            return {"kind": "profile_lookup", "lookupId": lookup.id}
+        if status["remainingDailyCap"] <= 0:
+            return {"kind": "idle", "reason": "daily_cap_reached"}
+
+        lead_id = self._next_automatic_lead(workspace_id, status["enabledRuleIds"])
+        if lead_id is None:
+            return {"kind": "idle", "reason": "queue_empty"}
+        action = self.prepare(workspace_id=workspace_id, lead_id=lead_id)
+        if action.status == "pending_approval":
+            action = self.request_approval(
+                workspace_id=workspace_id,
+                action_id=action.id,
+                expires_in_seconds=900,
+                actor="automation",
+            )
+            action = self.actions.mark_automatic_authorization(
+                workspace_id=workspace_id, action_id=action.id
+            )
+            self.audit.append(
+                workspace_id=workspace_id,
+                actor="automation",
+                action="direct_message_automation.action_authorized",
+                target=action.id,
+                result="approved",
+                payload={"lead_id": action.lead_id, "rule_id": action.message_rule_id},
+            )
+        if action.authorization_kind != "automatic" or action.status != "approved":
+            return {"kind": "idle", "reason": "existing_action"}
+        return {"kind": "direct_message", "actionId": action.id}
+
+    def _next_automatic_lookup(
+        self, workspace_id: str, enabled_rule_ids: list[str]
+    ):
+        placeholders = ",".join("?" for _ in enabled_rule_ids)
+        with self.database.connection() as conn:
+            row = conn.execute(
+                f"""
+                SELECT lookup.* FROM native_profile_lookups AS lookup
+                JOIN leads AS lead ON lead.id = lookup.lead_id
+                JOIN lead_rule_matches AS matched ON matched.lead_id = lead.id
+                JOIN message_rules AS rule ON rule.id = matched.message_rule_id
+                WHERE lookup.workspace_id = ? AND lookup.status = 'queued'
+                  AND lookup.profile_url IS NOT NULL
+                  AND lead.source_kind = 'live_event' AND lead.status = 'qualified'
+                  AND rule.enabled = 1 AND matched.message_rule_id IN ({placeholders})
+                ORDER BY lookup.created_at, lookup.id
+                LIMIT 1
+                """,
+                (workspace_id, *enabled_rule_ids),
+            ).fetchone()
+        return self.lookups.get(workspace_id, row["id"]) if row is not None else None
+
+    def _next_automatic_lead(
+        self, workspace_id: str, enabled_rule_ids: list[str]
+    ) -> str | None:
+        day = _now().astimezone(_SHANGHAI).date().isoformat()
+        placeholders = ",".join("?" for _ in enabled_rule_ids)
+        with self.database.connection() as conn:
+            row = conn.execute(
+                f"""
+                SELECT lead.id FROM leads AS lead
+                JOIN native_profile_lookups AS lookup ON lookup.lead_id = lead.id
+                JOIN lead_rule_matches AS matched ON matched.lead_id = lead.id
+                JOIN message_rules AS rule ON rule.id = matched.message_rule_id
+                LEFT JOIN direct_message_actions AS action
+                  ON action.workspace_id = lead.workspace_id
+                 AND action.lead_id = lead.id AND action.local_date = ?
+                WHERE lead.workspace_id = ? AND lead.source_kind = 'live_event'
+                  AND lead.status = 'qualified' AND lookup.status = 'verified'
+                  AND lookup.profile_url IS NOT NULL AND lookup.douyin_id IS NOT NULL
+                  AND rule.enabled = 1 AND matched.message_rule_id IN ({placeholders})
+                  AND action.id IS NULL
+                ORDER BY lead.created_at, lead.id
+                LIMIT 1
+                """,
+                (day, workspace_id, *enabled_rule_ids),
+            ).fetchone()
+        return str(row["id"]) if row is not None else None
 
     def prepare(
         self,
@@ -533,6 +694,8 @@ class DirectMessageActionService:
                 "当前私信动作不能获取发送许可。",
                 status=409,
             )
+        if action.authorization_kind == "automatic":
+            self._require_automatic_dispatch_allowed(workspace_id, action)
         if draft.status != "approved" or draft.text_sha256 != action.message_sha256:
             raise DirectMessageActionError(
                 "DRAFT_CHANGED", "已批准草稿已变化，禁止发送。", status=409
@@ -582,13 +745,24 @@ class DirectMessageActionService:
             and isinstance(value, (bool, str))
         }
         try:
-            return self.actions.finalize(
+            finalized = self.actions.finalize(
                 workspace_id=workspace_id,
                 action_id=action_id,
                 status=status,
                 verification=safe_verification,
                 actor=actor,
             )
+            if (
+                finalized.authorization_kind == "automatic"
+                and status in _AUTOMATION_RISK_STATUSES
+            ):
+                reason = str(safe_verification.get("code") or status)
+                self.trip_automation_circuit(
+                    workspace_id=workspace_id,
+                    reason=f"自动私信动作 {action_id} 触发风险：{reason}",
+                    actor=actor,
+                )
+            return finalized
         except KeyError as exc:
             raise DirectMessageActionError(
                 "NOT_FOUND", "私信动作不存在。", status=404
@@ -617,6 +791,7 @@ class DirectMessageActionService:
         payload: dict[str, Any] = {
             "approvalExpiresAt": action.approval_expires_at,
             "approvalId": action.approval_id,
+            "authorizationKind": action.authorization_kind,
             "createdAt": action.created_at,
             "dispatchedAt": action.dispatched_at,
             "draftId": action.draft_id,
@@ -665,5 +840,39 @@ class DirectMessageActionService:
             raise DirectMessageActionError(
                 "TARGET_CHANGED",
                 "公开主页或抖音号已变化，请重新核对目标。",
+                status=409,
+            )
+
+    def _require_automatic_dispatch_allowed(
+        self, workspace_id: str, action: DirectMessageActionRecord
+    ) -> None:
+        policy = self.automation.get_or_create(workspace_id)
+        if (
+            policy.mode != "automatic"
+            or policy.circuit_breaker_open
+            or action.message_rule_id not in policy.enabled_rule_ids
+        ):
+            raise DirectMessageActionError(
+                "AUTOMATION_DISABLED",
+                "自动模式已停止，当前动作必须回到人工审核。",
+                status=409,
+            )
+        try:
+            rule = self.rules.get(workspace_id, action.message_rule_id)
+        except KeyError as exc:
+            raise DirectMessageActionError(
+                "AUTOMATION_DISABLED", "绑定的消息规则已不存在。", status=409
+            ) from exc
+        if not rule.enabled:
+            raise DirectMessageActionError(
+                "AUTOMATION_DISABLED", "绑定的消息规则已停用。", status=409
+            )
+        dispatched = self.actions.count_dispatched_for_date(
+            workspace_id, action.local_date
+        )
+        if dispatched >= policy.daily_cap:
+            raise DirectMessageActionError(
+                "AUTOMATION_DAILY_CAP_REACHED",
+                "今日自动私信额度已用尽。",
                 status=409,
             )

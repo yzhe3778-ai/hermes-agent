@@ -89,7 +89,12 @@ export function DouyinLeadAgentView({
       ) : activeView === 'reports' ? (
         <ReportExportPage client={client} />
       ) : activeView === 'lead-gen' ? (
-        <LeadGenFlow client={client} cwd={cwd} onLaunchAgent={onLaunchAgent} />
+        <LeadGenFlow
+          client={client}
+          cwd={cwd}
+          onLaunchAgent={onLaunchAgent}
+          onOpenCommentHandoff={() => setActiveView('replies')}
+        />
       ) : null}
     </section>
   )

@@ -1,4 +1,4 @@
-import type { CreateCollectionJobInput, DouyinLeadConfig, ResearchMode } from '@hermes/shared'
+import type { CreateCollectionJobInput, DouyinLeadConfig, ResearchMode, ResearchProject } from '@hermes/shared'
 import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -11,6 +11,7 @@ interface TaskBuilderProps {
   config: DouyinLeadConfig
   onCreate: (input: CreateCollectionJobInput) => Promise<unknown> | unknown
   pending: boolean
+  researchProject?: ResearchProject | null
 }
 
 type CollectionMode = 'keyword_search' | 'video_comments'
@@ -78,7 +79,7 @@ function isDouyinVideoUrl(value: string): boolean {
   }
 }
 
-export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
+export function TaskBuilder({ config, onCreate, pending, researchProject = null }: TaskBuilderProps) {
   const poc = !config.commercialUseAuthorized
   const maxWorks = poc ? config.pocLimits.works : 100
   const maxComments = poc ? config.pocLimits.commentsPerWork : 1_000
@@ -98,6 +99,16 @@ export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
     setWorksLimit(current => String(boundedNumber(current, maxWorks)))
     setCommentsPerWork(current => String(boundedNumber(current, maxComments)))
   }, [maxComments, maxWorks])
+
+  useEffect(() => {
+    if (!researchProject) return
+    setMode('keyword_search')
+    setKeywordsText(researchProject.keywords.join('\n'))
+    setExcludedText(researchProject.excludedKeywords.join('\n'))
+    setWorksLimit(String(researchProject.worksLimit))
+    setCommentsPerWork(String(researchProject.commentsPerWork))
+    setTargetAudience(researchProject.targetAudience)
+  }, [researchProject])
 
   const limitNote = (() => {
     if (mode === 'video_comments') {
@@ -132,6 +143,7 @@ export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
             poc,
             replyTone,
             researchMode,
+            researchProjectId: researchProject?.id,
             targetAudience: targetAudience.trim().replace(/\s+/g, ' '),
             videoUrl: normalizedVideoUrl,
             worksLimit: 1
@@ -177,6 +189,7 @@ export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
           poc,
           replyTone,
           researchMode,
+          researchProjectId: researchProject?.id,
           targetAudience: targetAudience.trim().replace(/\s+/g, ' '),
           worksLimit: boundedNumber(worksLimit, maxWorks)
         }
@@ -202,6 +215,7 @@ export function TaskBuilder({ config, onCreate, pending }: TaskBuilderProps) {
       </div>
 
       <div className="mt-4 grid gap-2">
+        {researchProject ? <p className="text-xs text-primary">当前研究项目：{researchProject.name}。关键词与采样口径已锁定。</p> : null}
         <p className="text-xs font-medium text-(--ui-text-secondary)">研究模式</p>
         <div
           aria-label="研究模式"

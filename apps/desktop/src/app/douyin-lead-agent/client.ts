@@ -18,12 +18,15 @@ import {
   type CreateLiveSessionInput,
   type CreateReportExportInput,
   type CreateReportPreviewInput,
+  type CreateResearchProjectInput,
   type CursorPage,
   type CursorPagination,
   type DemandRadar,
+  type DemandAiBrief,
   type DirectMessageAction,
   type DirectMessageActionResult,
   type DirectMessageAutomationPolicy,
+  type DirectMessageAutomationTask,
   type DirectMessageBatchResult,
   DouyinLeadApiError,
   type DouyinLeadClient,
@@ -48,6 +51,7 @@ import {
   type LiveSession,
   type MessageRule,
   type MessageRuleInput,
+  type ResearchProject,
   type PrepareCommentDirectMessageInput,
   type PrepareCommentDirectMessageBatchInput,
   type ProfileLookup,
@@ -59,6 +63,7 @@ import {
   type ReportPreview,
   type RequestReplyApprovalInput,
   type ReviseDraftInput,
+  type UpdateDirectMessageAutomationPolicyInput,
   type UpdateDouyinLeadConfigInput
 } from '@hermes/shared'
 
@@ -296,8 +301,8 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
     return this.request('/report-previews', 'POST', input)
   }
 
-  listBenchmarkAccounts(input: { limit?: number } = {}): Promise<CursorPage<BenchmarkAccount>> {
-    return this.request(withQuery('/benchmark-accounts', { limit: input.limit }))
+  listBenchmarkAccounts(input: { includeArchived?: boolean; limit?: number } = {}): Promise<CursorPage<BenchmarkAccount>> {
+    return this.request(withQuery('/benchmark-accounts', { includeArchived: input.includeArchived, limit: input.limit }))
   }
 
   createBenchmarkAccount(input: CreateBenchmarkAccountInput): Promise<BenchmarkAccount> {
@@ -310,6 +315,14 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
 
   startBenchmarkResearch(accountId: string): Promise<BenchmarkAccountDetail> {
     return this.request(`/benchmark-accounts/${resourceId(accountId)}/runs`, 'POST')
+  }
+
+  setBenchmarkAccountArchived(accountId: string, archived: boolean): Promise<BenchmarkAccount> {
+    return this.request(withQuery(`/benchmark-accounts/${resourceId(accountId)}/archive`, { archived }), 'POST')
+  }
+
+  async deleteBenchmarkAccount(accountId: string): Promise<void> {
+    await this.request(`/benchmark-accounts/${resourceId(accountId)}`, 'DELETE')
   }
 
   createReportExport(input: CreateReportExportInput): Promise<ReportExport> {
@@ -364,9 +377,22 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
       withQuery('/demand-radar', {
         comparisonKey: input.comparisonKey,
         includePartial: input.includePartial,
-        limit: input.limit
+        limit: input.limit,
+        researchProjectId: input.researchProjectId
       })
     )
+  }
+
+  createResearchProject(input: CreateResearchProjectInput): Promise<ResearchProject> {
+    return this.request('/research-projects', 'POST', input)
+  }
+
+  listResearchProjects(input: { includeArchived?: boolean } = {}): Promise<CursorPage<ResearchProject>> {
+    return this.request(withQuery('/research-projects', { includeArchived: input.includeArchived }))
+  }
+
+  regenerateDemandBrief(analysisRunId: string): Promise<DemandAiBrief> {
+    return this.request(`/demand-radar/briefs/${resourceId(analysisRunId)}`, 'POST')
   }
 
   reviewCommentInsight(insightId: string, input: InsightReviewInput): Promise<CommentInsightDetail> {
@@ -494,6 +520,20 @@ export class DesktopDouyinLeadClient implements DouyinLeadClient {
 
   getDirectMessageAutomationPolicy(): Promise<DirectMessageAutomationPolicy> {
     return this.request('/direct-message-automation-policy')
+  }
+
+  updateDirectMessageAutomationPolicy(
+    input: UpdateDirectMessageAutomationPolicyInput
+  ): Promise<DirectMessageAutomationPolicy> {
+    return this.request('/direct-message-automation-policy', 'PATCH', input)
+  }
+
+  claimNextDirectMessageAutomationTask(): Promise<DirectMessageAutomationTask> {
+    return this.request('/direct-message-automation-policy/next-task', 'POST')
+  }
+
+  tripDirectMessageAutomationCircuit(input: { reason: string }): Promise<DirectMessageAutomationPolicy> {
+    return this.request('/direct-message-automation-policy/circuit-break', 'POST', input)
   }
 
   enqueueProfileLookup(input: EnqueueProfileLookupInput): Promise<ProfileLookup> {

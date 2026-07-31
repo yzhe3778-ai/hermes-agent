@@ -1,12 +1,14 @@
 import type { DirectMessageAction, DouyinLeadClient, LiveLead, MessageRuleInput } from '@hermes/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { cn } from '@/lib/utils'
 
 import { DmSender } from './dm-sender'
+import { AutomationPolicyPanel } from './automation-policy-panel'
 import { KnowledgeBase } from './knowledge-base'
 import { LeadIdList } from './lead-id-list'
 import { LiveRoomMonitor } from './live-room-monitor'
@@ -14,6 +16,7 @@ import { LiveRoomMonitor } from './live-room-monitor'
 export type LeadGenFlowClient = Pick<
   DouyinLeadClient,
   | 'approveDirectMessageAction'
+  | 'claimNextDirectMessageAutomationTask'
   | 'createLiveSession'
   | 'createMessageRule'
   | 'ensureLiveLeadDraft'
@@ -26,6 +29,8 @@ export type LeadGenFlowClient = Pick<
   | 'retryProfileLookup'
   | 'reviseDraft'
   | 'stopLiveSession'
+  | 'tripDirectMessageAutomationCircuit'
+  | 'updateDirectMessageAutomationPolicy'
   | 'updateMessageRule'
 >
 
@@ -41,6 +46,7 @@ interface LeadGenFlowProps {
     profileId: string
     prompt: string
   }) => Promise<boolean>
+  onOpenCommentHandoff?: () => void
 }
 
 const PROFILE_ID = 'douyin-lead-agent'
@@ -56,10 +62,11 @@ function needsFastRefresh(leads: LiveLead[]): boolean {
   )
 }
 
-export function LeadGenFlow({ className, client, cwd, onLaunchAgent }: LeadGenFlowProps) {
+export function LeadGenFlow({ className, client, cwd, onLaunchAgent, onOpenCommentHandoff = () => {} }: LeadGenFlowProps) {
   const queryClient = useQueryClient()
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const automaticTaskRunning = useRef(false)
 
   const rulesQuery = useQuery({
     queryFn: () => client.listMessageRules(),
@@ -74,7 +81,8 @@ export function LeadGenFlow({ className, client, cwd, onLaunchAgent }: LeadGenFl
 
   const automationPolicyQuery = useQuery({
     queryFn: () => client.getDirectMessageAutomationPolicy(),
-    queryKey: ['douyin-lead', 'direct-message-automation-policy']
+    queryKey: ['douyin-lead', 'direct-message-automation-policy'],
+    refetchInterval: query => (query.state.data?.mode === 'automatic' ? 4_000 : false)
   })
 
   const rules = useMemo(() => rulesQuery.data?.items ?? [], [rulesQuery.data?.items])
@@ -168,6 +176,76 @@ export function LeadGenFlow({ className, client, cwd, onLaunchAgent }: LeadGenFl
     }
   }
 
+  const launchAutomaticTask = async (
+    task: { actionId: string; kind: 'direct_message' } | { kind: 'profile_lookup'; lookupId: string }
+  ) => {
+    const prompt =
+      task.kind === 'profile_lookup'
+        ? [
+            '请调用 skill_view 加载 douyin-live-auto-outreach，并处理唯一指定的自动公开资料核对任务。',
+            `lookup_id: ${task.lookupId}`,
+            '只可读取持久化任务中的公开主页；不得按昵称搜索，不得进行任何外部写操作。'
+          ].join('\n')
+        : [
+            '请调用 skill_view 加载 douyin-live-auto-outreach，并执行唯一指定的自动私信动作。',
+            `action_id: ${task.actionId}`,
+            '只从插件读取目标、审批和正文。发送前核对公开主页与抖音号；遇验证码、风控、身份不符、浏览器失联或回读不确定时写入结构化结果并停止。'
+          ].join('\n')
+
+    return onLaunchAgent({
+      cwd,
+      keepSessionActive: task.kind === 'direct_message',
+      presentation: task.kind === 'profile_lookup' ? 'window' : undefined,
+      profileId: PROFILE_ID,
+      prompt
+    })
+  }
+
+  const changeAutomationMode = async (mode: 'automatic' | 'manual') => {
+    setError(null)
+    await client.updateDirectMessageAutomationPolicy({ mode })
+    await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'direct-message-automation-policy'] })
+    await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'live-leads'] })
+  }
+
+  useEffect(() => {
+    const policy = automationPolicyQuery.data
+    if (!policy || policy.mode !== 'automatic' || policy.circuitBreakerOpen || automaticTaskRunning.current) {
+      return
+    }
+    automaticTaskRunning.current = true
+    let cancelled = false
+
+    void (async () => {
+      try {
+        const task = await client.claimNextDirectMessageAutomationTask()
+        if (cancelled || task.kind === 'idle') {
+          return
+        }
+        const launched = await launchAutomaticTask(task)
+        if (!launched) {
+          await client.tripDirectMessageAutomationCircuit({
+            reason: '自动执行浏览器未能启动，已停止全自动模式。'
+          })
+        }
+      } catch (reason) {
+        if (!cancelled) {
+          setError(reason instanceof Error ? reason.message : '自动任务领取失败。')
+        }
+      } finally {
+        automaticTaskRunning.current = false
+        if (!cancelled) {
+          await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'direct-message-automation-policy'] })
+          await queryClient.invalidateQueries({ queryKey: ['douyin-lead', 'live-leads'] })
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [automationPolicyQuery.data, client, cwd, launchAutomaticTask, queryClient])
+
   const confirmDm = async (lead: LiveLead, message: string) => {
     setError(null)
     const draft = lead.drafts.find(item => !['rejected', 'superseded'].includes(item.status))
@@ -220,6 +298,20 @@ export function LeadGenFlow({ className, client, cwd, onLaunchAgent }: LeadGenFl
       </div>
 
       <div className="flex flex-col gap-5">
+        <section className="border border-(--ui-stroke-tertiary) bg-(--ui-card-background) p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold">评论线索承接</p>
+              <p className="mt-1 max-w-xl text-xs leading-5 text-(--ui-text-secondary)">
+                仅用于自有账号下的已核验评论。完成账号归属、知识依据和人工文案确认后，才能进入单次发送核验。
+              </p>
+            </div>
+            <Button onClick={onOpenCommentHandoff} size="sm" variant="outline">
+              查看承接条件
+            </Button>
+          </div>
+        </section>
+        <AutomationPolicyPanel onChangeMode={changeAutomationMode} policy={automationPolicyQuery.data ?? null} />
         <KnowledgeBase onCreate={createRule} onUpdate={updateRule} rules={rules} />
         <DmSender
           automationPolicy={automationPolicyQuery.data ?? null}

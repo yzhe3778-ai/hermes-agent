@@ -316,7 +316,7 @@ def test_api_reflects_unknown_without_exposing_redispatch_endpoint(
     assert unsupported_execute.status_code == 404
 
 
-def test_automation_policy_is_read_only_and_starts_in_manual_mode(
+def test_automation_policy_starts_in_manual_mode(
     client: TestClient,
 ) -> None:
     response = client.get(
@@ -328,10 +328,54 @@ def test_automation_policy_is_read_only_and_starts_in_manual_mode(
         "circuitBreakerOpen": False,
         "circuitBreakerReason": None,
         "dailyCap": 10,
+        "dailySent": 0,
         "eligibleForAutomatic": False,
         "enabledRuleIds": [],
-        "minimumVerifiedManualSends": 10,
+        "minimumVerifiedManualSends": 1,
         "mode": "manual",
+        "remainingDailyCap": 10,
         "updatedAt": response.json()["updatedAt"],
         "verifiedManualSends": 0,
     }
+
+
+def test_automation_policy_requires_verified_manual_send_and_can_open_circuit(
+    client: TestClient,
+) -> None:
+    database, lead_id = _seed_verified_live_lead()
+
+    blocked = client.patch(
+        "/api/plugins/douyin-lead/direct-message-automation-policy",
+        json={"mode": "automatic"},
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["code"] == "AUTOMATION_NOT_ELIGIBLE"
+
+    prepared = client.post(
+        f"/api/plugins/douyin-lead/live-leads/{lead_id}/direct-message-actions"
+    ).json()
+    approved = client.post(
+        f"/api/plugins/douyin-lead/direct-message-actions/{prepared['id']}/approve",
+        json={"expiresInSeconds": 300},
+    ).json()
+    with database.transaction() as conn:
+        conn.execute(
+            "UPDATE direct_message_actions SET status = 'verified' WHERE id = ?",
+            (approved["id"],),
+        )
+
+    automatic = client.patch(
+        "/api/plugins/douyin-lead/direct-message-automation-policy",
+        json={"mode": "automatic"},
+    )
+    assert automatic.status_code == 200
+    assert automatic.json()["mode"] == "automatic"
+    assert automatic.json()["enabledRuleIds"]
+
+    circuit = client.post(
+        "/api/plugins/douyin-lead/direct-message-automation-policy/circuit-break",
+        json={"reason": "test browser disconnected"},
+    )
+    assert circuit.status_code == 200
+    assert circuit.json()["mode"] == "manual"
+    assert circuit.json()["circuitBreakerOpen"] is True

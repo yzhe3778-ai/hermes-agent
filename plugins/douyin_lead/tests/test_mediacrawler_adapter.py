@@ -445,7 +445,7 @@ def test_start_creator_mode_sends_creator_ids_without_keywords(
     assert "specified_ids" not in fake_server.start_payload
 
 
-def test_creator_mode_requires_reviewed_public_metrics_patch(
+def test_creator_mode_allows_missing_public_metrics_patch(
     fake_server: FakeMediaCrawlerServer,
 ) -> None:
     client = httpx.Client(
@@ -466,20 +466,20 @@ def test_creator_mode_requires_reviewed_public_metrics_patch(
         ),
     )
 
-    with pytest.raises(MediaCrawlerAdapterError) as error:
-        adapter.start(
-            CollectionSpec(
-                keywords=(),
-                works_limit=3,
-                comments_per_work=20,
-                poc=True,
-                mode="creator",
-                creator_ids=("MS4wLjABAAAA_test",),
-            )
+    adapter.start(
+        CollectionSpec(
+            keywords=(),
+            works_limit=3,
+            comments_per_work=20,
+            poc=True,
+            mode="creator",
+            creator_ids=("MS4wLjABAAAA_test",),
         )
+    )
 
-    assert error.value.code == "COLLECTOR_VERSION_MISMATCH"
-    assert fake_server.start_payload is None
+    assert fake_server.start_payload is not None
+    assert fake_server.start_payload["crawler_type"] == "creator"
+    assert fake_server.start_payload["creator_ids"] == "MS4wLjABAAAA_test"
 
 
 def test_collection_requires_reviewed_public_comment_identity_patch(
@@ -595,6 +595,56 @@ def test_creator_mode_reads_creator_prefix_files_and_caps_works(
         "liked_count": "101",
         "share_count": "5",
     }
+
+
+def test_creator_mode_filters_mixed_daily_file_by_run_logs(
+    adapter: MediaCrawlerAdapter, fake_server: FakeMediaCrawlerServer
+) -> None:
+    fake_server.data_prefix = "creator"
+    fake_server.baseline_has_all_records = True
+    fake_server.reported_aweme_ids = ["7243451240598736165", "7211513837458148647"]
+    fake_server.content_records = [
+        {
+            "aweme_id": "7428015286776810761",
+            "aweme_url": "https://www.douyin.com/video/7428015286776810761",
+            "title": "旧账号作品",
+        },
+        {
+            "aweme_id": "7243451240598736165",
+            "aweme_url": "https://www.douyin.com/video/7243451240598736165",
+            "title": "本次作品1",
+            "creator_hash": "matching-creator",
+        },
+        {
+            "aweme_id": "7211513837458148647",
+            "aweme_url": "https://www.douyin.com/video/7211513837458148647",
+            "title": "本次作品2",
+            "creator_hash": "matching-creator",
+        },
+    ]
+    fake_server.comment_records = [
+        {"comment_id": "old-comment", "aweme_id": "7428015286776810761", "content": "旧评论"},
+        {"comment_id": "new-comment", "aweme_id": "7243451240598736165", "content": "新评论"},
+    ]
+
+    run = adapter.start(CollectionSpec(
+        keywords=(),
+        works_limit=3,
+        comments_per_work=20,
+        poc=True,
+        mode="creator",
+        creator_ids=("MS4wLjABAAAA_test",),
+    ))
+    fake_server.status = "idle"
+    records = list(adapter.iter_records(run.id))
+
+    contents = [r for r in records if isinstance(r, RawContentItem)]
+    comments = [r for r in records if isinstance(r, RawComment)]
+    assert [r.platform_item_id for r in contents] == [
+        "7243451240598736165",
+        "7211513837458148647",
+    ]
+    assert [r.platform_comment_id for r in comments] == ["new-comment"]
 
 
 def test_creator_mode_requires_creator_ids() -> None:

@@ -102,11 +102,17 @@ export function DmSender({ automationPolicy, className, onConfirm, onResume, tar
           </h2>
           {automationPolicy && (
             <Badge variant={automationPolicy.eligibleForAutomatic ? 'warn' : 'muted'}>
-              人工验证 {automationPolicy.verifiedManualSends}/{automationPolicy.minimumVerifiedManualSends}
+              {automationPolicy.mode === 'automatic'
+                ? `自动额度 ${automationPolicy.remainingDailyCap}/${automationPolicy.dailyCap}`
+                : `人工验证 ${automationPolicy.verifiedManualSends}/${automationPolicy.minimumVerifiedManualSends}`}
             </Badge>
           )}
         </div>
-        <p className="mt-1 text-xs text-(--ui-text-tertiary)">测试期每一条私信都必须在本页明确确认一次。</p>
+        <p className="mt-1 text-xs text-(--ui-text-tertiary)">
+          {automationPolicy?.mode === 'automatic'
+            ? '自动任务已由规则、主页和可见抖音号绑定；本页仍可处理人工复核。'
+            : '人工模式下，每一条私信都必须在本页明确确认一次。'}
+        </p>
       </div>
 
       <div className="p-4">

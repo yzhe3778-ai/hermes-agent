@@ -20,12 +20,13 @@ profile URL, or Douyin ID from the prompt as canonical data.
 ## Procedure
 
 1. Call `douyin_lead_get_profile_lookup` with the provided `lookup_id`.
-2. Require `status: queued`, a public source URL, and a non-empty public
+2. Require `status: queued` or `resolving`, a public source URL, and a non-empty public
    nickname. If `profile_url` is already present, treat it as the immutable
    public-profile link collected with the comment; do not search by nickname.
    If the record is already terminal, report it without browser work.
-3. Call `douyin_lead_claim_profile_lookup`. Only the worker that receives
-   `status: resolving` may continue.
+3. If the status is `queued`, call `douyin_lead_claim_profile_lookup`. If it is
+   already `resolving`, continue only for the automatic worker that was handed
+   this immutable lookup ID; never reclaim a terminal task.
 4. Use the isolated native Chrome profile connected through the configured
    Chrome DevTools MCP endpoint. Never use the normal Chrome profile.
 5. When the lookup has `profile_url`, navigate to that exact persisted public

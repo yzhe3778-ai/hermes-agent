@@ -39,6 +39,9 @@ const getCommentInsight = vi.fn()
 const reviewCommentInsight = vi.fn()
 const batchReviewCommentInsights = vi.fn()
 const getDemandRadar = vi.fn()
+const createResearchProject = vi.fn()
+const listResearchProjects = vi.fn()
+const regenerateDemandBrief = vi.fn()
 const getLead = vi.fn()
 const listReplyActions = vi.fn()
 const getReplyAction = vi.fn()
@@ -65,6 +68,9 @@ const prepareCommentDirectMessageAction = vi.fn()
 const prepareCommentDirectMessageBatch = vi.fn()
 const approveDirectMessageAction = vi.fn()
 const getDirectMessageAutomationPolicy = vi.fn()
+const updateDirectMessageAutomationPolicy = vi.fn()
+const claimNextDirectMessageAutomationTask = vi.fn()
+const tripDirectMessageAutomationCircuit = vi.fn()
 const enqueueLeadProfileLookup = vi.fn()
 const enqueueProfileLookup = vi.fn()
 const listProfileLookups = vi.fn()
@@ -73,7 +79,9 @@ const listLiveSessions = vi.fn()
 const stopLiveSession = vi.fn()
 const listBenchmarkAccounts = vi.fn()
 const createBenchmarkAccount = vi.fn()
+const deleteBenchmarkAccount = vi.fn()
 const getBenchmarkAccount = vi.fn()
+const setBenchmarkAccountArchived = vi.fn()
 const startBenchmarkResearch = vi.fn()
 const ensureProfile = vi.fn()
 const onLaunchAgent = vi.fn()
@@ -252,6 +260,9 @@ function renderView() {
     reviewCommentInsight,
     batchReviewCommentInsights,
     getDemandRadar,
+    createResearchProject,
+    listResearchProjects,
+    regenerateDemandBrief,
     createReportExport,
     createReportPreview,
     downloadReportExport,
@@ -271,6 +282,9 @@ function renderView() {
     prepareCommentDirectMessageBatch,
     approveDirectMessageAction,
     getDirectMessageAutomationPolicy,
+    updateDirectMessageAutomationPolicy,
+    claimNextDirectMessageAutomationTask,
+    tripDirectMessageAutomationCircuit,
     enqueueLeadProfileLookup,
     enqueueProfileLookup,
     executeReplyAction,
@@ -302,7 +316,9 @@ function renderView() {
     stopLiveSession,
     listBenchmarkAccounts,
     createBenchmarkAccount,
+    deleteBenchmarkAccount,
     getBenchmarkAccount,
+    setBenchmarkAccountArchived,
     startBenchmarkResearch,
     verifyReplyAction
   }
@@ -381,6 +397,9 @@ beforeEach(() => {
     taxonomyVersion: null,
     topics: []
   })
+  createResearchProject.mockRejectedValue(new Error('not configured in workspace test'))
+  listResearchProjects.mockResolvedValue({ items: [], nextCursor: null })
+  regenerateDemandBrief.mockRejectedValue(new Error('not configured in workspace test'))
   listJobs.mockResolvedValue({ items: [], nextCursor: null })
   listJobResults.mockResolvedValue({ items: [], nextCursor: null })
   enqueueLeadProfileLookup.mockResolvedValue({
@@ -436,10 +455,12 @@ beforeEach(() => {
     circuitBreakerOpen: false,
     circuitBreakerReason: null,
     dailyCap: 10,
+    dailySent: 0,
     eligibleForAutomatic: false,
     enabledRuleIds: [],
-    minimumVerifiedManualSends: 10,
+    minimumVerifiedManualSends: 1,
     mode: 'manual',
+    remainingDailyCap: 10,
     updatedAt: '2026-07-26T00:00:00Z',
     verifiedManualSends: 0
   })
@@ -457,7 +478,7 @@ afterEach(() => {
 })
 
 describe('DouyinLeadAgentView', () => {
-  it('provides six URL-backed workspace pages with real domain surfaces', async () => {
+  it('keeps comment handoff out of the primary navigation until the acquisition workflow needs it', async () => {
     renderView()
 
     expect((await screen.findByRole('button', { name: '任务中心' })).getAttribute('aria-current')).toBe('page')
@@ -474,12 +495,14 @@ describe('DouyinLeadAgentView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '需求雷达' }))
     expect(await screen.findByRole('heading', { name: '需求雷达' })).toBeTruthy()
-    expect(screen.getByText(/只比较范围和分类版本一致/)).toBeTruthy()
+    expect(screen.getByText(/可验证的市场需求、内容机会与复核线索/)).toBeTruthy()
     expect(window.location.search).toBe('?view=radar')
 
-    fireEvent.click(screen.getByRole('button', { name: '回复审核' }))
-    expect(await screen.findByRole('heading', { name: '回复审核' })).toBeTruthy()
-    expect(screen.getByText(/页面打开只读/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '回复审核' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '获客流程' }))
+    fireEvent.click(await screen.findByRole('button', { name: '查看承接条件' }))
+    expect(await screen.findByRole('heading', { name: '评论线索承接' })).toBeTruthy()
+    expect(screen.getByText('尚未启用评论线索承接')).toBeTruthy()
     expect(window.location.search).toBe('?view=replies')
   })
 
@@ -490,7 +513,7 @@ describe('DouyinLeadAgentView', () => {
 
     expect(await screen.findByRole('heading', { name: '需求雷达' })).toBeTruthy()
     expect(await screen.findByText('还没有可比较的完整分析批次')).toBeTruthy()
-    expect(getDemandRadar).toHaveBeenCalledWith({ comparisonKey: undefined, includePartial: false, limit: 8 })
+    expect(getDemandRadar).toHaveBeenCalledWith({ comparisonKey: undefined, includePartial: false, limit: 8, researchProjectId: undefined })
     expect(ensureProfile).not.toHaveBeenCalled()
     expect(getHealth).not.toHaveBeenCalled()
     expect(getConfig).not.toHaveBeenCalled()
@@ -504,17 +527,17 @@ describe('DouyinLeadAgentView', () => {
     expect(executeReplyAction).not.toHaveBeenCalled()
   })
 
-  it('opens reply review with read-only queue queries and no external action', async () => {
+  it('keeps comment handoff disabled until self-account comment ownership is available', async () => {
     window.history.replaceState({}, '', '/douyin-lead-agent?view=replies')
     listLeads.mockResolvedValue({ items: [], nextCursor: null })
     listReplyActions.mockResolvedValue({ items: [], nextCursor: null })
 
     renderView()
 
-    expect(await screen.findByRole('heading', { name: '回复审核' })).toBeTruthy()
-    expect(await screen.findByText('没有待审核回复')).toBeTruthy()
-    expect(listLeads).toHaveBeenCalledWith({ limit: 100 })
-    expect(listReplyActions).toHaveBeenCalledWith({ limit: 100 })
+    expect(await screen.findByRole('heading', { name: '评论线索承接' })).toBeTruthy()
+    expect(await screen.findByText('尚未启用评论线索承接')).toBeTruthy()
+    expect(listLeads).not.toHaveBeenCalled()
+    expect(listReplyActions).not.toHaveBeenCalled()
     expect(startCollectorService).not.toHaveBeenCalled()
     expect(openCollectorLogin).not.toHaveBeenCalled()
     expect(executeReplyAction).not.toHaveBeenCalled()
@@ -563,8 +586,7 @@ describe('DouyinLeadAgentView', () => {
     renderView()
     fireEvent.click(screen.getByRole('button', { name: '对标账号' }))
 
-    expect(await screen.findByRole('heading', { name: '对标账号' })).toBeTruthy()
-    expect(screen.getByText(/一次深度研究一个公开账号/)).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '研究账号' })).toBeTruthy()
     expect(screen.queryByText('该模块将在后续单元接入真实数据')).toBeNull()
     expect(startCollectorService).not.toHaveBeenCalled()
     expect(openCollectorLogin).not.toHaveBeenCalled()

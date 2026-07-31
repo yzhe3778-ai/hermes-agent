@@ -14,6 +14,7 @@ import { type JobCommand, JobsTable } from '../jobs-table'
 import { ensureDouyinLeadProfile } from '../profile'
 import { ReadinessPanel } from '../readiness-panel'
 import { TaskBuilder } from '../task-builder'
+import { useRouteStringParam } from '../../hooks/use-route-string-param'
 
 import { IdentityOverview, LicenseBanner, TaskStatusSummary } from './status-overview'
 
@@ -29,6 +30,7 @@ export type TaskCenterClient = Pick<
   | 'getJob'
   | 'listJobResults'
   | 'listJobs'
+  | 'listResearchProjects'
   | 'openCollectorLogin'
   | 'pauseJob'
   | 'prepareCommentDirectMessageAction'
@@ -64,7 +66,8 @@ const QUERY_KEYS = {
   config: ['douyin-lead', 'config'] as const,
   health: ['douyin-lead', 'health'] as const,
   jobs: ['douyin-lead', 'jobs'] as const,
-  profile: ['douyin-lead', 'profile'] as const
+  profile: ['douyin-lead', 'profile'] as const,
+  researchProjects: ['douyin-lead', 'research-projects'] as const
 }
 
 const AGENT_START_PROMPT =
@@ -94,6 +97,7 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
   const [launching, setLaunching] = useState<null | 'agent' | 'operator'>(null)
   const [actionError, setActionError] = useState<WorkspaceActionError | null>(null)
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
+  const [researchProjectId] = useRouteStringParam('researchProject')
 
   const profileQuery = useQuery({
     queryFn: () => ensureProfile(),
@@ -123,6 +127,16 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
     refetchInterval: query =>
       (query.state.data?.items ?? []).some(job => ['queued', 'running'].includes(job.status)) ? 3_000 : false
   })
+
+  const researchProjectsQuery = useQuery({
+    enabled: workspaceReady,
+    queryFn: () => client.listResearchProjects(),
+    queryKey: QUERY_KEYS.researchProjects,
+    staleTime: 30_000
+  })
+
+  const selectedResearchProject =
+    researchProjectsQuery.data?.items.find(project => project.id === researchProjectId) ?? null
 
   const invalidateTaskCenter = async () => {
     await Promise.all([
@@ -184,7 +198,7 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
     if (!profileQuery.data && !(await profileQuery.refetch()).data) {
       return
     }
-    await Promise.all([healthQuery.refetch(), configQuery.refetch(), jobsQuery.refetch()])
+    await Promise.all([healthQuery.refetch(), configQuery.refetch(), jobsQuery.refetch(), researchProjectsQuery.refetch()])
   }
 
   const launchAgent = async (kind: 'agent' | 'operator', prompt: string, presentation?: 'current' | 'window') => {
@@ -489,6 +503,7 @@ export function TaskCenter({ client, cwd, ensureProfile = ensureDouyinLeadProfil
               config={configQuery.data}
               onCreate={input => createJobMutation.mutateAsync(input)}
               pending={createJobMutation.isPending}
+              researchProject={selectedResearchProject}
             />
           ) : (
             <Skeleton className="h-80 rounded-xl" />

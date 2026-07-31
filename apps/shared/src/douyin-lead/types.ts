@@ -150,6 +150,7 @@ export interface KeywordCollectionSpec {
   language: string;
   poc: boolean;
   replyTone: string;
+  researchProjectId?: string;
   researchMode?: ResearchMode;
   targetAudience: string;
   worksLimit: number;
@@ -160,6 +161,7 @@ export interface VideoCommentCollectionSpec {
   language: string;
   poc: boolean;
   replyTone: string;
+  researchProjectId?: string;
   researchMode?: ResearchMode;
   targetAudience: string;
   videoUrl: string;
@@ -558,17 +560,92 @@ export interface DemandRadarPoint {
   supportRate: number;
 }
 
+export interface ResearchProject {
+  archivedAt: null | IsoDateTime;
+  commentsPerWork: number;
+  createdAt: IsoDateTime;
+  excludedKeywords: string[];
+  id: string;
+  industry: string;
+  keywords: string[];
+  name: string;
+  sourceKinds: Array<"benchmark" | "keyword_search">;
+  targetAudience: string;
+  updatedAt: IsoDateTime;
+  worksLimit: number;
+}
+
+export interface CreateResearchProjectInput {
+  commentsPerWork: number;
+  excludedKeywords?: string[];
+  industry?: string;
+  keywords: string[];
+  name: string;
+  sourceKinds?: Array<"benchmark" | "keyword_search">;
+  targetAudience?: string;
+  worksLimit: number;
+}
+
+export interface DemandRadarQuality {
+  analyzedCount: number;
+  coverage: number;
+  failedCount: number;
+  inputCount: number;
+  issues: string[];
+  level: "directional" | "stable";
+  sourceWorkCount: number;
+}
+
+export interface DemandRadarOverview {
+  dataAsOf: null | IsoDateTime;
+  fastestGrowingTopic: null | string;
+  includedRunCount: number;
+  qualifiedCommentCount: number;
+  strongestTopic: null | string;
+  topicCount: number;
+}
+
+export interface DemandAiBriefClaim {
+  evidenceIds: string[];
+  statement: string;
+}
+
+export interface DemandAiBrief {
+  analysisRunId: string;
+  createdAt: IsoDateTime;
+  errorMessage: null | string;
+  id: string;
+  modelRef: null | string;
+  payload: {
+    claims?: DemandAiBriefClaim[];
+    contentOpportunity?: string;
+    strongestTopic?: string;
+    summary?: string;
+  };
+  promptVersion: string;
+  stale: boolean;
+  status: "failed" | "generated" | "unavailable";
+  updatedAt: IsoDateTime;
+}
+
 export interface DemandRadarTopic {
   change: {
     supportCountDelta: null | number;
     supportRateDelta: null | number;
   };
   clusterKey: string;
+  contentOpportunity: string;
+  decisionStage: string;
+  highIntentCount: number;
   latest: DemandRadarPoint;
+  latestAt: IsoDateTime;
   name: string;
   representativeEvidence: CommentEvidence[];
+  sourceKinds: string[];
+  sourceWorkCount: number;
   series: DemandRadarPoint[];
   summary: string;
+  urgencyRate: number;
 }
 
 export interface DemandRadarComparison {
@@ -580,10 +657,15 @@ export interface DemandRadarComparison {
 }
 
 export interface DemandRadar {
+  aiBrief: DemandAiBrief | null;
   availableComparisons: DemandRadarComparison[];
   comparisonKey: null | string;
   excludedRuns: DemandRadarExcludedRun[];
+  dataQuality: DemandRadarQuality;
   includedRuns: DemandRadarRun[];
+  overview: DemandRadarOverview;
+  researchProject: ResearchProject | null;
+  researchProjects: ResearchProject[];
   taxonomyVersion: null | string;
   topics: DemandRadarTopic[];
 }
@@ -592,6 +674,7 @@ export interface GetDemandRadarInput {
   comparisonKey?: string;
   includePartial?: boolean;
   limit?: number;
+  researchProjectId?: string;
 }
 
 export type ReportExportStatus =
@@ -719,6 +802,7 @@ export interface BenchmarkSnapshot {
 }
 
 export interface BenchmarkAccount {
+  archivedAt: null | IsoDateTime;
   createdAt: IsoDateTime;
   displayName: null | string;
   id: string;
@@ -736,14 +820,21 @@ export interface BenchmarkAccount {
 export interface BenchmarkItemSnapshot {
   benchmarkSnapshotId: string;
   collectCount: null | number;
+  coverUrl: null | string;
   commentCount: null | number;
   contentItemId: null | string;
   createdAt: IsoDateTime;
   diggCount: null | number;
+  downloadUrl: null | string;
   id: string;
   platformItemId: null | string;
+  playCount: null | number;
   publishedAt: null | IsoDateTime;
   shareCount: null | number;
+  isViral: boolean;
+  viralReason: null | string;
+  source: null | string;
+  dataAsOf: null | IsoDateTime;
   title: null | string;
   url: null | string;
   workspaceId: string;
@@ -758,6 +849,7 @@ export interface BenchmarkCapability {
 export interface BenchmarkAccountDetail {
   account: BenchmarkAccount;
   capability: BenchmarkCapability;
+  comments: Array<Record<string, unknown>>;
   items: BenchmarkItemSnapshot[];
   latestSnapshot: BenchmarkSnapshot | null;
   representativeComments: Array<Record<string, unknown>>;
@@ -841,6 +933,7 @@ export type DirectMessageActionStatus =
 export interface DirectMessageAction {
   approvalExpiresAt: IsoDateTime | null;
   approvalId: null | string;
+  authorizationKind: "automatic" | "manual";
   createdAt: IsoDateTime;
   dispatchedAt: IsoDateTime | null;
   draftId: string;
@@ -876,13 +969,24 @@ export interface DirectMessageAutomationPolicy {
   circuitBreakerOpen: boolean;
   circuitBreakerReason: null | string;
   dailyCap: number;
+  dailySent: number;
   eligibleForAutomatic: boolean;
   enabledRuleIds: string[];
   minimumVerifiedManualSends: number;
   mode: "automatic" | "manual";
+  remainingDailyCap: number;
   updatedAt: IsoDateTime;
   verifiedManualSends: number;
 }
+
+export interface UpdateDirectMessageAutomationPolicyInput {
+  mode: "automatic" | "manual";
+}
+
+export type DirectMessageAutomationTask =
+  | { kind: "direct_message"; actionId: string }
+  | { kind: "idle"; reason: string }
+  | { kind: "profile_lookup"; lookupId: string };
 
 export interface LiveLeadMessageRule {
   id: string;

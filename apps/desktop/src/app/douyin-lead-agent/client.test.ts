@@ -51,7 +51,10 @@ describe('DesktopDouyinLeadClient', () => {
     await client.analyzeJob('job/a?')
     await client.listCommentInsights({ collectionJobId: 'job/a?', limit: 20 })
     await client.getCommentInsight('insight/a?')
-    await client.getDemandRadar({ comparisonKey: 'cohort/a?', includePartial: true, limit: 6 })
+    await client.getDemandRadar({ comparisonKey: 'cohort/a?', includePartial: true, limit: 6, researchProjectId: 'project/a?' })
+    await client.createResearchProject({ commentsPerWork: 20, keywords: ['木门'], name: '木门装修', worksLimit: 3 })
+    await client.listResearchProjects({ includeArchived: true })
+    await client.regenerateDemandBrief('run/a?')
     await client.startJob('job/a?')
     await client.pauseJob('job/a?')
     await client.cancelJob('job/a?')
@@ -95,6 +98,9 @@ describe('DesktopDouyinLeadClient', () => {
     await client.getDirectMessageAction('dm/a?')
     await client.listDirectMessageActions({ limit: 40 })
     await client.getDirectMessageAutomationPolicy()
+    await client.updateDirectMessageAutomationPolicy({ mode: 'automatic' })
+    await client.claimNextDirectMessageAutomationTask()
+    await client.tripDirectMessageAutomationCircuit({ reason: 'browser unavailable' })
     await client.enqueueLeadProfileLookup('lead/a?')
     await client.enqueueProfileLookup({ nickname: '需要报价', roomUrl: 'https://live.douyin.com/123' })
     await client.listProfileLookups({ limit: 25 })
@@ -107,7 +113,7 @@ describe('DesktopDouyinLeadClient', () => {
     await client.executeReplyAction('action/a?')
     await client.verifyReplyAction('action/a?')
 
-    expect(api).toHaveBeenCalledTimes(57)
+    expect(api).toHaveBeenCalledTimes(63)
     const requests = api.mock.calls.map(([request]) => request)
 
     for (const request of requests) {
@@ -180,7 +186,22 @@ describe('DesktopDouyinLeadClient', () => {
       profile: 'douyin-lead-agent'
     })
     expect(requests).toContainEqual({
-      path: '/api/plugins/douyin-lead/demand-radar?comparisonKey=cohort%2Fa%3F&includePartial=true&limit=6',
+      path: '/api/plugins/douyin-lead/demand-radar?comparisonKey=cohort%2Fa%3F&includePartial=true&limit=6&researchProjectId=project%2Fa%3F',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      body: { commentsPerWork: 20, keywords: ['木门'], name: '木门装修', worksLimit: 3 },
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/research-projects',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      path: '/api/plugins/douyin-lead/research-projects?includeArchived=true',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/demand-radar/briefs/run%2Fa%3F',
       profile: 'douyin-lead-agent'
     })
     expect(requests).toContainEqual({
@@ -246,6 +267,23 @@ describe('DesktopDouyinLeadClient', () => {
     })
     expect(requests).toContainEqual({
       path: '/api/plugins/douyin-lead/direct-message-automation-policy',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      body: { mode: 'automatic' },
+      method: 'PATCH',
+      path: '/api/plugins/douyin-lead/direct-message-automation-policy',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/direct-message-automation-policy/next-task',
+      profile: 'douyin-lead-agent'
+    })
+    expect(requests).toContainEqual({
+      body: { reason: 'browser unavailable' },
+      method: 'POST',
+      path: '/api/plugins/douyin-lead/direct-message-automation-policy/circuit-break',
       profile: 'douyin-lead-agent'
     })
     expect(requests).toContainEqual({
